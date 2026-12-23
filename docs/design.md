@@ -16,7 +16,7 @@ This file is the contract between the backend (`src/`), the UI (`web/`) and the 
 
 ## Processes
 
-- `factory`: one Blood binary. It serves the UI on `127.0.0.1:4666`, runs the queue and runs the agent loop.
+- `factory`: one Blood binary. It serves the UI from `web2/` (`FACTORY_WEB` selects another folder). It serves the UI on `127.0.0.1:4666`, runs the queue and runs the agent loop.
 - `curl`: a child process for each model call. Blood TLS is not audited, so the key must not use it. The key goes to `curl` through stdin (`-K -`), never through argv. The request body goes through a 0600 file.
 - `gh` and `git`: child processes on the host. Hooks are off (`core.hooksPath=/dev/null`).
 - `podman`: one container for each job, plus one clean container for the check stage.
@@ -43,10 +43,36 @@ Overrides for tests: `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | model, new context | Reads the issue and the diff only. Answers `ok` or a list of problems. Problems go back to `work` one time. |
 | `ship` | code | Applies the patch to the clean clone, commits, pushes branch `factory/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
+| `watch` | code | Follows the CI of the PR. See "Watch". |
 
 Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
 
 Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so.
+
+## Setup faults
+
+If an install command fails, Factory does not continue silently. The agent would work with a broken base.
+
+1. Factory tries the documented fallback of that tool one time (for Composer: `--ignore-platform-reqs`; for npm: `npm install`).
+2. If that fails too, a `trouble` card opens with the last lines of the output. The options are: continue without the dependencies, try again, stop. Try again is the recommended option.
+
+The box has the PHP extensions that common Laravel applications need.
+
+## Watch
+
+After `ship`, the job has the status `watching` and the stage `watch`. A job that watches does not block the queue.
+
+- Factory reads the checks of the PR head commit every 30 seconds with `gh`.
+- No checks after 3 minutes: the job is `done`.
+- All checks pass (or are skipped or neutral): the job is `done`.
+- A check fails: Factory reads the log of the failed steps (the last 12 KB, untrusted text). A check that also fails on the base commit is `known` and does not count. If other checks fail, the job goes back to `work` with the log, then `check`, then a normal push to the same branch. Never a force-push. 2 rounds maximum.
+- After 2 rounds, or if the log cannot be read, a `trouble` card opens: leave the PR as it is (recommended), or try again.
+- A check waits for a person (`action_required`), or CI still runs after 60 minutes: the job is `done` with a note.
+- The PR is closed or merged, or the branch has a commit that Factory did not push: Factory stops the watch, and the job is `done` with a note. It never writes over the work of a person.
+- `stop` ends the watch. The PR stays.
+- A restart continues the watch.
+
+The CI checks use the `check` event with the field `where: "ci"`. Local checks have `where: "box"`.
 
 ## Agent
 
@@ -83,7 +109,7 @@ The client loads `/api/state`, then opens the SSE stream. When the stream breaks
  "files":0,"added":0,"removed":0,"created_at":1798000000000,"started_at":null,"ended_at":null,"pr_url":null,"error":null}
 ```
 
-`kind`: `issue`, `pr`. `status`: `queued`, `working`, `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. Times are Unix ms.
+`kind`: `issue`, `pr`. `status`: `queued`, `working`, `watching` (the PR is open and CI runs; `pr_url` is set), `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. Times are Unix ms.
 
 ### Card
 
@@ -108,7 +134,7 @@ Each event has `seq`, `job` (or null), `at`, `type`. Types:
 | `tool_out` | `call`, `text` (a part of the output) | no |
 | `tool_end` | `call`, `ok`, `ms`, `tail` (last 2 KB) | yes |
 | `edit` | `call`, `path`, `added`, `removed`, `patch` | yes |
-| `check` | `name`, `command`, `status` (`run`, `pass`, `fail`, `known`), `ms`, `tail` | yes |
+| `check` | `where` (`box`, `ci`), `name`, `command`, `status` (`run`, `pass`, `fail`, `known`), `ms`, `tail` | yes |
 | `note` | `text` | yes |
 | `card` | `value: Card` | yes |
 | `ready` | `value: {model, gh, podman, box}` (replace the old one) | no |
