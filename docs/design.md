@@ -55,6 +55,8 @@ Diff rules that open a card: an existing test file changes or disappears; a file
 
 Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so.
 
+A job for a PR link can also be a code review, with its own stages. See `design-code-review.md`.
+
 ## Screenshots
 
 `ship` starts with pictures of the views that the change touches, before the first push. The purpose is a PR that shows the change. A problem in this step never blocks or fails the job, and it never opens a card. The PR then has one sentence with the reason.
