@@ -16,6 +16,8 @@ priv struct Timer {
     next: u64 = 0
     /// Problems with GitHub in a row.
     fails: u64 = 0
+    /// The time of the first problem in this row.
+    failed_at: u64 = 0
     /// How many times in a row all checks passed.
     calm: u64 = 0
 }
@@ -52,25 +54,39 @@ pub fn watch_loop() needs { Rig } {
             let t = timers.lookup(id) ?? Timer { next: now + poll }
             if rec.answer is .Some(_) || now >= t.next {
                 let r = rec.clone()
+                note_look(id)
                 try {
                     look(mut r, mut t)?
                     t.fails = 0
                 } catch {
                     GhError { .. } => {
+                        if t.fails == 0 { t.failed_at = now }
                         t.fails = std.num.min(t.fails + 1, MAX_BACKOFF)
                         t.calm = 0
-                        say_now(mut r, "GitHub does not answer. Factory tries again.")
+                        if ms_since(t.failed_at) >= WatchTimes.of(Desk.config().poll_ms).all {
+                            finish(mut r, "The pull request is open. GitHub did not answer for 60 minutes, so Factory does not know its CI result.")
+                        } else {
+                            say_now(mut r, "GitHub does not answer. Factory tries again.")
+                        }
                     }
                     Halt.Over { note } => finish(mut r, note)
                     // `Waiting`: a card is open. `Closing`: the next start continues.
                     _ => ()
                 }
+                note_look("")
                 t.next = std.sys.Clock.now() + (poll << t.fails)
             }
             timers.insert(id, t)
         }
         std.sys.Clock.sleep(std.time.millis(50))
     }
+}
+
+/// The file with the job that the watcher looks at. After a crash, it tells which job was active.
+pub fn look_file(cfg: Config) -> str { "${cfg.home}/look" }
+
+priv fn note_look(id: str) needs { Desk, std.sys.Fs } {
+    write_private(look_file(Desk.config()), id) catch { std.sys.IoError { .. } => () }
 }
 
 priv fn say_now(mut r: Rec, text: str) needs { Desk } {
@@ -136,8 +152,8 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
     }
 
     let now = now_ms()
-    let fail_age = if r.ci_failed_at == 0 { 0 } else { now - std.num.min(now, r.ci_failed_at) }
-    let next = Next.of(checks, known, now - std.num.min(now, r.pushed_at), fail_age, WatchTimes.of(cfg.poll_ms))
+    let fail_age = if r.ci_failed_at == 0 { 0 } else { now.saturating_sub(r.ci_failed_at) }
+    let next = Next.of(checks, known, now.saturating_sub(r.pushed_at), fail_age, WatchTimes.of(cfg.poll_ms))
     t.calm = if next is .AllPass { t.calm + 1 } else { 0 }
     match next {
         .Wait => ()

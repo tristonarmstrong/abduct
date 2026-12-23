@@ -1,0 +1,100 @@
+/// Random input from outside must never stop the app. To try more: blood test -k random --seeds 0:5000
+namespace factory
+
+priv const PIECES: [str; 40] = [
+    " ", "\n", "\t", "\r\n", "a", "Z9", "\u{e9}", "\u{1f600}", "\u{1b}[31m", "\u{1e}", "\"", "'", "\\", "{", "}", "[", "]", ":", ",", "/", "@", "://", "=", "-", "+", "#",
+    "@@ -1,3 +1,2 @@\n", "diff --git a/x b/x\n", "--- a/x\n", "GIT binary patch\n", "18446744073709551615", "0", "null", "true", "data: ", "error[", "FAILED ", "=== ", "2026-12-23T01:02:03.4567890Z", "ghp_0123456789abcdefghij",
+]
+
+/// Random text from pieces that parsers look for.
+priv fn soup(mut r: std.rand.Rng, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(PIECES[r.below(PIECES.len())]) }
+    out
+}
+
+test "random long texts do not stop the search for loops" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..4 {
+        let block = soup(mut r, 1 + r.below(1500))
+        let text = "${soup(mut r, r.below(3000))}${block.repeat(1 + r.below(20))}${soup(mut r, r.below(3))}"
+        let _ = is_loop(text)
+        // Sizes near the limits of the search.
+        let _ = is_loop("${"x".repeat(r.below(30_000))}${"yz".repeat(r.below(9000))}")
+    }
+}
+
+test "random large blocks that repeat are a loop" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let block = ""
+    let size = 1 + r.below(4700)
+    while block.len() < size { block.push("${r.next()} ") }
+    // The block must fit 5 times in the part that the guard looks at.
+    if block.len() <= 4_780 { assert is_loop("$block$block$block$block$block$block$block".repeat(1 + 4000 / block.len())) }
+}
+
+test "random streams do not stop the parser" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let reply = Reply {}
+    let guard = LoopGuard {}
+    for _ in 0..60 {
+        let line = match r.below(6) {
+            0 => soup(mut r, r.below(60))
+            1 => "data: ${soup(mut r, r.below(60))}\n"
+            2 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":${r.below(40)},\"function\":{\"name\":${std.json.encode(soup(mut r, 3))},\"arguments\":${std.json.encode(soup(mut r, 9))}}}]}}]}\n"
+            3 => "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":${r.below(9)},\"prompt_cache_hit_tokens\":${r.next()},\"completion_tokens\":${r.next()}}}\n"
+            4 => "\u{1e}${soup(mut r, r.below(3))}\n"
+            _ => "data: {\"choices\":[{\"delta\":{\"content\":${std.json.encode(soup(mut r, r.below(900)))},\"reasoning_content\":${std.json.encode(soup(mut r, r.below(900)))}}}]}\n"
+        }
+        // The bytes come in parts that can end inside a character.
+        let bytes = std.bytes.of_str(line)
+        let at: u64 = 0
+        while at < bytes.len() {
+            let to = std.num.min(at + 1 + r.below(200), bytes.len())
+            let _ = reply.feed(bytes[at..to])
+            at = to
+        }
+        let _ = guard.finds(reply)
+    }
+    let _ = reply.finish_feed()
+    let _ = reply.usage.cost(FLASH)
+    let _ = fault_of(reply, true)
+    for c in reply.calls { let _ = try Tool.of(c) }
+}
+
+priv const REPORTS: [str; 32] = [
+    "\n", "\n", "\n", " ", "  ", "::", " > ", "x", "\u{e9}", "3", " failed", " error", " in 2s", "[", "] - ", " - ", "= short test summary info =\n", "\nFAILED ", "\nERROR ", "\nFAIL ", "\n  \u{25cf} ",
+    "\nTests: ", "\nTest Suites: ", "\n Test Files ", "\nFAIL\t", "\n--- FAIL: ", "\ntest", " ... FAILED\n", "\ntest result: FAILED", "\nThere was 1 error:\n", "\n1) ", "\nRunning (",
+]
+
+test "random reports of tests do not stop their reader" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..20 {
+        let text = ""
+        for _ in 0..r.below(80) { text.push(REPORTS[r.below(REPORTS.len())]) }
+        let names = failed_tests(text, r.below(2) == 0) ?? []
+        assert new_failures(names, names).is_empty()
+    }
+}
+
+test "random logs, patches and calls do not stop their readers" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..20 {
+        let text = soup(mut r, r.below(300))
+        let _ = failed_part(clean_log(text), r.below(500))
+        let _ = head_and_tail(text, r.below(300))
+        let _ = short_title(text)
+        let _ = title_of(text)
+        let _ = read_review(text)
+        let _ = linked_numbers(text, "a/b", 3)
+        let _ = hunks_of(text)
+        let _ = node_of(Tree { nvmrc: text.clone(), package_json: "{\"engines\":{\"node\":${std.json.encode(soup(mut r, 6))}}}" })
+        let _ = patch_of_files(text, ["x"])
+        let _ = try parse_patch("diff --git a/x b/x\n$text")
+        let _ = LineDiff.of(text, soup(mut r, r.below(100)))
+        for name in ["bash", "read", "edit", "ask", "done"] {
+            let args = "{\"command\":${std.json.encode(text)},\"path\":\"x\",\"start\":${r.next()},\"end\":${r.below(3)},\"timeout_s\":${r.next()},\"title\":${std.json.encode(text)}}"
+            let _ = try Tool.of(Call { id: "a", name: name.clone(), args })
+        }
+    }
+}

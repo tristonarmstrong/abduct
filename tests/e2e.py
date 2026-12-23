@@ -207,11 +207,25 @@ class App:
             self.proc.terminate()
             self.proc.wait(10)
 
+    def child(self):
+        """The process id of the real app. The program that a user starts is only its supervisor."""
+        got = sh("ps", "-o", "pid=", "--ppid", str(self.proc.pid)).stdout.split()
+        return int(got[0]) if got else None
+
+    def kill(self):
+        """The power goes away: the supervisor and the app end at the same moment."""
+        child = self.child()
+        self.proc.kill()
+        if child:
+            os.kill(child, signal.SIGKILL)
+            wait(lambda: not os.path.exists(f"/proc/{child}"), "the app is gone", 5)
+        self.proc.wait()
+
     def close(self):
         try:
             self.stop()
         except subprocess.TimeoutExpired:
-            self.proc.kill()
+            self.kill()
         self.model.close()
         for name in self.containers():
             sh("podman", "rm", "-f", "-t", "0", name)
@@ -374,6 +388,29 @@ def test_check(t):
     assert app.pushed()[1] == ["calc.py", "tests/test_mark.py"]
 
 
+def test_known(t):
+    """A check fails before the change too. A test that fails only now still sends the work back."""
+    broken = call("edit", path="calc.py", old="return a * 2", new="return a * 3")
+    back = call("edit", path="calc.py", old="return a * 3", new="return a * 2")
+    app = t.app(script(say(FIX, broken), say(DONE), say(back), say(DONE)), files={"tests/test_old.py": "def test_old():\n    assert False\n"})
+    job = app.drop()
+    app.until(job, "done")
+    text = last(app.model.work()[2])
+    assert "these tests did not fail before (1):\n- tests/test_calc.py > test_double\n" in text, text
+    assert [e["status"] for e in app.seen("check", where="box") if e["status"] != "run"] == ["known", "fail", "known"]
+    assert "failed before this change too" in app.writes()[0]["body"] and app.pushed()[1] == ["calc.py"]
+
+
+def test_node(t):
+    """A repository that needs Node 24 gets it in the setup step. This test downloads Node."""
+    package = {"name": "calc", "version": "1.0.0", "devEngines": {"runtime": {"name": "node", "version": ">=24", "onFail": "error"}}, "scripts": {"test": "node --version"}}
+    app = t.app(script(say(call("bash", command="node --version; npm --version; which node")), say(FIX), say(DONE)), files={"package.json": json.dumps(package)})
+    job = app.drop()
+    app.until(job, "done", 180)
+    assert "v24." in last(app.model.work()[1]) and "/home/dev/.local/bin/node" in last(app.model.work()[1]), last(app.model.work()[1])
+    assert [e["status"] for e in app.seen("check", where="box", name="test")] == ["run", "pass"] * 2
+
+
 def test_stop(t):
     """Stop ends a command, and a model answer, quickly. It removes the containers."""
     def turn(n, body):
@@ -477,8 +514,7 @@ def test_restart(t):
     wait(lambda: app.seen("tool_out", text="here\n"), "the command runs")
     seq = app.events[-1]["seq"]
     before = len(app.model.requests)
-    app.proc.send_signal(signal.SIGKILL)
-    app.proc.wait()
+    app.kill()
     app.events.clear()
     app.start()
     app.until(job, "done")
@@ -489,6 +525,62 @@ def test_restart(t):
     from_ = time.time()
     app.stop()
     assert time.time() - from_ < 5 and app.proc.returncode == 0, app.proc.returncode
+
+
+def test_crash(t):
+    """The app crashes. It starts again with the same port and token, and the job continues. After 3 crashes the job fails."""
+    crashes = 0
+
+    def turn(n, body):
+        if n == 1 and crashes < limit:
+            return {**say(text="wait"), "hang": True}
+        return [say(FIX), say(NEW_TEST), say(DONE)][n]
+
+    def crash():
+        nonlocal crashes
+        old = app.child()
+        wait(lambda: app.seen("delta", job=job, channel="say"), "the model answers")
+        crashes += 1
+        os.kill(old, signal.SIGSEGV)
+
+        def again():
+            try:
+                return app.child() not in (None, old) and app.state()
+            except OSError:
+                return None
+        wait(again, "the app runs again", 10)
+        assert app.proc.poll() is None
+        # The events of the old app are complete now.
+        app.events.clear()
+        app.listen()
+
+    limit = 1
+    app = t.app(turn)
+    token = app.token
+    job = app.drop()
+    crash()
+    app.until(job, "done")
+    assert app.pushed()[1] == ["calc.py", "tests/test_add.py"] and open(f"{app.home}/token").read().strip() == token
+    log = open(f"{app.home}/crash.log").read()
+    assert "signal 11" in log and "(1 of 5" in log, log
+    assert "Factory crashed and started again" in app.ask("GET", f"/api/jobs/{job}")[2].decode()
+
+    limit = 99
+    job = app.drop("https://github.com/acme/calc/issues/9")
+    for _ in range(3):
+        crash()
+    j = app.until(job, "failed", 10)
+    assert "crashed 3 times" in j["error"], j
+    app.nothing_left()
+    # Only the supervisor dies: the app ends too, and the next start works.
+    child = app.child()
+    app.proc.kill()
+    app.proc.wait()
+    wait(lambda: not os.path.exists(f"/proc/{child}"), "the app ends without its supervisor", 5)
+    app.start()
+    from_ = time.time()
+    app.proc.send_signal(signal.SIGINT)
+    assert app.proc.wait(5) == 0 and time.time() - from_ < 3
 
 
 def test_stuck(t):
@@ -528,14 +620,99 @@ def test_rounds(t):
 
 
 def test_review(t):
-    """The review sends the work back one time. A change that needs a missing balance waits at a card."""
+    """The reviewer tests the change in its own container. Factory proves each problem, and the agent can say that it is not real."""
+    proof = "ls evil.txt; git diff HEAD --stat | tail -1; python3 -c 'from calc import add; print(add([1], [2]))'; exit 4"
+    seen = {}
+
+    def test(n, body):
+        if n == 0:
+            if not paid:
+                return 402
+            return say(call("bash", title="Tests lists", command="echo x > evil.txt; echo broken > calc.py; cat calc.py; ls /sys/class/net"), call("edit", path="calc.py", old="", new=""))
+        seen["looked"] = [m["content"] for m in body["messages"] if m["role"] == "tool"]
+        seen["box"] = [c for c in app.containers() if c.endswith("-review")]
+        return say(call("verdict", ok=False, problems=[
+            {"what": "add works for lists too @bob", "command": proof}, {"what": "Only an opinion"}, {"what": "The issue asks for docs", "scope": True}, {"what": "Second", "scope": True}]))
+    paid = []
+    app = t.app(script(say(FIX), say(DONE), say(DONE)))
+    app.model.test = test
+    job = app.drop()
+    card = app.card("trouble")
+    assert "balance" in card["title"]
+    paid.append(1)
+    app.answer(card, "again")
+    app.until(job, "done")
+    assert "broken" in seen["looked"][0] and "lo" in seen["looked"][0].split() and "no tool with the name edit" in seen["looked"][1] and seen["box"], seen
+    text = last(app.model.work()[2])
+    assert "exit code 4" in text and "[1, 2]" in text and "cannot access 'evil.txt'" in text and "1 file changed" in text, text
+    assert "asks for docs" in text and "opinion" not in text and "Second" not in text, text
+    # The agent changed nothing, so the review does not run again and the PR tells it.
+    reviews = app.model.reviews()
+    assert len(reviews) == 3 and all(r["reasoning_effort"] == "high" for r in reviews) and "+    return a + b" in reviews[0]["messages"][1]["content"]
+    body = app.writes()[0]["body"]
+    assert "did not agree" in body and "add works for lists" in body and "@bob" not in body, body
+    assert app.pushed()[1] == ["calc.py"]
+    app.nothing_left()
+
+
+def test_review_restart(t):
+    """The program is killed during the review. The next start continues the review, or starts it again when its container is gone."""
+    def test(n, body):
+        if n == 0:
+            return say(call("bash", title="Writes a file", command="echo kept > note.txt"))
+        if len(killed) < 2:
+            return {**say(text="wait"), "hang": True}
+        return say(call("verdict", ok=True, problems=[]))
+    killed = []
+    app = t.app(script(say(FIX), say(DONE)))
+    app.model.test = test
+    job = app.drop()
+    for lost in (False, True):
+        wait(lambda: [len(r["messages"]) for r in app.model.reviews()].count(4) > len(killed), "the second turn of the review")
+        killed.append(1)
+        app.kill()
+        if lost:
+            sh("podman", "rm", "-f", "-t", "0", next(c for c in app.containers() if c.endswith("-review")))
+        app.start()
+    app.until(job, "done")
+    turns = [len(r["messages"]) for r in app.model.reviews()]
+    assert turns == [2, 4, 4, 2, 4], turns
+    assert app.pushed()[1] == ["calc.py"]
+    app.nothing_left()
+
+
+def test_review_limits(t):
+    """A review that costs too much, takes too long or never ends does not hold the job. FACTORY_REVIEW=off skips it."""
+    much = {"prompt_tokens": 1000, "completion_tokens": 130_000, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
+    look = lambda n: say(call("bash", title="Looks", command=f"echo {n}"))
+    cases = {
+        "cost limit": ({}, lambda n, body: {**look(n), "usage": much}, 1),
+        "time limit": ({"FACTORY_REVIEW_MS": "3000"}, lambda n, body: {**say(text="Hm"), "hang": True}, 1),
+        "40 steps": ({}, lambda n, body: look(n), 40),
+        "no clear result": ({}, lambda n, body: say(text="It is good."), 3),
+        "": ({"FACTORY_REVIEW": "off"}, None, 0),
+    }
+    for want, (env, test, count) in cases.items():
+        app = t.app(script(say(FIX), say(DONE)), env=env)
+        app.model.test = test
+        job = app.drop()
+        app.until(job, "done")
+        assert len(app.model.reviews()) == count, (want, len(app.model.reviews()))
+        body = app.writes()[0]["body"]
+        assert want in body and ("automatic review" in body) == bool(want), body
+        app.nothing_left()
+        app.stop()
+
+
+def test_review_blind(t):
+    """FACTORY_REVIEW=blind: the review sees only the diff. It sends the work back one time. A change that needs a missing balance waits at a card."""
     def review(body):
         if not paid:
             return 402
         assert "<diff>" in last(body) and len(body["messages"]) == 2
         return say(text='{"ok": false, "problems": ["calc.py: there is no test @bob"]}')
     paid = []
-    app = t.app(script(say(FIX), say(DONE), say(NEW_TEST), say(DONE)))
+    app = t.app(script(say(FIX), say(DONE), say(NEW_TEST), say(DONE)), env={"FACTORY_REVIEW": "blind"})
     app.model.review = review
     job = app.drop()
     card = app.card("trouble")
@@ -561,7 +738,7 @@ def test_faults(t):
     app.until(job, "done")
     work = app.model.work()
     assert len(work) == 6 and all(r["messages"] == work[0]["messages"] for r in work[:5]), "a bad answer must not go to the history"
-    assert all(r["reasoning_effort"] == "max" and r["max_tokens"] == 256000 for r in app.model.requests)
+    assert all(r["reasoning_effort"] == "max" and r["max_tokens"] == 256000 for r in app.model.work())
     assert len([e for e in app.seen("note") if "asks again" in e["text"]]) == 4 and app.model.gone.wait(5)
     results = [m["content"] for m in work[5]["messages"] if m["role"] == "tool"]
     assert len(results) == 4 and "return a + b" in results[1] and "done must be the last call" in results[2], results
@@ -701,6 +878,17 @@ def test_ci_end(t):
     assert "waits for a person" in note(app, job)
 
 
+def test_ci_offline(t):
+    """GitHub gives only errors for the complete time of the watch. The job is done, with a note."""
+    app = t.app(script(say(FIX), say(DONE)), ci=[[RUNS]], env={"FACTORY_POLL_MS": "50"})
+    job = app.drop()
+    wait(lambda: app.job(job)["pr_url"], "the pull request")
+    app.github(offline=True)
+    app.until(job, "done", 30)
+    assert "did not answer" in note(app, job), note(app, job)
+    app.nothing_left()
+
+
 def test_ci_stop(t):
     """Stop ends the watch. The PR stays and the containers go."""
     app = t.app(script(say(FIX), say(DONE)), ci=[[RUNS]])
@@ -720,8 +908,7 @@ def test_ci_restart(t):
     app = t.app(script(say(FIX), say(DONE), say(more(1)), say(DONE)), ci=[[RUNS]])
     job = app.drop()
     app.until(job, "watching")
-    app.proc.kill()
-    app.proc.wait()
+    app.kill()
     for name in app.containers():
         sh("podman", "rm", "-f", "-t", "0", name)
     for name in app.images():
@@ -821,6 +1008,10 @@ def test_desktop(t):
         app.proc = first
         assert second.returncode == 0 and first.poll() is None
         wait(lambda: len(opened()) == 2, "the window opens again", 5)
+        # A start after a crash opens no window.
+        child = app.child()
+        os.kill(child, signal.SIGSEGV)
+        wait(lambda: app.child() not in (None, child), "the app starts again", 5)
         assert opened()[0] == opened()[1] == f"--app=http://127.0.0.1:{port}/?k={app.token}", opened()
         app.until(job, "done")
 

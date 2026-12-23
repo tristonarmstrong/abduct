@@ -73,7 +73,7 @@ pub fn worker_loop() needs { Rig } {
     }
 }
 
-priv const READY_EVERY: u64 = 30_000_000_000
+priv const READY_EVERY: u64 = 30_000
 
 /// Finds what the app can use, and removes what an earlier start left.
 pub fn helper_start() needs { Rig } {
@@ -93,7 +93,7 @@ pub fn helper_loop() needs { Rig } {
                 asked.push(j.id.clone())
                 Desk.set_title(j.id, one_line(read_title(Desk.config(), j)?))
             }
-            if std.sys.Clock.now() - checked > READY_EVERY {
+            if ms_since(checked) > READY_EVERY {
                 find_ready()?
                 checked = std.sys.Clock.now()
             }

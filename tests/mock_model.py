@@ -24,6 +24,14 @@ def keys_in_processes(key):
     return found
 
 
+def tools(body):
+    return [t["function"]["name"] for t in body.get("tools", [])]
+
+
+def is_review(body):
+    return "done" not in tools(body)
+
+
 class MockModel:
     def __init__(self, answer, key="sk-test-0123456789"):
         self.answer, self.key, self.requests, self.leaks = answer, key, [], []
@@ -50,10 +58,10 @@ class MockModel:
 
     def work(self):
         """The requests of the agent, without the requests of the reviewer."""
-        return [r for r in self.requests if "tools" in r]
+        return [r for r in self.requests if not is_review(r)]
 
     def reviews(self):
-        return [r for r in self.requests if "tools" not in r]
+        return [r for r in self.requests if is_review(r)]
 
     def serve(self, h):
         body = json.loads(h.rfile.read(int(h.headers["Content-Length"])))
@@ -66,7 +74,7 @@ class MockModel:
         for m in body["messages"]:
             assert m["role"] != "assistant" or isinstance(m.get("reasoning_content"), str), "reasoning_content is missing"
         try:
-            got = self.answer(turn, body) if "tools" in body else self.review(body)
+            got = self.test(turn, body) if "verdict" in tools(body) else self.review(body) if is_review(body) else self.answer(turn, body)
         except Exception as e:
             self.problem = f"the mock has no answer for turn {turn}: {e!r}. Last message: {body['messages'][-1]['content']}"
             return self.error(h, 400, self.problem)
@@ -74,7 +82,12 @@ class MockModel:
             return self.error(h, got, "The server is busy")
         self.stream(h, got)
 
+    def test(self, turn, body):
+        """The reviewer with tools."""
+        return say(call("verdict", ok=True, problems=[]))
+
     def review(self, body):
+        """The reviewer that sees only the diff."""
         return say(text='{"ok": true, "problems": []}')
 
     def error(self, h, status, message):
@@ -104,7 +117,7 @@ class MockModel:
             for part in pieces(args, 9):
                 delta({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
         frames.append(": keep-alive\n\n")
-        usage = {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
+        usage = got.get("usage") or {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
         delta({}, got.get("finish") or ("tool_calls" if got["calls"] else "stop"), usage)
         if not got.get("hang"):
             frames.append("data: [DONE]\n\n")

@@ -28,6 +28,8 @@ pub fn setup_box(cfg: Config, job: str) -> str { box_name(cfg, job, "setup") }
 
 pub fn check_box(cfg: Config, job: str) -> str { box_name(cfg, job, "check") }
 
+pub fn review_box(cfg: Config, job: str) -> str { box_name(cfg, job, "review") }
+
 /// The image with the repository and its dependencies, before the agent works.
 pub fn base_image(cfg: Config, job: str) -> str { "localhost/factory-base-${home_tag(cfg.home)}-$job" }
 

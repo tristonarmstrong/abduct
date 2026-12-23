@@ -48,6 +48,8 @@ pub struct Reply {
     pub other: str = ""
     /// Factory stopped the answer, because the model repeated itself.
     pub looped: bool = false
+    /// The time for the answer was over.
+    pub late: bool = false
     priv rest: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 

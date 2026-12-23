@@ -133,6 +133,12 @@ pub struct Rec {
     /// The first stage started, so the UI knows about it.
     pub entered: bool = false
     pub reviews: u64 = 0
+    /// What the open review used until now.
+    pub review_turns: u64 = 0
+    pub review_ms: u64 = 0
+    pub review_cost: f64 = 0.0
+    /// What the review found when it sent the work back.
+    pub review_found: Vec<str> = []
     pub review_notes: Vec<str> = []
     pub title: str = ""
     pub summary: str = ""
@@ -158,6 +164,8 @@ pub struct Rec {
     /// When Factory saw the first failure after the last push, or 0.
     pub ci_failed_at: u64 = 0
     pub ci_log_tries: u64 = 0
+    /// How many times the app crashed while it worked on this job.
+    pub crashes: u64 = 0
 }
 
 /// A CI check that the user saw.
@@ -173,6 +181,8 @@ pub struct CiSeen {
 /// The last commit that Factory pushed, or "".
 pub fn Rec.head(r: Rec) -> str { if r.pushed.is_empty() { "" } else { r.pushed[r.pushed.len() - 1].clone() } }
 
+/// A job that was active in this many crashes fails, so that it cannot stop the app again and again.
+pub const LIMIT_CRASHES: u64 = 3
 pub const LIMIT_TURNS: u64 = 300
 pub const LIMIT_COST: f64 = 1.0
 /// A model that thinks for long needs time. The cost limit is the real brake.

@@ -70,6 +70,54 @@ pub fn Tool.of(call: Call) -> Tool fails { BadCall } {
     }
 }
 
+/// A problem that the reviewer found.
+@derive(std.Eq, std.Show)
+pub struct Problem {
+    pub what: str
+    /// A shell command that shows the problem. It is empty when a part of the issue is not done.
+    pub command: str = ""
+}
+
+/// A call of the reviewer.
+@derive(std.Eq, std.Show)
+pub enum ReviewCall {
+    /// `Bash` or `Read`.
+    Look { tool: Tool }
+    /// `dropped` problems had no command.
+    Verdict { problems: Vec<Problem>, dropped: u64 }
+}
+
+priv const MAX_PROBLEMS: u64 = 5
+
+pub fn ReviewCall.of(call: Call) -> ReviewCall fails { BadCall } {
+    if call.name == "bash" || call.name == "read" { return .Look { tool: Tool.of(call)? } }
+    if call.name != "verdict" { fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read or verdict." } }
+    let bad = BadCall { message: "The arguments must be a JSON object with ok (true or false) and problems (a list of objects with what and command)." }
+    let v = std.json.Value.parse(call.args) catch { std.json.Bad { .. } => fail bad }
+    let .Some(ok) = v.get_view("ok") else { fail bad }
+    let .Some(good) = ok.as_bool() else { fail bad }
+    let out: Vec<Problem> = []
+    let dropped: u64 = 0
+    if good { return .Verdict { problems: out, dropped } }
+    let .Some(list) = v.get_view("problems") else { fail bad }
+    let scope = false
+    for i in 0..list.len() {
+        let .Some(p) = list.at_view(i) else { continue }
+        let what = first_part(one_line(str_at(p, "what")), 500)
+        let command = str_at(p, "command")
+        if command.trim() == "" || command.contains("\0") { command = "" }
+        // Only one problem can have no command: a part of the issue that is not done.
+        let is_scope = p.get_view("scope") is .Some(x) && (x.as_bool() ?? false)
+        if what == "" || (command == "" && (scope || !is_scope)) || out.len() == MAX_PROBLEMS {
+            dropped += 1
+            continue
+        }
+        if command == "" { scope = true }
+        out.push(Problem { what, command })
+    }
+    .Verdict { problems: out, dropped }
+}
+
 /// A title from the model: one line with no control characters, 80 characters at most.
 pub fn short_title(text: str) -> str {
     let out = ""

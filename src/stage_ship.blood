@@ -11,10 +11,10 @@ pub fn pr_text(r: Rec) -> str {
     for c in r.checks {
         let result = if is_any(c.name, r.slow) {
             "did not end in ${BASE_SECONDS / 60} minutes before this change, so Factory did not use it"
-        } else if is_any(c.name, r.known) {
-            "fails, and it failed before this change too"
         } else if is_any(c.name, r.accepted) {
             "**fails with this change**"
+        } else if is_any(c.name, r.known) {
+            "fails, and it failed before this change too"
         } else {
             "passes"
         }

@@ -1,0 +1,14 @@
+namespace factory
+
+test "a trap and a signal are crashes, and a normal end is not" {
+    assert crash_reason(std.sys.Exit.Code { code: 0u8 }) == "" && crash_reason(std.sys.Exit.Code { code: 1u8 }) == ""
+    assert crash_reason(std.sys.Exit.Code { code: 101u8 }) == "a trap stopped it"
+    assert crash_reason(std.sys.Exit.Signal { number: 11u8 }) == "signal 11 stopped it"
+}
+
+test "the app starts again 5 times in 10 minutes" {
+    let crashes: Vec<u64> = []
+    for n in 0..5 { assert may_start_again(mut crashes, 1_000_000 + n) }
+    assert !may_start_again(mut crashes, 1_000_010)
+    assert may_start_again(mut crashes, 1_000_003 + 600_000)
+}

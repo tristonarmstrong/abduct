@@ -17,9 +17,23 @@ pub struct Config {
     /// The time between two looks at the CI. The other times of the watch come from it.
     pub poll_ms: u64 = 30_000
     pub open_ui: bool
+    /// The app started again after a crash.
+    pub after_crash: bool = false
     pub work: Thinking = Thinking {}
+    /// The settings of the review with no tools.
     pub review: Thinking = Thinking {}
+    /// One of the `REVIEW_*` texts.
+    pub review_mode: str = REVIEW_TOOLS
+    /// The time limit of the review with tools.
+    pub review_ms: u64 = 600_000
 }
+
+/// No review.
+pub const REVIEW_OFF: str = "off"
+/// The reviewer sees only the diff.
+pub const REVIEW_BLIND: str = "blind"
+/// The reviewer tests the change in a container.
+pub const REVIEW_TOOLS: str = "tools"
 
 /// How much the model can think in one kind of call.
 @derive(std.Eq, std.Show)
@@ -66,6 +80,7 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     let root = find_root()
     let effort = std.sys.Env.var("FACTORY_EFFORT") ?? ""
     let max_tokens = std.sys.Env.var("FACTORY_MAX_TOKENS") ?? ""
+    let mode = std.sys.Env.var("FACTORY_REVIEW") ?? ""
     let port = std.num.parse_u64(std.sys.Env.var_non_empty("FACTORY_PORT") ?? "4666") ?? 4666
     Config {
         home: std.sys.Env.var_non_empty("FACTORY_HOME") ?? "$data/factory",
@@ -77,10 +92,12 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         box_dir: "$root/box",
         box_image: "$BOX_IMAGE:${box_tag(read_or_empty("$root/box/Containerfile"))}",
         path: full_path(std.sys.Env.var("PATH") ?? "", home),
-        poll_ms: std.num.max(std.num.parse_u64(std.sys.Env.var("FACTORY_POLL_MS") ?? "") ?? 30_000, 50),
+        poll_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("FACTORY_POLL_MS") ?? "") ?? 30_000, 50, 3_600_000),
         open_ui: !((std.sys.Env.var("FACTORY_NO_OPEN") ?? "") == "1"),
         work: WORK_THINKING.with(effort, max_tokens),
         review: REVIEW_THINKING.with(effort, max_tokens),
+        review_mode: if is_any(mode, [REVIEW_OFF, REVIEW_BLIND]) { mode } else { REVIEW_TOOLS },
+        review_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("FACTORY_REVIEW_MS") ?? "") ?? 600_000, 1000, 86_400_000),
     }
 }
 

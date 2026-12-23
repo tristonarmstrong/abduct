@@ -1,9 +1,8 @@
 /// Stage `work`: the agent loop. One model answer, then its tool calls, until it calls `done`.
 namespace factory
 
-priv const MAX_QUIET: u64 = 2
-priv const SAME_REMIND: u64 = 3
-priv const SAME_STOP: u64 = 5
+/// Turns in a row with no tool call.
+pub const MAX_QUIET: u64 = 2
 
 pub fn stage_work(mut s: Shift) needs { Rig } fails { Halt } {
     if !s.wake_box()? { return }
@@ -17,7 +16,7 @@ pub fn stage_work(mut s: Shift) needs { Rig } fails { Halt } {
             let call = s.h.pending[0].clone()
             do_call(mut s, call)?
         }
-        s.rec.work_ms += (std.sys.Clock.now() - from) / 1_000_000
+        s.rec.work_ms += ms_since(from)
         s.save()
     }
 }
@@ -50,7 +49,7 @@ priv fn ask_stuck(mut s: Shift, body: str) needs { Rig } fails { Halt } {
 priv fn turn(mut s: Shift) needs { Rig } fails { Halt } {
     s.now("Thinks")
     let model = if s.rec.check_fails >= 2 || s.rec.ci_rounds >= 2 { PRO } else { FLASH }
-    let r = ask_model(mut s.rec, model, s.cfg.work, s.h.lines, TOOLS)?
+    let r = ask_model(mut s.rec, model, s.cfg.work, s.h.lines, TOOLS, .None)?
     s.rec.job.turns += 1
     if r.content.trim() != "" { tell_say(s.rec.job.id, r.content.trim()) }
     if !r.calls.is_empty() { s.rec.quiet_turns = 0 }
@@ -85,12 +84,8 @@ priv fn do_call(mut s: Shift, call: Call) needs { Rig } fails { Halt } {
     }
 }
 
-/// Gives a result to the model, with a reminder if it repeats itself.
-pub fn Shift.finish_call(mut s: Shift, call: Call, text: str) needs { std.sys.Fs } fails { Halt } {
-    let out = head_and_tail(text, MAX_RESULT)
-    if s.h.same >= SAME_REMIND { out.push("\n(You made this same call ${s.h.same} times. Do something different.)") }
-    s.h.answer(call, out)?
-}
+/// Gives a result to the model.
+pub fn Shift.finish_call(mut s: Shift, call: Call, text: str) needs { std.sys.Fs } fails { Halt } { s.h.finish(call, text, "")? }
 
 priv fn do_bash(mut s: Shift, call: Call, command: str, seconds: u64, title: str) needs { Rig } fails { Halt } {
     let id = s.id()
@@ -103,8 +98,12 @@ priv fn do_bash(mut s: Shift, call: Call, command: str, seconds: u64, title: str
     refresh_patch(mut s)?
     if s.patch() != before { show_changes(mut s, call.id)? }
     tell_end(id, call.id, r.ok(), r.ms, output)
-    let status = if r.timed_out || is_time_over(r.code) { "The command did not end in $seconds seconds. It was stopped." } else { "exit code ${r.code}" }
-    s.finish_call(call, "$status\n$output")?
+    s.finish_call(call, "${status_text(r, seconds)}\n$output")?
+}
+
+/// How a command ended, for the model.
+pub fn status_text(r: Ran, seconds: u64) -> str {
+    if r.timed_out || is_time_over(r.code) { "The command did not end in $seconds seconds. It was stopped." } else { "exit code ${r.code}" }
 }
 
 priv const MAX_SHOWN_FILES: u64 = 20
@@ -139,14 +138,14 @@ priv fn do_edit(mut s: Shift, call: Call, path: str, old: str, new: str) needs {
     let from = std.sys.Clock.now()
     let d = try { edit_file(id, s.box(), path, old, new)? } catch {
         BadCall { message } => {
-            tell_end(id, call.id, false, (std.sys.Clock.now() - from) / 1_000_000, message)
+            tell_end(id, call.id, false, ms_since(from), message)
             s.finish_call(call, "Error: $message")?
             return
         }
         _ => ?
     }
     tell_edit(id, call.id, path, d)
-    tell_end(id, call.id, true, (std.sys.Clock.now() - from) / 1_000_000, "")
+    tell_end(id, call.id, true, ms_since(from), "")
     refresh_patch(mut s)?
     s.tree = ""
     s.finish_call(call, "The file $path is changed: ${d.added} new lines, ${d.removed} removed lines.")?

@@ -1,0 +1,103 @@
+/// The program that the user starts is a small supervisor. It starts the real app as its child, and
+/// starts it again after a crash. The port, the token and the jobs stay the same.
+namespace factory
+
+priv const MAX_CRASHES: u64 = 5
+priv const CRASH_WINDOW_MS: u64 = 600_000
+/// The app has this time to end after Ctrl+C.
+priv const END_MS: u64 = 10_000
+priv const STEP_NS: u64 = 50_000_000
+priv const SIGTERM: i32 = 15
+
+/// The first argument of the child, for its first start and for a start after a crash.
+pub const CHILD_FIRST: str = "--child"
+pub const CHILD_AGAIN: str = "--child-again"
+
+/// Why the app ended, or "" if this was not a crash. A trap of Blood ends with status 101.
+pub fn crash_reason(end: std.sys.Exit) -> str {
+    match end {
+        .Code { code } => if code <= 1 { "" } else if code == 101 { "a trap stopped it" } else { "it ended with status ${code.to_u64()}" }
+        .Signal { number } => "signal ${number.to_u64()} stopped it"
+        _ => "it ended for an unknown reason"
+    }
+}
+
+/// Records a crash at `now`. False if there were too many crashes in a short time.
+pub fn may_start_again(mut crashes: Vec<u64>, now: u64) -> bool {
+    crashes.retain { at => now.saturating_sub(at) < CRASH_WINDOW_MS }
+    crashes.push(now)
+    crashes.len() <= MAX_CRASHES
+}
+
+/// Runs the app until it ends normally. The result is the exit status of the program.
+pub fn supervise(cfg: Config, signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    // The program file can change while Factory runs, so the path comes one time.
+    let program = std.sys.Process.self_path()?
+    let crashes: Vec<u64> = []
+    let mode = CHILD_FIRST.clone()
+    loop {
+        let tail = ""
+        let (end, stopped) = run_app(program, mode, signals, mut tail)?
+        let reason = crash_reason(end)
+        if stopped { return 0 }
+        if reason == "" { return if end == (std.sys.Exit.Code { code: 0u8 }) { 0u8 } else { 1u8 } }
+        let again = may_start_again(mut crashes, now_ms())
+        let next = if again { "Factory starts it again (${crashes.len()} of $MAX_CRASHES in 10 minutes)." } else { "This was the crash number ${crashes.len()} in 10 minutes, so Factory stops." }
+        log("the app crashed: $reason. $next")
+        append_private("${cfg.home}/crash.log", "== ${std.time.format_rfc3339(std.sys.Clock.wall())} The app crashed: $reason. $next\n${last_part(tail, 4000)}\n") catch {
+            std.sys.IoError { .. } => log("cannot write ${cfg.home}/crash.log")
+        }
+        if !again { return 1 }
+        mode = CHILD_AGAIN.clone()
+    }
+}
+
+/// Runs the app one time. `tail` gets the end of its errors. The second result is true if a signal asked for the end.
+priv fn run_app(program: str, mode: str, signals: std.sys.SignalWatcher, mut tail: str) -> (std.sys.Exit, bool) needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args.push(mode.clone())
+    // With its own group, the app gets Ctrl+C one time only: from here.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    let stop_at: Option<u64> = .None
+    let part = std.bytes.Bytes.new()
+    loop {
+        part.clear()
+        let open = true
+        try {
+            if child.read_stderr_within(mut part, STEP_NS)? == 0 { open = false }
+        } catch {
+            std.sys.IoError { kind, .. } => if !(kind is std.sys.IoKind.TimedOut) { open = false }
+        }
+        if part.len() > 0 {
+            let _ = try std.sys.Stdio.write_err_bytes(part.view_of())
+            tail = last_part("$tail${std.text.from_utf8_lossy(part.view_of())}", 8000)
+        }
+        let asked = std.sys.Signals.try_recv(signals) catch { std.sys.IoError { .. } => .None }
+        if stop_at is .None && asked is .Some(_) {
+            stop_at = .Some(std.sys.Clock.now())
+            std.sys.Process.kill(child.pid().to_u64(), SIGTERM) catch { _ => () }
+        }
+        if stop_at is .Some(at) && ms_since(at) > END_MS {
+            log("the app did not end in time")
+            child.abort()
+            return (std.sys.Exit.Unknown, true)
+        }
+        // A program that the app started can keep the pipe open, so the end of the app counts too.
+        let ended = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        if ended is .Some(end) && (!open || part.len() == 0) {
+            // The child ended already. This drops its pipe.
+            child.abort()
+            return (end, stop_at is .Some(_))
+        }
+        if !open { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+}
+
+/// The parent process of this process.
+pub fn parent_pid() -> u64 needs { std.sys.Fs } {
+    // The name of the program is between brackets and can have spaces.
+    let text = read_or_empty("/proc/self/stat")
+    let at = text.rfind(") ") catch { NotFound { .. } => return 0 }
+    let words = text[at + 2..].clone().split(" ")
+    if words.len() < 2 { 0 } else { std.num.parse_u64(words[1]) ?? 0 }
+}

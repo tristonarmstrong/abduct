@@ -1,0 +1,247 @@
+/// Reads the names of failed tests from the output of test programs. With the names, Factory sees a
+/// new failure in a check that failed before the change too.
+namespace factory
+
+/// The failed tests in one output. A name is `file > test`, or only `file` if the complete file failed.
+priv struct Found {
+    names: Vec<str> = []
+    /// The output comes from a test program that Factory knows.
+    known: bool = false
+    /// The names and the counts of the program do not agree.
+    wrong: bool = false
+    /// The program ended early, so other tests can fail too.
+    partial: bool = false
+}
+
+priv fn Found.add(mut f: Found, name: str) {
+    let n = first_part(name.trim(), 400)
+    if n != "" && !is_any(n, f.names) { f.names.push(n) }
+}
+
+/// The names of the failed tests, or `.None` if Factory cannot read them. On the base, the list must be complete.
+pub fn failed_tests(output: str, base: bool) -> Option<Vec<str>> {
+    let lines = [plain(l).trim_end() for l in output.lines()]
+    let f = Found {}
+    read_pytest(lines, mut f)
+    read_jest(lines, mut f)
+    read_vitest(lines, mut f)
+    read_go(lines, mut f)
+    read_cargo(lines, mut f)
+    read_phpunit(lines, mut f)
+    read_pest(lines, mut f)
+    if !f.known || f.wrong || f.names.is_empty() || (base && f.partial) { return .None }
+    .Some(f.names.clone())
+}
+
+/// The tests in `now` that did not fail in `before`.
+pub fn new_failures(before: [str], now: [str]) -> Vec<str> {
+    let old: std.Set<str> = std.Set.new()
+    for b in before { let _ = old.insert(b.clone()) }
+    let out: Vec<str> = []
+    for n in now {
+        // If a complete file failed before, its tests are not new.
+        let covered = false
+        let part = ""
+        for piece in n.split(" > ") {
+            part = if part == "" { piece.clone() } else { "$part > $piece" }
+            if old.contains(part) { covered = true }
+        }
+        if !covered { out.push(n.clone()) }
+    }
+    out
+}
+
+/// The number directly before `word` in `line`, or 0. In `2 failed, 1 passed`, the number before ` failed` is 2.
+priv fn count_before(line: str, word: str) -> u64 {
+    let at = line.find(word) catch { NotFound { .. } => return 0 }
+    let from = at
+    while from > 0 && std.text.is_ascii_digit(line.byte(from - 1)) { from -= 1 }
+    std.num.parse_u64(line[from..at].clone()) ?? 0
+}
+
+/// The text before `mark`, or all text.
+priv fn before(text: str, mark: str) -> str {
+    let at = text.find(mark) catch { NotFound { .. } => return text.clone() }
+    text[..at].clone()
+}
+
+/// `file::test` as `file > test`.
+priv fn test_name(id: str) -> str {
+    let at = id.find("::") catch { NotFound { .. } => return id.clone() }
+    "${id[..at]} > ${id[at + 2..]}"
+}
+
+/// `FAILED tests/test_a.py::test_x[a - b] - assert ...` after the title of the short summary.
+priv fn read_pytest(lines: [str], mut f: Found) {
+    let inside = false
+    let found: u64 = 0
+    let wanted: u64 = 0
+    for l in lines {
+        if l.contains("= short test summary info =") {
+            inside = true
+            f.known = true
+            continue
+        }
+        if !inside { continue }
+        if l.contains("!!! Interrupted: ") || l.contains("!!! stopping after ") { f.partial = true }
+        for word in ["FAILED ", "ERROR "] {
+            if !l.starts_with(word) { continue }
+            let rest = l[word.len()..].clone()
+            let name = before(rest, " - ")
+            // The values of a test can have ` - ` too.
+            if name.contains("[") && !name.ends_with("]") {
+                let end = rest.find("] - ") catch { NotFound { .. } => rest.len() }
+                name = rest[..std.num.min(end + 1, rest.len())].clone()
+            }
+            f.add(test_name(name))
+            found += 1
+        }
+        // The last line has the counts.
+        if l.contains(" in ") {
+            let n = count_before(l, " failed") + count_before(l, " error")
+            if n > 0 { wanted = n }
+        }
+    }
+    if inside && found != wanted { f.wrong = true }
+}
+
+/// `FAIL path`, and after it `  ● group › test` for each failed test.
+priv fn read_jest(lines: [str], mut f: Found) {
+    if !lines.any({ l => l.starts_with("Test Suites: ") }) { return }
+    f.known = true
+    let file = ""
+    let tests = Found {}
+    for l in lines {
+        if l.starts_with("FAIL ") {
+            file = before(l[5..].clone(), " (").trim()
+        } else if l.starts_with("  \u{25cf} ") {
+            let name = l[6..].clone().trim()
+            if name == "Test suite failed to run" {
+                f.add(file)
+            } else if name != "Console" {
+                tests.add("$file > ${name.replace(" \u{203a} ", " > ")}")
+            }
+        } else if l.starts_with("Tests: ") && count_before(l, " failed") != tests.names.len() {
+            f.wrong = true
+        }
+    }
+    for n in tests.names { f.add(n) }
+}
+
+/// ` FAIL  path > group > test`, or ` FAIL  path [ path ]` if the file failed.
+priv fn read_vitest(lines: [str], mut f: Found) {
+    if !lines.any({ l => l.trim().starts_with("Test Files ") }) { return }
+    f.known = true
+    let tests = Found {}
+    for l in lines {
+        let t = l.trim()
+        if t.starts_with("FAIL  ") {
+            let name = before(t[6..].clone(), " [ ").trim()
+            if name.contains(" > ") { tests.add(name) } else { f.add(name) }
+        } else if t.starts_with("Tests ") && count_before(t, " failed") != tests.names.len() {
+            f.wrong = true
+        } else if t.starts_with("Errors ") {
+            f.wrong = true
+        }
+    }
+    for n in tests.names { f.add(n) }
+}
+
+/// `--- FAIL: TestA/sub (0.00s)`, and after the tests of a package `FAIL<TAB>package<TAB>time`.
+priv fn read_go(lines: [str], mut f: Found) {
+    let tests: Vec<str> = []
+    let panics = false
+    for l in lines {
+        let t = l.trim()
+        if t.starts_with("--- FAIL: ") {
+            tests.push(before(t[10..].clone(), " ("))
+        } else if l.starts_with("panic: ") {
+            panics = true
+        } else if l.starts_with("FAIL\t") {
+            f.known = true
+            let package = before(before(l[5..].clone(), "\t"), " [")
+            // After a panic, the other tests of the package did not run.
+            if panics || tests.is_empty() { f.add(package) } else {
+                for n in tests { f.add("$package > $n") }
+            }
+            tests = []
+            panics = false
+        } else if l.starts_with("ok  \t") {
+            tests = []
+            panics = false
+        }
+    }
+}
+
+/// `test path::name ... FAILED`, after the line of its program.
+priv fn read_cargo(lines: [str], mut f: Found) {
+    let target = ""
+    let found: u64 = 0
+    // The program of the tests did not give its result yet.
+    let open = false
+    for l in lines {
+        let t = l.trim()
+        if t.starts_with("Running ") && t.ends_with(")") {
+            target = before(t[8..].clone(), " (")
+            open = true
+            found = 0
+        } else if t.starts_with("Doc-tests ") {
+            target = t.clone()
+            open = true
+            found = 0
+        } else if l.len() > 16 && l.starts_with("test ") && l.ends_with(" ... FAILED") {
+            f.add("$target > ${l[5..l.len() - 11]}")
+            found += 1
+        } else if l.starts_with("test result: ") {
+            if l.starts_with("test result: FAILED") {
+                f.known = true
+                if count_before(l, " failed") != found { f.wrong = true }
+            }
+            open = false
+        } else if l.contains("process didn't exit successfully") && open && target != "" {
+            f.known = true
+            f.add(target)
+        } else if l.starts_with("error: could not compile ") {
+            f.known = true
+            f.partial = true
+            f.add("the build with cargo")
+        }
+    }
+}
+
+/// `1) Class::test` below `There was 1 failure:` or `There were 2 errors:`.
+priv fn read_phpunit(lines: [str], mut f: Found) {
+    let wanted: u64 = 0
+    let found: u64 = 0
+    let inside = false
+    for l in lines {
+        if l.starts_with("There was ") || l.starts_with("There were ") {
+            let n = count_before(l, " failure") + count_before(l, " error")
+            inside = n > 0 && l.ends_with(":")
+            if inside {
+                wanted += n
+                f.known = true
+            }
+        }
+        if !inside || l.len() == 0 || !std.text.is_ascii_digit(l.byte(0)) { continue }
+        let at = l.find(") ") catch { NotFound { .. } => continue }
+        if !(l[at + 2..].clone()).contains("::") || at > 5 { continue }
+        f.add(test_name(l[at + 2..].clone()))
+        found += 1
+    }
+    if found != wanted { f.wrong = true }
+}
+
+/// `   FAILED  Tests\Unit\ATest > it works      Exception`, from Pest and from `php artisan test`.
+priv fn read_pest(lines: [str], mut f: Found) {
+    let tests = Found {}
+    for l in lines {
+        let t = l.trim()
+        if t.starts_with("FAILED  ") && t.contains(" > ") { tests.add(before(t[8..].clone(), "  ")) }
+        if t.starts_with("Tests: ") && t.ends_with("assertions)") && t.contains(" failed") {
+            f.known = true
+            if count_before(t, " failed") != tests.names.len() { f.wrong = true }
+        }
+    }
+    for n in tests.names { f.add(n) }
+}

@@ -29,6 +29,8 @@ priv fn read_tree(dir: str) -> Tree needs { std.sys.Fs } {
         composer_json: read_repo_file("$dir/composer.json"),
         makefile: read_repo_file("$dir/Makefile"),
         pyproject: read_repo_file("$dir/pyproject.toml"),
+        nvmrc: read_repo_file("$dir/.nvmrc"),
+        node_version: read_repo_file("$dir/.node-version"),
     }
 }
 
@@ -44,31 +46,56 @@ pub struct CheckRun {
     pub ok: bool
     pub output: str
     pub code: i64 = 0
+    /// The check fails because of the change, and the user did not permit it.
+    pub blocks: bool = false
+    /// The tests that fail now and did not fail on the base.
+    pub fresh: Vec<str> = []
 }
+
+/// The failed tests of one check on the base.
+@derive(std.Json)
+priv struct BaseFailures {
+    check: str
+    tests: Vec<str>
+}
+
+priv const BASE_FILE: str = "base_failures.json"
 
 /// True if `pytest` found no tests, so it is not a check of this repository.
 pub fn CheckRun.has_no_tests(c: CheckRun) -> bool { c.code == 5 && c.step.command.contains("pytest") }
 
-/// Runs the checks in a container and shows each result. `known` checks do not block.
+/// Runs the checks in a container and shows each result. A `known` check blocks only if a new test fails in it.
 pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { Rig } fails { Halt } {
     let out: Vec<CheckRun> = []
     let id = s.id()
+    let failures: Vec<BaseFailures> = if base { [] } else { std.json.decode<Vec<BaseFailures>>(s.get(BASE_FILE)) ?? [] }
     for step in s.rec.checks.clone() {
         if is_any(step.name, s.rec.slow) { continue }
         s.now(if base { "Runs ${step.name} before the change" } else { "Runs ${step.name}" })
         tell_check(id, "box", step, "run", 0, "")
         let seconds = if base { BASE_SECONDS } else { CHECK_SECONDS }
-        let r = run(command_in_box(id, name, step.command, seconds))?
+        let r = run(Run { keep: 4_000_000, ..command_in_box(id, name, step.command, seconds) })?
         let late = r.timed_out || is_time_over(r.code)
         let text = if late { "${r.text()}\n(time limit: ${seconds / 60} minutes)" } else { r.text() }
-        let status = if r.ok() { "pass" } else if base || is_any(step.name, s.rec.known) || is_any(step.name, s.rec.accepted) { "known" } else { "fail" }
+        let known = is_any(step.name, s.rec.known)
+        let fresh: Vec<str> = []
+        if !r.ok() && !late && !r.cut && (base || known) && failed_tests(text, base) is .Some(tests) {
+            if base { failures.push(BaseFailures { check: step.name.clone(), tests: tests.clone() }) } else {
+                for f in failures {
+                    if f.check == step.name { fresh = new_failures(f.tests, tests) }
+                }
+            }
+        }
+        let blocks = !r.ok() && !base && !is_any(step.name, s.rec.accepted) && (!known || !fresh.is_empty())
+        let status = if r.ok() { "pass" } else if blocks { "fail" } else { "known" }
         tell_check(id, "box", step, status, r.ms, text)
         if base && late {
             s.rec.slow.push(step.name.clone())
             tell_note(id, "The check ${step.name} did not end in ${seconds / 60} minutes. Factory does not use it for this job.")
         }
-        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code })
+        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code, blocks, fresh })
     }
+    if base { s.put(BASE_FILE, std.json.encode(failures))? }
     out
 }
 
@@ -159,6 +186,9 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         s.h = History {}
         s.rec.check_fails = 0
         s.rec.reviews = 0
+        s.rec.review_found = []
+        s.rec.review_notes = []
+        s.reset_review()
         s.rec.quiet_turns = 0
         s.rec.commit = ""
         s.rec.slow = []

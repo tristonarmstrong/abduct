@@ -51,14 +51,23 @@ pub fn Verdict.of(r: Reply) -> Verdict {
     }
 }
 
+/// The limits of work that can end without its result, for example a review.
+@derive(Copy)
+pub struct Leash {
+    /// The time that is left for all answers of one `ask_model`.
+    pub ms: u64
+    /// `cost_usd` of the job must stay below this.
+    pub cost: f64
+}
+
 /// One request, with no retry.
-priv fn request(job: str, model: str, body_file: str, body_len: u64) -> Reply needs { Rig } fails { Halt } {
+priv fn request(job: str, model: str, body_file: str, body_len: u64, limit_ms: u64) -> Reply needs { Rig } fails { Halt } {
     let reply = Reply {}
     let think = Batch {}
     let say = Batch {}
     let guard = LoopGuard {}
     let config = curl_config(Desk.config().model_url, Desk.key(), body_file)
-    let r = run_live(Run { argv: ["curl", "--disable", "--config", "-"], stdin: std.bytes.of_str(config), job: job.clone(), timeout_ms: 3_660_000, keep: 1000 }, { part =>
+    let r = run_live(Run { argv: ["curl", "--disable", "--config", "-"], stdin: std.bytes.of_str(config), job: job.clone(), timeout_ms: limit_ms, keep: 1000 }, { part =>
         let news = reply.feed(part)
         for d in news {
             if d.channel is .Think { think.push(d.text) } else { say.push(d.text) }
@@ -70,6 +79,7 @@ priv fn request(job: str, model: str, body_file: str, body_len: u64) -> Reply ne
         !reply.looped
     })?
     let _ = reply.finish_feed()
+    reply.late = r.timed_out
     let now = std.sys.Clock.now()
     send_delta(job, .Think, think.take(now, true))
     send_delta(job, .Say, say.take(now, true))
@@ -109,8 +119,8 @@ priv fn wait_for_key(mut rec: Rec, body: str) needs { Rig } fails { Halt } {
 
 /// Asks the model for one answer. It adds the cost to `rec`. It asks again when DeepSeek is busy or
 /// when the answer is not useful, and it opens a card when only the user can help. With empty `tools`
-/// the answer is JSON text.
-pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str) -> Reply needs { Rig } fails { Halt } {
+/// the answer is JSON text. At the end of the `leash`, the result has `late`.
+pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str, leash: Option<Leash>) -> Reply needs { Rig } fails { Halt } {
     if Desk.key() == "" { wait_for_key(mut rec, "Paste a key from platform.deepseek.com. The key stays on this computer.")? }
     let body_file = "${Desk.config().job_dir(rec.job.id)}/request.json"
     let body = request_body(model, t, lines, tools)
@@ -119,11 +129,19 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
     }
     rec.job.model = model.clone()
     let trouble = ""
+    let from = std.sys.Clock.now()
     for n in 0..=RETRIES {
         // An answer that is not useful costs money too.
-        if n > 0 { check_cost(mut rec)? }
-        let reply = request(rec.job.id, model, body_file, body.len())?
+        let limit_ms: u64 = 3_660_000
+        if leash is .Some(l) {
+            limit_ms = l.ms.saturating_sub(ms_since(from))
+            if limit_ms == 0 || rec.job.cost_usd >= l.cost { return Reply { late: true } }
+        } else if n > 0 {
+            check_cost(mut rec)?
+        }
+        let reply = request(rec.job.id, model, body_file, body.len(), limit_ms)?
         rec.job.cost_usd += reply.usage.cost(model)
+        if reply.late && leash is .Some(_) { return reply }
         let verdict = Verdict.of(reply)
         let fault = if reply.looped { "The model said the same thing again and again." } else if verdict is .Good { fault_of(reply, tools != "") } else { "" }
         if fault != "" {

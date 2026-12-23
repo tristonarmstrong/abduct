@@ -48,7 +48,6 @@ priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
 {
     let url = "${cfg.origin()}/?k=$token"
     let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: cfg.port, tick_ms: .Some(20), drain_ms: 200 })?
-    http.ServerHandle.release(move handle)
     log("ready at ${cfg.origin()}")
     log("the link with the session is in ${cfg.home}/url")
     let browser = ui_command(cfg, url)
@@ -61,6 +60,12 @@ priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
             if cfg.open_ui { open_ui(browser) }
             helper_loop()
         }
+        // Without its supervisor, the app ends. The next start continues the jobs.
+        let parent = parent_pid()
+        let leash = fork {
+            while !Desk.is_closing() && parent_pid() == parent { std.sys.Clock.sleep(std.time.millis(100)) }
+            handle.shutdown()
+        }
         provide { Site(token), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None } {
             srv.run_on_signals(signals) catch { _ => log("the web server failed") }
         }
@@ -68,23 +73,47 @@ priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
         std.tasks.Task.join_ok(move work)
         std.tasks.Task.join_ok(move watch)
         std.tasks.Task.join_ok(move help)
+        std.tasks.Task.join_ok(move leash)
     }
+    http.ServerHandle.release(move handle)
 }
 
-priv fn start(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
+/// Takes the lock on `name` in the data folder, or `.None` if another process keeps it for `tries` looks.
+priv fn take_lock(cfg: Config, name: str, tries: u64) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("${cfg.home}/$name", std.sys.OpenHow.ReadWriteCreate)?
+    for n in 0..tries {
+        if n > 0 { std.sys.Clock.sleep(std.time.millis(50)) }
+        if (try std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)).is_ok() { return .Some(move lock) }
+    }
+    std.sys.Fs.close_quiet(move lock)
+    .None
+}
+
+/// The program that the user starts. Two apps must not work in the same folder.
+priv fn start(cfg: Config) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.os.Errno } {
     make_private_dir(cfg.home)?
-    // Two apps must not work in the same folder.
-    let lock = std.sys.Fs.open("${cfg.home}/lock", std.sys.OpenHow.ReadWriteCreate)?
-    defer std.sys.Fs.close_quiet(move lock)
     let token = load_token(cfg)?
     let url = "${cfg.origin()}/?k=$token"
-    let locked = (try std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)).is_ok()
-    if !locked {
+    let .Some(lock) = take_lock(cfg, "lock", 1)? else {
         log("Factory runs already at ${cfg.origin()}")
         if cfg.open_ui { open_ui(ui_command(cfg, url)) }
-        return
+        return 0
     }
+    defer std.sys.Fs.close_quiet(move lock)
     write_private("${cfg.home}/url", "$url\n")?
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer std.sys.SignalWatcher.close(move signals) catch { std.sys.IoError { .. } => () }
+    supervise(cfg, signals)?
+}
+
+/// The app itself: the web server and the workers.
+priv fn start_app(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
+    let token = load_token(cfg)?
+    // An app without its supervisor needs a moment to end.
+    let .Some(lock) = take_lock(cfg, "app.lock", 100)? else {
+        fail std.sys.io(std.sys.IoKind.WouldBlock, "(an old Factory still runs in ${cfg.home})")
+    }
+    defer std.sys.Fs.close_quiet(move lock)
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
     defer std.sys.SignalWatcher.close(move signals) catch { std.sys.IoError { .. } => () }
     let hub = http.SseHubConfig { max_pending_per_conn: 20_000 }
@@ -97,7 +126,14 @@ priv fn start(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { std.s
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         try {
-            start(Config.load())?
+            let cfg = Config.load()
+            let mode = std.sys.Env.arg(0) ?? ""
+            if mode != CHILD_FIRST && mode != CHILD_AGAIN { return start(cfg)? }
+            if mode == CHILD_AGAIN {
+                cfg.open_ui = false
+                cfg.after_crash = true
+            }
+            start_app(cfg)?
             0u8
         } catch {
             std.sys.IoError { path, kind } => {

@@ -2,6 +2,10 @@
 /// changed, so the start of each request stays the same and DeepSeek can use its cache.
 namespace factory
 
+priv const SAME_REMIND: u64 = 3
+/// After this many equal calls in a row, the model does not make progress.
+pub const SAME_STOP: u64 = 5
+
 pub struct History {
     pub lines: Vec<str> = []
     /// Calls that have no result yet, in order.
@@ -83,6 +87,14 @@ pub fn History.add(mut h: History, line: str) needs { std.sys.Fs } fails { Halt 
         std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the messages of the job." }
     }
     let _ = h.note(line)
+}
+
+/// Adds the result of a call, with a reminder if the model repeats itself.
+pub fn History.finish(mut h: History, call: Call, text: str, more: str) needs { std.sys.Fs } fails { Halt } {
+    let out = head_and_tail(text, MAX_RESULT)
+    if h.same >= SAME_REMIND { out.push("\n(You made this same call ${h.same} times. Do something different.)") }
+    out.push(more)
+    h.answer(call, out)?
 }
 
 /// Adds the result of a call.

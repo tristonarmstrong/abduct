@@ -1,0 +1,226 @@
+/// Stage `review`: a model with a new context tests the change in its own container. It must prove
+/// each problem with a command, and Factory runs that command again in a clean container.
+namespace factory
+
+priv const MAX_REVIEW_TURNS: u64 = 40
+priv const MAX_REVIEW_COST: f64 = 0.15
+/// The reviewer knows about the end when this many steps or this much time is left.
+priv const LAST_TURNS: u64 = 6
+priv const LAST_MS: u64 = 120_000
+priv const PROOF_SECONDS: u64 = 120
+/// An answer with this many tokens costs about 0.08 USD, so one answer cannot use the complete budget.
+priv const TEST_THINKING: Thinking = Thinking { effort: "high", max_tokens: 64_000 }
+
+/// The end of a review. `why` is empty if the reviewer gave a verdict.
+priv struct Outcome {
+    problems: Vec<Problem> = []
+    dropped: u64 = 0
+    why: str = ""
+}
+
+pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_BALANCE)
+    take_budget(mut s.rec)
+    if s.cfg.review_mode == REVIEW_BLIND {
+        blind_review(mut s)?
+        return
+    }
+    let end = test_change(mut s)?
+    remove_box(s.id(), review_box(s.cfg, s.id()))?
+    if end.why != "" {
+        s.rec.review_notes = [end.why.clone()]
+        s.pass(end.why)
+        s.enter(SHIP, "Opens the pull request")
+        return
+    }
+    if end.problems.is_empty() {
+        s.pass(if end.dropped > 0 { "The review could not prove a problem" } else { "The review found no problems" })
+        s.enter(SHIP, "Opens the pull request")
+        return
+    }
+    let list = prove(mut s, end.problems)?
+    s.rec.reviews = 1
+    s.rec.review_found = [p.what.clone() for p in end.problems]
+    s.put("reviewed.diff", s.patch())?
+    tell_note(s.id(), "The review found problems:\n- ${std.text.join(s.rec.review_found, "\n- ")}")
+    s.back_to_work("The review found problems", problems_message(list))?
+}
+
+/// Tells the reader of the PR about problems that the agent did not accept.
+pub fn note_ignored(mut s: Shift) needs { std.sys.Fs } {
+    if !s.rec.review_found.is_empty() && s.bytes("reviewed.diff") == s.patch() {
+        s.rec.review_notes = ["The agent did not agree with this problem and changed nothing for it: $p" for p in s.rec.review_found]
+    }
+}
+
+pub fn Shift.reset_review(mut s: Shift) {
+    s.rec.review_turns = 0
+    s.rec.review_ms = 0
+    s.rec.review_cost = 0.0
+}
+
+/// Starts a clean container with the change. False if the change does not apply.
+priv fn start_changed(s: Shift, name: str) -> bool needs { Rig } fails { Halt } {
+    start_box(s.cfg, s.id(), name, base_image(s.cfg, s.id()), .Off)?
+    run(Run { stdin: s.patch(), timeout_ms: 120_000, ..in_box(s.id(), name, APPLY, []) })?.ok()
+}
+
+/// The loop of the reviewer: one model answer, then its calls, until it calls `verdict` or reaches a limit.
+priv fn test_change(mut s: Shift) -> Outcome needs { Rig } fails { Halt } {
+    let id = s.id()
+    let name = review_box(s.cfg, id)
+    let file = "${s.dir()}/review.jsonl"
+    let h = History {}
+    // After a restart, the review continues if its container is still there.
+    if s.rec.review_turns > 0 && revive_box(id, name)? { h = History.load(file) }
+    if h.lines.is_empty() {
+        s.reset_review()
+        s.put("review.jsonl", "")?
+        if !start_changed(s, name)? { return Outcome { why: "The review could not start." } }
+        h = History.load(file)
+        h.add(system_message(TESTER))?
+        h.add(user_message(test_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known)))?
+    }
+    let quiet: u64 = 0
+    loop {
+        check_halt(id)?
+        let from = std.sys.Clock.now()
+        if s.rec.review_ms >= s.cfg.review_ms { return Outcome { why: "The review reached its time limit and gave no result." } }
+        if !h.pending.is_empty() {
+            let call = h.pending[0].clone()
+            if do_review_call(mut s, mut h, name, call)? is .Some(end) { return end.clone() }
+        } else {
+            if s.rec.review_turns >= MAX_REVIEW_TURNS { return Outcome { why: "The review reached its limit of $MAX_REVIEW_TURNS steps and gave no result." } }
+            if s.rec.review_cost >= MAX_REVIEW_COST { return Outcome { why: COST_OVER } }
+            if h.same >= SAME_STOP { return Outcome { why: NO_RESULT } }
+            if h.model_spoke_last {
+                quiet += 1
+                if quiet > MAX_QUIET { return Outcome { why: NO_RESULT } }
+                h.add(user_message("You did not call a tool. Test the change with bash, or call verdict."))?
+            }
+            s.now("Tests the change")
+            let before = s.rec.job.cost_usd
+            let leash = Leash { ms: s.cfg.review_ms.saturating_sub(s.rec.review_ms), cost: before + MAX_REVIEW_COST - s.rec.review_cost }
+            let r = ask_model(mut s.rec, FLASH, TEST_THINKING, h.lines, REVIEW_TOOLS_JSON, .Some(leash))?
+            s.rec.review_cost += s.rec.job.cost_usd - before
+            s.rec.review_turns += 1
+            if r.late {
+                s.save()
+                return Outcome { why: if s.rec.review_cost >= MAX_REVIEW_COST { COST_OVER } else { "The review reached its time limit and gave no result." } }
+            }
+            if r.content.trim() != "" { tell_say(id, r.content.trim()) }
+            if !r.calls.is_empty() { quiet = 0 }
+            h.add(assistant_message(r))?
+        }
+        s.rec.review_ms += ms_since(from)
+        s.save()
+    }
+}
+
+priv const COST_OVER: str = "The review reached its cost limit and gave no result."
+priv const NO_RESULT: str = "The review gave no clear result."
+
+/// Runs one call of the reviewer. A verdict gives the outcome.
+priv fn do_review_call(mut s: Shift, mut h: History, name: str, call: Call) -> Option<Outcome> needs { Rig } fails { Halt } {
+    let id = s.id()
+    let what = ReviewCall.of(call) catch {
+        BadCall { message } => {
+            h.finish(call, "Error: $message", "")?
+            return .None
+        }
+    }
+    let left_ms = s.cfg.review_ms.saturating_sub(s.rec.review_ms)
+    let more = if s.rec.review_turns + LAST_TURNS >= MAX_REVIEW_TURNS || left_ms <= LAST_MS { "\n(The review ends soon. Call verdict now with what you know.)" } else { "" }
+    match what {
+        .Verdict { problems, dropped } => return .Some(Outcome { problems: problems.clone(), dropped })
+        .Look { tool } => match tool {
+            .Bash { command, seconds, title } => {
+                s.now(title)
+                tell_tool(id, call.id, "bash", title, command)
+                let limit = std.num.clamp(left_ms / 1000, 1, seconds)
+                let r = run_output(command_in_box(id, name, command, limit), call.id)?
+                tell_end(id, call.id, r.ok(), r.ms, r.text())
+                h.finish(call, "${status_text(r, limit)}\n${r.text()}", more)?
+            }
+            .Read { path, start, end } => {
+                s.now("Reads $path")
+                tell_tool(id, call.id, "read", "Reads $path", path)
+                let r = read_file(id, name, path, start, end)?
+                tell_end(id, call.id, r.ok(), r.ms, r.text())
+                h.finish(call, if r.text() == "" { "(no lines)" } else { r.text() }, more)?
+            }
+            // `ReviewCall.of` gives no other tool.
+            _ => h.finish(call, "Error: use bash, read or verdict.", more)?
+        }
+    }
+    .None
+}
+
+/// Runs the command of each problem in a new clean container. Gives the text for the agent.
+priv fn prove(mut s: Shift, problems: [Problem]) -> str needs { Rig } fails { Halt } {
+    let id = s.id()
+    let name = check_box(s.cfg, id)
+    let out = ""
+    let number: u64 = 0
+    for p in problems {
+        number += 1
+        out.push("Problem $number: ${p.what}\n")
+        if p.command == "" {
+            out.push("(The reviewer says that this part of the issue is not done. There is no command for it.)\n\n")
+            continue
+        }
+        s.now("Runs the proof of problem $number")
+        if !start_changed(s, name)? { continue }
+        let r = run_shown(command_in_box(id, name, p.command, PROOF_SECONDS), "review-${std.sys.Clock.now()}-$number", "bash", "Runs the proof of problem $number", p.command)?
+        out.push("$$ ${head_and_tail(p.command, 4000)}\n${status_text(r, PROOF_SECONDS)}\n${head_and_tail(r.text(), 4000)}\n\n")
+    }
+    remove_box(id, name)?
+    out
+}
+
+// The review that sees only the diff
+
+/// Reads the answer of the reviewer. `.None` if it is not valid.
+pub fn read_review(text: str) -> Option<Vec<str>> {
+    let from = text.find("{") catch { NotFound { .. } => return .None }
+    let to = text.rfind("}") catch { NotFound { .. } => return .None }
+    if to < from { return .None }
+    let v = std.json.Value.parse(text[from..to + 1].clone()) catch { std.json.Bad { .. } => return .None }
+    let .Some(ok) = v.get_view("ok") else { return .None }
+    if (ok.as_bool() ?? false) == true { return .Some([]) }
+    let out: Vec<str> = []
+    if v.get_view("problems") is .Some(list) {
+        for i in 0..std.num.min(list.len(), 10) {
+            if list.at_view(i) is .Some(p) && p.as_str() is .Some(t) && t.trim() != "" { out.push(first_part(one_line(t), 500)) }
+        }
+    }
+    .Some(out)
+}
+
+priv fn blind_review(mut s: Shift) needs { Rig } fails { Halt } {
+    let patch = std.text.from_utf8_lossy(s.patch())
+    let lines = [system_message(REVIEWER), user_message(review_message(s.get("task.md"), patch))]
+    let problems: Option<Vec<str>> = .None
+    for _ in 0..2 {
+        let r = ask_model(mut s.rec, s.rec.job.model.clone(), s.cfg.review, lines, "", .None)?
+        s.save()
+        problems = read_review(r.content)
+        if problems is .Some(_) { break }
+    }
+    let .Some(found) = problems else {
+        s.rec.review_notes = ["The automatic review gave no clear answer."]
+        s.pass("The review gave no clear answer")
+        s.enter(SHIP, "Opens the pull request")
+        return
+    }
+    if !found.is_empty() && s.rec.reviews == 0 {
+        s.rec.reviews = 1
+        let list = std.text.join(found, "\n- ")
+        tell_note(s.rec.job.id, "The review found problems:\n- $list")
+        s.back_to_work("The review found problems", "The checks pass, but a reviewer found problems. The reviewer sees only the issue and the diff, so it can be wrong. Solve the problems that are real, and call done again.\n- $list")?
+        return
+    }
+    s.rec.review_notes = found.clone()
+    s.pass(if found.is_empty() { "The review found no problems" } else { "The review still has remarks. The PR shows them." })
+    s.enter(SHIP, "Opens the pull request")
+}

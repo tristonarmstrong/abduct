@@ -1,0 +1,37 @@
+/// The texts are parts of the real output of each program.
+namespace factory
+
+priv const PYTEST: str = "    @pytest.fixture\n               ^^^^^^^^^^^^^^^^^^^^^\n                      ^^^^^^^^^^^\n    @pytest.mark.parametrize(\"v\",[\"a - b\",\"c\"])\n                   ^^^^^^^^^^^^^\n=========================== short test summary info ============================\nFAILED test_a.py::TestA::test_x - assert 1 == 2\nFAILED test_a.py::test_p[a - b] - AssertionError: assert 'a - b' == 'c'\n  \n  - c\n  + a - b\nERROR test_a.py::test_err - ValueError: q\n2 failed, 2 passed, 1 error in 0.01s"
+priv const PYTEST_COLLECT: str = "=========================== short test summary info ============================\nERROR test_b.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s"
+priv const JEST: str = "FAIL j/b.test.js\n  ● Test suite failed to run\nFAIL j/a.test.js\n  ● Console\n  ● math › adds\n  ● top\nTest Suites: 2 failed, 2 total\nTests:       2 failed, 1 passed, 3 total\nRan all test suites."
+priv const VITEST: str = "\u{1b}[41m\u{1b}[1m FAIL \u{1b}[22m\u{1b}[49m b.test.js\u{1b}[2m [ b.test.js ]\u{1b}[22m\n\u{1b}[41m\u{1b}[1m FAIL \u{1b}[22m\u{1b}[49m a.test.js\u{1b}[2m > \u{1b}[22mmath\u{1b}[2m > \u{1b}[22madds\n\u{1b}[41m\u{1b}[1m FAIL \u{1b}[22m\u{1b}[49m a.test.js\u{1b}[2m > \u{1b}[22mtop\n\u{1b}[2m Test Files \u{1b}[22m \u{1b}[1m\u{1b}[31m2 failed\u{1b}[39m\u{1b}[22m\u{1b}[90m (2)\u{1b}[39m\n\u{1b}[2m      Tests \u{1b}[22m \u{1b}[1m\u{1b}[31m2 failed\u{1b}[39m\u{1b}[22m\u{1b}[2m | \u{1b}[22m\u{1b}[1m\u{1b}[32m1 passed\u{1b}[39m\u{1b}[22m\u{1b}[90m (3)\u{1b}[39m"
+priv const GO: str = "# m/b [m/b.test]\nb/b_test.go:3:26: declared and not used: x\n--- FAIL: TestT (0.00s)\n    --- FAIL: TestT/sub_one (0.00s)\nFAIL\nFAIL\tm/a\t0.002s\nFAIL\tm/b [build failed]\n--- FAIL: TestP (0.00s)\npanic: p [recovered, repanicked]\npanic({0x29f750?, 0x15f420?})\n\t/usr/lib/golang/src/runtime/panic.go:859 +0x120\nFAIL\tm/c\t0.003s\nFAIL"
+priv const CARGO: str = "     Running unittests src/lib.rs (target/debug/build/r/435e19165c1a13e4/out/r-435e19165c1a13e4)\ntest tests::ok ... ok\ntest tests::bad ... FAILED\nthread 'tests::bad' (1964) panicked at src/lib.rs:6:27:\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--lib`\n     Running tests/it.rs (target/debug/build/r/314f001923ddef2f/out/it-314f001923ddef2f)\ntest outer ... FAILED\nthread 'outer' (1967) panicked at tests/it.rs:1:19:\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--test it`\n   Doc-tests r\ntest src/lib.rs - f (line 1) ... FAILED\nthread 'main' (1980) panicked at src/lib.rs:5:1:\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\nerror: doctest failed, to rerun pass `--doc`\nerror: 3 targets failed:"
+priv const CARGO_COMPILE: str = "error: this file contains an unclosed delimiter\nerror: could not compile `r` (lib) due to 1 previous error\nerror: could not compile `r` (lib test) due to 1 previous error"
+priv const PHPUNIT: str = "There was 1 error:\n1) ATest::testErr\nException: e\n--\nThere were 2 failures:\n1) ATest::testBad\n2) ATest::testD#0 with data (2)\nTests: 6, Assertions: 4, Errors: 1, Failures: 2, Skipped: 1."
+priv const PEST: str = "  \u{1b}[39;41;1m FAIL \u{1b}[39;49;22m\u{1b}[39m ATest\u{1b}[39m\n  \u{1b}[31;1m⨯\u{1b}[39;22m\u{1b}[90m \u{1b}[39m\u{1b}[90mbad\u{1b}[39m\n  \u{1b}[31;1m⨯\u{1b}[39;22m\u{1b}[90m \u{1b}[39m\u{1b}[90merr\u{1b}[39m\n  \u{1b}[31;1m⨯\u{1b}[39;22m\u{1b}[90m \u{1b}[39m\u{1b}[90md with data set #0\u{1b}[39m\n  \u{1b}[39;41;1m FAIL \u{1b}[39;49;22m\u{1b}[39m Tests\\BTest\u{1b}[39m\n  \u{1b}[31;1m⨯\u{1b}[39;22m\u{1b}[90m \u{1b}[39m\u{1b}[90mit fails here\u{1b}[39m\u{1b}[90m                                                       \u{1b}[39m \u{1b}[90m0.01s\u{1b}[39m  \n  \u{1b}[31;1m⨯\u{1b}[39;22m\u{1b}[90m \u{1b}[39m\u{1b}[37mgrp\u{1b}[39m\u{1b}[90m → it nested\u{1b}[39m\n  \u{1b}[41;1m FAILED \u{1b}[49;22m \u{1b}[1mATest\u{1b}[22m \u{1b}[90m>\u{1b}[39m bad                                                          \n  \u{1b}[41;1m FAILED \u{1b}[49;22m \u{1b}[1mATest\u{1b}[22m \u{1b}[90m>\u{1b}[39m err                                             \u{1b}[41;1m Exception \u{1b}[49;22m  \n  \u{1b}[41;1m FAILED \u{1b}[49;22m \u{1b}[1mATest\u{1b}[22m \u{1b}[90m>\u{1b}[39m d with data set #0                                           \n  \u{1b}[41;1m FAILED \u{1b}[49;22m \u{1b}[1mTests\\BTest\u{1b}[22m \u{1b}[90m>\u{1b}[39m it fails here                                          \n  \u{1b}[41;1m FAILED \u{1b}[49;22m \u{1b}[1mTests\\BTest\u{1b}[22m \u{1b}[90m>\u{1b}[39m `grp` → it nested                                      \n  \u{1b}[90mTests:\u{1b}[39m    \u{1b}[31;1m5 failed\u{1b}[39;22m\u{1b}[90m,\u{1b}[39m\u{1b}[39m \u{1b}[39m\u{1b}[33;1m1 skipped\u{1b}[39;22m\u{1b}[90m,\u{1b}[39m\u{1b}[39m \u{1b}[39m\u{1b}[32;1m3 passed\u{1b}[39;22m\u{1b}[90m (7 assertions)\u{1b}[39m"
+
+test "the names of failed tests come from the output of each program" {
+    assert (failed_tests(PYTEST, true) ?? []) == ["test_a.py > TestA::test_x", "test_a.py > test_p[a - b]", "test_a.py > test_err"]
+    assert (failed_tests(JEST, true) ?? []) == ["j/b.test.js", "j/a.test.js > math > adds", "j/a.test.js > top"]
+    assert (failed_tests(VITEST, true) ?? []) == ["b.test.js", "a.test.js > math > adds", "a.test.js > top"]
+    assert (failed_tests(GO, true) ?? []) == ["m/a > TestT", "m/a > TestT/sub_one", "m/b", "m/c"]
+    assert (failed_tests(CARGO, true) ?? []) == ["unittests src/lib.rs > tests::bad", "tests/it.rs > outer", "Doc-tests r > src/lib.rs - f (line 1)"]
+    assert (failed_tests(PHPUNIT, true) ?? []) == ["ATest > testErr", "ATest > testBad", "ATest > testD#0 with data (2)"]
+    assert (failed_tests(PEST, true) ?? []) == ["ATest > bad", "ATest > err", "ATest > d with data set #0", "Tests\\BTest > it fails here", "Tests\\BTest > `grp` → it nested"]
+}
+
+test "an output that Factory cannot read gives no names" {
+    assert failed_tests("src/a.ts:3: error TS2322", true) is .None && failed_tests("", false) is .None
+    // One name is missing.
+    assert failed_tests(PYTEST.replace("ERROR test_a", "test_a"), true) is .None
+    assert failed_tests(JEST.replace("top", "math › adds"), true) is .None
+    // On the base, a program that ended early does not show all failures. After the change, its error is a failure.
+    assert failed_tests(PYTEST_COLLECT, true) is .None && (failed_tests(PYTEST_COLLECT, false) ?? []) == ["test_b.py"]
+    assert failed_tests(CARGO_COMPILE, true) is .None && (failed_tests(CARGO_COMPILE, false) ?? []) == ["the build with cargo"]
+}
+
+test "only a test that did not fail before is new" {
+    assert new_failures(["a > x", "b"], ["a > x", "a > y", "b > z", "b", "bb"]) == ["a > y", "bb"]
+    assert new_failures([], []).is_empty()
+}

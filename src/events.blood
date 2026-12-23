@@ -2,7 +2,7 @@
 namespace factory
 
 @derive(std.Json)
-priv struct StageBody { stage: str, status: str, note: str }
+pub struct StageBody { stage: str, status: str, note: str }
 
 @derive(std.Json)
 priv struct TextBody { text: str }
@@ -80,7 +80,7 @@ pub fn Batch.push(mut b: Batch, part: [u8]) {
 /// The text to send now, or "".
 pub fn Batch.take(mut b: Batch, now: u64, all: bool) -> str {
     if b.buffer.len() == 0 { return "" }
-    if !all && now - b.at < BATCH_NS && b.buffer.len() < BATCH_BYTES { return "" }
+    if !all && now.saturating_sub(b.at) < BATCH_NS && b.buffer.len() < BATCH_BYTES { return "" }
     let bytes = std.mem.replace(mut b.buffer, std.bytes.Bytes.new())
     let v = bytes.view_of()
     let end = if all { v.len() } else { whole_text(v) }

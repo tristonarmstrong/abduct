@@ -1,0 +1,133 @@
+/// Finds the version of Node that a repository needs. The box has Node 22. The setup step gets a
+/// different version from nodejs.org while there is a network.
+namespace factory
+
+pub const BOX_NODE: u64 = 22
+/// Factory tries these versions in this order, if the repository permits them.
+priv const LIKED: [u64; 3] = [22, 24, 20]
+priv const MAX_NODE: u64 = 99
+
+/// The names of the long-term versions, for `lts/jod` in `.nvmrc`.
+priv const LTS: [(str, u64); 7] = [("hydrogen", 18), ("iron", 20), ("jod", 22), ("krypton", 24), ("gallium", 16), ("fermium", 14), ("erbium", 12)]
+
+/// The first number of a version such as `v24.1.0`, or `.None`.
+priv fn major_of(version: str) -> Option<u64> {
+    let v = version.trim()
+    while v.starts_with("v") || v.starts_with("=") { v = v[1..].clone() }
+    let end: u64 = 0
+    while end < v.len() && std.text.is_ascii_digit(v.byte(end)) { end += 1 }
+    if end == 0 || end > 3 { return .None }
+    .Some(std.num.parse_u64(v[..end].clone()) ?? 0)
+}
+
+/// The versions that one part of a range permits. Only the first number counts.
+priv fn permits(part: str, node: u64) -> bool {
+    let p = part.trim()
+    if is_any(p, ["", "*", "x", "latest", "node", "current"]) { return true }
+    if p == "lts/*" || p == "lts" { return node % 2 == 0 }
+    if p.starts_with("lts/") {
+        let name = p[4..].clone()
+        for l in LTS {
+            if l.0 == name { return l.1 == node }
+        }
+        return false
+    }
+    for op in [">=", "<=", ">", "<", "^", "~", ""] {
+        if !p.starts_with(op) { continue }
+        let rest = p[op.len()..].clone().trim()
+        let .Some(major) = major_of(rest) else { return true }
+        // `<23` and `<23.0.0` do not permit 23, but `<23.5` does. `>22` does not permit 22, but `>22.1` does.
+        let exact = rest.contains(".") && !rest.ends_with(".x")
+        let zero = !exact || rest.ends_with(".0.0") || (rest.ends_with(".0") && rest.split(".").len() == 2)
+        return match op.clone() {
+            ">=" => node >= major
+            ">" => node > major || (node == major && exact)
+            "<=" => node <= major
+            "<" => node < major || (node == major && !zero)
+            _ => node == major
+        }
+    }
+    true
+}
+
+/// True if `range` permits a version `node.x`.
+pub fn node_fits(range: str, node: u64) -> bool {
+    for choice in range.split("||") {
+        let c = choice.replace(",", " ").trim()
+        // `18 - 22` is a range.
+        let ends = c.split(" - ")
+        if ends.len() == 2 {
+            if permits(">=${ends[0].trim()}", node) && permits("<=${ends[1].trim()}", node) { return true }
+            continue
+        }
+        // `>= 20` is one part.
+        for op in [">=", "<=", ">", "<", "^", "~"] {
+            while c.contains("$op ") { c = c.replace("$op ", op) }
+        }
+        let all = true
+        for part in c.split(" ") {
+            if !permits(part, node) { all = false }
+        }
+        if all { return true }
+    }
+    false
+}
+
+/// The version ranges for Node in a repository, the most important one first.
+priv fn node_ranges(t: Tree) -> Vec<str> {
+    let out: Vec<str> = []
+    for file in [t.nvmrc.clone(), t.node_version.clone()] {
+        for raw in file.lines() {
+            let line = raw.split("#")[0].trim()
+            if line == "" { continue }
+            out.push(line)
+            break
+        }
+    }
+    let v = std.json.Value.parse(t.package_json) catch { std.json.Bad { .. } => return out }
+    if v.get_view("volta") is .Some(volta) { out.push(str_at(volta, "node")) }
+    if v.get_view("devEngines") is .Some(dev) && dev.get_view("runtime") is .Some(runtime) {
+        if runtime.is_object() && str_at(runtime, "name") == "node" { out.push(str_at(runtime, "version")) }
+        if runtime.is_array() {
+            for i in 0..runtime.len() {
+                if runtime.at_view(i) is .Some(r) && str_at(r, "name") == "node" { out.push(str_at(r, "version")) }
+            }
+        }
+    }
+    if v.get_view("engines") is .Some(engines) { out.push(str_at(engines, "node")) }
+    out.retain { r => r.trim() != "" }
+    out
+}
+
+priv fn fits_all(ranges: [str], node: u64) -> bool {
+    for r in ranges {
+        if !node_fits(r, node) { return false }
+    }
+    true
+}
+
+/// The version of Node for this repository. Without a good answer, it is the version of the box.
+pub fn node_of(t: Tree) -> u64 {
+    let ranges = node_ranges(t)
+    // If no version is good for all ranges, the least important one is dropped.
+    while !ranges.is_empty() {
+        for n in LIKED {
+            if fits_all(ranges, n) { return n }
+        }
+        for n in 12..=MAX_NODE {
+            if fits_all(ranges, n) { return n }
+        }
+        ranges.truncate(ranges.len() - 1)
+    }
+    BOX_NODE
+}
+
+/// Installs the newest release of Node `major` for the user of the box, before the Node of the box in the
+/// search path. The hash of the file must be correct.
+pub fn node_step(major: u64) -> Step {
+    let base = "https://nodejs.org/dist/latest-v$major.x"
+    Step {
+        name: "node $major", optional: true,
+        command: "cd /tmp && case $$(uname -m) in aarch64) a=arm64;; *) a=x64;; esac && s=$$(curl -fsSL $base/SHASUMS256.txt | grep \"linux-$$a.tar.xz$$\") && f=$${s##* } && curl -fsSLO $base/$$f && echo \"$$s\" | sha256sum -c - && mkdir -p ~/.local && tar -xJf $$f -C ~/.local --strip-components=1 && node --version",
+    }
+}

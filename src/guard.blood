@@ -39,7 +39,7 @@ priv fn ends_in_copies(text: str) -> bool {
     let block: u64 = 1
     while block <= (n - start) / MIN_REPEATS {
         if same_bytes(text, n - NEEDLE, n - NEEDLE - block, NEEDLE) {
-            let need = std.num.max(block * (MIN_REPEATS - 1), MIN_LOOP - block)
+            let need = std.num.max(block * (MIN_REPEATS - 1), MIN_LOOP.saturating_sub(block))
             // `need` can be larger than the window when the block is large.
             return n - start >= need + block && same_bytes(text, n - need, n - need - block, need)
         }

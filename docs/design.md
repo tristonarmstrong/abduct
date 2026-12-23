@@ -31,7 +31,13 @@ One job runs at a time. Others wait in the queue.
 
 After a restart, a job that was `working` starts again from its last saved message, or from the start of its stage if its container is gone.
 
-Overrides for tests: `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_MODEL_URL`, `FACTORY_GH` (path of a `gh` replacement), `FACTORY_NO_OPEN=1`.
+Overrides for tests: `FACTORY_REVIEW` (`off`, `blind`, `tools`), `FACTORY_REVIEW_MS`, `FACTORY_EFFORT`, `FACTORY_MAX_TOKENS`, `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_MODEL_URL`, `FACTORY_GH` (path of a `gh` replacement), `FACTORY_NO_OPEN=1`.
+
+## Crashes
+
+The program that the user starts is a small supervisor. It starts the app as a child (`--child`) and starts it again after a crash, 5 times in 10 minutes maximum. `crash.log` has the reasons. A job that was active in 3 crashes becomes `failed`.
+
+A check that fails on the base is `known`. Factory reads the names of the failed tests, and a test that fails now but not on the base still blocks.
 
 ## Stages
 
@@ -41,7 +47,7 @@ Overrides for tests: `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_
 | `setup` | code | Clean clone. Public submodules. Container from `localhost/factory-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
 | `work` | agent | Free tool loop: understand, reproduce, change, test. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
-| `review` | model, new context | Reads the issue and the diff only. Answers `ok` or a list of problems. Problems go back to `work` one time. |
+| `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Factory runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
 | `ship` | code | Applies the patch to the clean clone, commits, pushes branch `factory/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
 | `watch` | code | Follows the CI of the PR. See "Watch". |
 

@@ -53,3 +53,13 @@ test "a long title is cut" {
     assert short_title("\u{e9}".repeat(200)) == "\u{e9}".repeat(80)
     assert short_title(" \n") == ""
 }
+
+priv fn verdict(args: str) -> ReviewCall fails { BadCall } { ReviewCall.of(Call { id: "a", name: "verdict", args: args.clone() })? }
+
+test "a problem without a command is dropped, and one part of the issue can be open" {
+    let two = verdict("{\"ok\":false,\"problems\":[{\"what\":\"A\\nb\",\"command\":\"false\"},{\"what\":\"B\"},{\"what\":\"C\",\"scope\":true},{\"what\":\"D\",\"scope\":true},{\"command\":\"ls\"}, 3]}")?
+    assert two == ReviewCall.Verdict { problems: [Problem { what: "A b", command: "false" }, Problem { what: "C" }], dropped: 4 }
+    assert verdict("{\"ok\":true,\"problems\":[]}")? == ReviewCall.Verdict { problems: [], dropped: 0 }
+    for bad in ["", "[]", "{}", "{\"ok\":\"yes\"}", "{\"ok\":false}"] { assert (try verdict(bad)).is_err() }
+    assert (try ReviewCall.of(Call { id: "a", name: "edit", args: "{}" })).is_err()
+}

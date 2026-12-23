@@ -57,9 +57,12 @@ pub fn first_part(s: str, max: u64) -> str {
 /// The start and the end of `s`, with a note between them, if `s` is larger than `max` bytes.
 pub fn head_and_tail(s: str, max: u64) -> str {
     if s.len() <= max { return s.clone() }
-    let part = max / 2 - 40
+    let part = (max / 2).saturating_sub(40)
     "${first_part(s, part)}\n... (${s.len() - part * 2} bytes are not shown) ...\n${last_part(s, part)}"
 }
+
+/// The time in ms since `from`, a value of the clock. It is 0 if the clock went back.
+pub fn ms_since(from: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_sub(from) / 1_000_000 }
 
 /// Children never see the key of the app, and `gh` and `git` never ask questions.
 priv const ENV: [str; 9] = [
@@ -124,7 +127,7 @@ pub fn run_live(r: Run, on_part: [u8] -> bool) -> Ran needs { Rig } fails { Halt
             check_halt(r.job)?
             return ran
         }
-        if (std.sys.Clock.now() - started) / 1_000_000 > r.timeout_ms {
+        if ms_since(started) > r.timeout_ms {
             child.abort()
             ran.timed_out = true
             ran.ms = r.timeout_ms
@@ -136,7 +139,7 @@ pub fn run_live(r: Run, on_part: [u8] -> bool) -> Ran needs { Rig } fails { Halt
         }
         if !on_part(part.view_of()) {
             child.abort()
-            ran.ms = (std.sys.Clock.now() - started) / 1_000_000
+            ran.ms = ms_since(started)
             return ran
         }
         if got is .Some(n) {
@@ -155,6 +158,6 @@ pub fn run_live(r: Run, on_part: [u8] -> bool) -> Ran needs { Rig } fails { Halt
     } catch {
         std.sys.IoError { .. } => ()
     }
-    ran.ms = (std.sys.Clock.now() - started) / 1_000_000
+    ran.ms = ms_since(started)
     ran
 }

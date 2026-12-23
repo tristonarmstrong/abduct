@@ -21,6 +21,8 @@ pub struct Tree {
     pub composer_json: str = ""
     pub makefile: str = ""
     pub pyproject: str = ""
+    pub nvmrc: str = ""
+    pub node_version: str = ""
 }
 
 @derive(std.Eq, std.Show)
@@ -71,6 +73,8 @@ priv fn js_tool(t: Tree) -> str {
 
 priv fn detect_js(t: Tree, mut p: Plan) {
     if !has(t, "package.json") { return }
+    let node = node_of(t)
+    if node != BOX_NODE { p.installs.push(node_step(node)) }
     let tool = js_tool(t)
     let locked = has(t, "package-lock.json") || has(t, "npm-shrinkwrap.json")
     let (install, fallback): (str, str) = match tool {
@@ -171,7 +175,7 @@ pub fn Plan.of(t: Tree) -> Plan {
     detect_php(t, mut p)
     if has(t, "Cargo.toml") {
         p.installs.push(Step { name: "cargo", command: "cargo fetch" })
-        p.checks.push(Step { name: "cargo test", command: "cargo test --offline" })
+        p.checks.push(Step { name: "cargo test", command: "cargo test --offline --no-fail-fast" })
     }
     if has(t, "go.mod") {
         p.installs.push(Step { name: "go", command: "go mod download", fallback: "GOPROXY=direct go mod download" })

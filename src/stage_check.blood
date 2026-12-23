@@ -1,7 +1,9 @@
 /// Stage `check`: the change must pass in a new container that the agent never used, and it must
-/// follow the diff rules. Stage `review`: a model with a new context reads the diff.
+/// follow the diff rules.
 namespace factory
 
+/// How many names of failed tests the agent gets.
+priv const MAX_NAMES: u64 = 30
 priv const MAX_ROUNDS: u64 = 3
 pub const APPLY: str = "cd /work && { git update-index -q --refresh; git apply --index --whitespace=nowarn -; }"
 
@@ -39,11 +41,17 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
     to_review(mut s)
 }
 
-priv fn to_review(mut s: Shift) needs { Desk } {
+priv fn to_review(mut s: Shift) needs { Desk, std.sys.Fs } {
     s.pass(if s.rec.checks.is_empty() { "There are no checks" } else { "The checks pass" })
     if s.rec.head() != "" {
         // The PR is open. The review was before its first push.
         s.enter(SHIP, "Pushes the repair")
+        return
+    }
+    if s.cfg.review_mode == REVIEW_OFF || (s.cfg.review_mode == REVIEW_TOOLS && s.rec.reviews > 0) {
+        // The agent had its answer to the review.
+        note_ignored(mut s)
+        s.enter(SHIP, "Opens the pull request")
         return
     }
     s.enter(REVIEW, "Reviews the change")
@@ -65,9 +73,14 @@ priv fn check_clean(mut s: Shift) -> bool needs { Rig } fails { Halt } {
     let report = ""
     let failed: Vec<str> = []
     for r in runs {
-        if r.ok || is_any(r.step.name, s.rec.known) || is_any(r.step.name, s.rec.accepted) { continue }
+        if !r.blocks { continue }
         failed.push(r.step.name.clone())
-        report.push("Check failed: ${r.step.command}\n${head_and_tail(r.output, 5000)}\n\n")
+        report.push("Check failed: ${r.step.command}\n")
+        if !r.fresh.is_empty() {
+            let shown = std.text.join(r.fresh.slice(0, std.num.min(r.fresh.len(), MAX_NAMES)), "\n- ")
+            report.push("This check failed before your change too, but these tests did not fail before (${r.fresh.len()}):\n- $shown\n")
+        }
+        report.push("${head_and_tail(r.output, 5000)}\n\n")
     }
     if failed.is_empty() { return true }
     s.rec.check_fails += 1
@@ -122,53 +135,4 @@ priv fn answer_diff(mut s: Shift, a: Answer) needs { Rig } fails { Halt } {
         if k == "size" { out.push("- Make the change smaller.\n") }
     }
     s.back_to_work("You did not approve a part of the change", out)?
-}
-
-// Review
-
-/// Reads the answer of the reviewer. `.None` if it is not valid.
-pub fn read_review(text: str) -> Option<Vec<str>> {
-    let from = text.find("{") catch { NotFound { .. } => return .None }
-    let to = text.rfind("}") catch { NotFound { .. } => return .None }
-    if to < from { return .None }
-    let v = std.json.Value.parse(text[from..to + 1].clone()) catch { std.json.Bad { .. } => return .None }
-    let .Some(ok) = v.get_view("ok") else { return .None }
-    if (ok.as_bool() ?? false) == true { return .Some([]) }
-    let out: Vec<str> = []
-    if v.get_view("problems") is .Some(list) {
-        for i in 0..std.num.min(list.len(), 10) {
-            if list.at_view(i) is .Some(p) && p.as_str() is .Some(t) && t.trim() != "" { out.push(first_part(one_line(t), 500)) }
-        }
-    }
-    .Some(out)
-}
-
-pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
-    let _ = take_answer(mut s.rec, FOR_BALANCE)
-    take_budget(mut s.rec)
-    let patch = std.text.from_utf8_lossy(s.patch())
-    let lines = [system_message(REVIEWER), user_message(review_message(s.get("task.md"), patch))]
-    let problems: Option<Vec<str>> = .None
-    for _ in 0..2 {
-        let r = ask_model(mut s.rec, s.rec.job.model.clone(), s.cfg.review, lines, "")?
-        s.save()
-        problems = read_review(r.content)
-        if problems is .Some(_) { break }
-    }
-    let .Some(found) = problems else {
-        s.rec.review_notes = ["The automatic review gave no clear answer."]
-        s.pass("The review gave no clear answer")
-        s.enter(SHIP, "Opens the pull request")
-        return
-    }
-    if !found.is_empty() && s.rec.reviews == 0 {
-        s.rec.reviews = 1
-        let list = std.text.join(found, "\n- ")
-        tell_note(s.rec.job.id, "The review found problems:\n- $list")
-        s.back_to_work("The review found problems", "The checks pass, but a reviewer found problems. The reviewer sees only the issue and the diff, so it can be wrong. Solve the problems that are real, and call done again.\n- $list")?
-        return
-    }
-    s.rec.review_notes = found.clone()
-    s.pass(if found.is_empty() { "The review found no problems" } else { "The review still has remarks. The PR shows them." })
-    s.enter(SHIP, "Opens the pull request")
 }

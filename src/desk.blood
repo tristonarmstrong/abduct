@@ -138,11 +138,16 @@ priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs 
     if is_key(key.trim()) { st.key = key.trim() }
     make_private_dir(config.home)?
     make_private_dir("${config.home}/jobs")?
+    // The jobs that were active when the app crashed.
+    let hurt: Vec<str> = []
+    let looked = read_or_empty(look_file(config)).trim()
     for entry in std.sys.Fs.list("${config.home}/jobs")? {
+        if !entry.name.starts_with("j") { continue }
         let number = std.num.parse_u64(entry.name[1..].clone()) catch { _ => continue }
         if number >= st.next_job { st.next_job = number + 1 }
         let rec: Rec = std.json.decode<Rec>(read_or_empty("${config.job_dir(entry.name)}/job.json")) catch { std.json.Bad { .. } => continue }
         st.seq = std.num.max(st.seq, last_seq(read_or_empty("${config.job_dir(entry.name)}/events.jsonl")))
+        let active = rec.job.status == WORKING || (rec.job.status == WATCHING && rec.job.id == looked)
         // A job that worked when the app ended goes first in the queue.
         if rec.job.status == WORKING {
             rec.job.status = QUEUED
@@ -151,17 +156,46 @@ priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs 
         // An older version had smaller limits.
         rec.max_turns = std.num.max(rec.max_turns, LIMIT_TURNS)
         rec.max_ms = std.num.max(rec.max_ms, LIMIT_MS)
+        if config.after_crash && active {
+            rec.crashes += 1
+            hurt.push(rec.job.id.clone())
+        }
+        // `clean_up` removes the clone last, so here it did not end.
+        if rec.job.is_over() && std.sys.Fs.exists("${config.job_dir(rec.job.id)}/repo")? { st.trash.push(rec.job.id.clone()) }
         st.recs.push(move rec)
     }
     // Not all events are in the log. The clock keeps `seq` above each number that a window saw before.
     st.seq = std.num.max(st.seq, now_ms())
     st.recs.sort_by { a, b => a.job.created_at.cmp(b.job.created_at) }
+    for id in hurt { after_crash(mut st, id) }
     if st.key == "" {
         put_key_card(mut st, KEY_BODY)
     } else {
         requeue_for_key(mut st)
     }
     std.sync.Mutex.new(move st)
+}
+
+/// Records a crash of the app in the job `id`. After some crashes the job fails.
+priv fn after_crash(mut st: State, id: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let .Some(i) = find(st, id) else { return }
+    let rec = st.recs[i].clone()
+    if rec.crashes < LIMIT_CRASHES {
+        push_event(mut st, id, "note", "{\"text\":\"Factory crashed and started again. The job continues.\"}", true)
+        write_rec(st, rec)
+        return
+    }
+    let why = "Factory crashed ${rec.crashes} times during this job, so Factory stopped the job. The file crash.log has the reason."
+    push_event(mut st, id, "stage", std.json.encode(StageBody { stage: rec.job.stage.clone(), status: "fail", note: why.clone() }), true)
+    rec.job.status = FAILED
+    rec.job.now = "The job failed"
+    rec.job.error = .Some(why)
+    rec.job.ended_at = .Some(now_ms())
+    rec.asked = ""
+    rec.answer = .None
+    write_rec(st, rec)
+    st.recs[i] = move rec
+    st.trash.push(id.clone())
 }
 
 /// The `seq` of the last event in a log.

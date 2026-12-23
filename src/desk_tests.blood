@@ -105,3 +105,31 @@ test "the search path has the usual folders at its end" {
     let p = full_path("/usr/bin:/x", "/h")
     assert p.starts_with("/usr/bin:/x:/h/.local/bin:") && p.count("/usr/bin") == 1 && p.contains(":/usr/local/bin")
 }
+
+test "a job that was active in three crashes fails, and other jobs continue" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None } {
+        let crashed = test_config()
+        crashed.after_crash = true
+        provide { Desk.Live(test_config(), "sk-0123456789") } {
+            let _ = Desk.add(LINK)
+            let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        }
+        for n in 0..3 {
+            provide { Desk.Live(crashed, "sk-0123456789") } {
+                let .Some(rec) = Desk.take() else { fail NotFound {} }
+                assert rec.job.id == "j1" && rec.crashes == n
+            }
+        }
+        provide { Desk.Live(crashed, "sk-0123456789") } {
+            assert Desk.state_json().contains("Factory crashed 3 times during this job")
+            assert Desk.take_trash() == ["j1"]
+            let .Some(rec) = Desk.take() else { fail NotFound {} }
+            assert rec.job.id == "j2" && rec.crashes == 0
+        }
+        // A normal start does not count.
+        provide { Desk.Live(test_config(), "sk-0123456789") } {
+            let .Some(rec) = Desk.take() else { fail NotFound {} }
+            assert rec.job.id == "j2" && rec.crashes == 0
+        }
+    }
+}

@@ -69,7 +69,7 @@ priv fn hide_login(line: str) -> str {
         out.push(line[from..at + 3])
         from = at + 3
         let end = from
-        while end < line.len() && !is_any(line[end..end + 1].clone(), ["/", " ", "\"", "'"]) && line.byte(end) < 128 && line.byte(end) != '@' { end += 1 }
+        while end < line.len() && line.byte(end) < 128 && !is_any(line[end..end + 1].clone(), ["/", " ", "\"", "'", "@"]) { end += 1 }
         if end < line.len() && line.byte(end) == '@' {
             out.push(HIDDEN)
             from = end
@@ -80,7 +80,7 @@ priv fn hide_login(line: str) -> str {
 }
 
 /// Removes colors and other control characters.
-priv fn plain(line: str) -> str {
+pub fn plain(line: str) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < line.len() {

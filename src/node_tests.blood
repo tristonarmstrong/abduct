@@ -1,0 +1,28 @@
+namespace factory
+
+priv fn wants(package: str) -> u64 { node_of(Tree { names: ["package.json"], package_json: package.clone() }) }
+
+test "a range permits the correct versions" {
+    for r in ["", "*", ">=18", ">= 18.12", "^22.1", "22", "22.x", "v22.3.0", "18 - 24", ">=20 <23", "^18 || ^20 || >=22", "lts/*", "lts/jod", "<22.5", ">22.1", "~22.4"] { assert node_fits(r, 22) }
+    for r in ["24", ">=24", ">22", "<22", "<22.0.0", "^20 || ^24", "18 - 20", "lts/krypton", ">=20 <22", "^21"] { assert !node_fits(r, 22) }
+}
+
+test "Node comes from the files of the repository, and the box version is the first choice" {
+    assert node_of(Tree {}) == 22 && wants("{}") == 22 && wants("{oops") == 22
+    assert wants("{\"engines\":{\"node\":\">=18\"}}") == 22
+    assert wants("{\"engines\":{\"node\":\"^20.19 || >=24\"}}") == 24
+    assert wants("{\"engines\":{\"node\":\"18.x\"}}") == 18
+    assert wants("{\"devEngines\":{\"runtime\":{\"name\":\"node\",\"version\":\">=24.0.0\",\"onFail\":\"error\"}}}") == 24
+    assert wants("{\"devEngines\":{\"runtime\":[{\"name\":\"bun\",\"version\":\"1\"},{\"name\":\"node\",\"version\":\"^24.4\"}]},\"engines\":{\"node\":\">=20\"}}") == 24
+    assert node_of(Tree { nvmrc: "# comment\nv24.11.0\n", package_json: "{\"engines\":{\"node\":\">=20\"}}" }) == 24
+    assert node_of(Tree { node_version: "20\n" }) == 20 && node_of(Tree { nvmrc: "lts/krypton" }) == 24
+    // The two files do not agree: the first one counts.
+    assert node_of(Tree { nvmrc: "24", package_json: "{\"engines\":{\"node\":\"^20\"}}" }) == 24
+    assert node_of(Tree { nvmrc: "system" }) == 22
+}
+
+test "the setup gets Node only when the box has a different version" {
+    let same = Plan.of(Tree { names: ["package.json"], nvmrc: "22" })
+    let other = Plan.of(Tree { names: ["package.json"], nvmrc: "24" })
+    assert same.installs.len() == 1 && other.installs.len() == 2 && other.installs[0].name == "node 24"
+}
