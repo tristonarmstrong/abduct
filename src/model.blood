@@ -1,0 +1,169 @@
+/// Calls DeepSeek with `curl`. The key goes to `curl` through stdin, so no other process can see it.
+namespace factory
+
+priv const TRIES: u64 = 5
+
+/// The `curl` config for one request. `is_key` proved that the key cannot end its line.
+pub fn curl_config(url: str, key: str, body_file: str) -> str {
+    """
+    url = "$url"
+    header = "Authorization: Bearer $key"
+    header = "Content-Type: application/json"
+    header = "Accept: text/event-stream"
+    data-binary = "@$body_file"
+    write-out = "\\n\u{1e}%{http_code}\\n"
+    connect-timeout = 20
+    max-time = 1800
+    speed-limit = 1
+    speed-time = 180
+    no-buffer
+    silent
+    show-error
+    """
+}
+
+/// The JSON body of a request.
+pub fn request_body(model: str, lines: [str], tools: str) -> str {
+    let out = "{\"model\":\"$model\",\"messages\":["
+    let first = true
+    for l in lines {
+        if !first { out.push(",") }
+        first = false
+        out.push(l)
+    }
+    out.push("],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"enabled\"}")
+    if tools == "" { out.push(",\"response_format\":{\"type\":\"json_object\"}") } else { out.push(",\"tools\":$tools") }
+    out.push("}")
+    out
+}
+
+/// What to do after an answer.
+@derive(Copy, std.Eq, std.Show)
+pub enum Verdict { Good, Again, BadKey, NoBalance, Refused }
+
+pub fn Verdict.of(r: Reply) -> Verdict {
+    match r.status {
+        200 => if r.finish == "insufficient_system_resource" || (r.finish == "" && !r.done) { .Again } else { .Good }
+        0 | 408 | 429 | 500 | 502 | 503 | 504 => .Again
+        401 => .BadKey
+        402 => .NoBalance
+        _ => .Refused
+    }
+}
+
+/// One request, with no retry.
+priv fn request(job: str, model: str, body_file: str) -> Reply needs { Rig } fails { Halt } {
+    let reply = Reply {}
+    let think = Batch {}
+    let say = Batch {}
+    let config = curl_config(Desk.config().model_url, Desk.key(), body_file)
+    let r = run_live(Run { argv: ["curl", "--disable", "--config", "-"], stdin: std.bytes.of_str(config), job: job.clone(), timeout_ms: 1_900_000, keep: 1000 }, { part =>
+        let news = reply.feed(part)
+        for d in news {
+            if d.channel is .Think { think.push(d.text) } else { say.push(d.text) }
+        }
+        let now = std.sys.Clock.now()
+        send_delta(job, .Think, think.take(now, false))
+        send_delta(job, .Say, say.take(now, false))
+    })?
+    let _ = reply.finish_feed()
+    let now = std.sys.Clock.now()
+    send_delta(job, .Think, think.take(now, true))
+    send_delta(job, .Say, say.take(now, true))
+    if reply.status == 0 { reply.other.push(r.trouble()) }
+    let position: u64 = 0
+    for c in mut reply.calls {
+        position += 1
+        if c.id == "" { c.id = "call_${std.sys.Clock.now()}_$position" }
+    }
+    reply
+}
+
+priv fn send_delta(job: str, channel: Channel, text: str) needs { Desk } {
+    if text != "" { tell_delta(job, channel, text) }
+}
+
+/// Waits, but ends at once when the job must stop.
+priv fn pause(job: str, ms: u64) needs { Rig } fails { Halt } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < until {
+        check_halt(job)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// Leaves the job until the user gives a key.
+priv fn wait_for_key(mut rec: Rec, body: str) needs { Rig } fails { Halt } {
+    Desk.ask_key(body)
+    rec.job.status = WAITING
+    rec.job.now = "Waits for the DeepSeek key"
+    rec.asked = FOR_KEY
+    tell_note(rec.job.id, "The job waits for the DeepSeek key.")
+    Desk.save(rec)
+    fail Halt.Waiting
+}
+
+/// Asks the model for one answer. It adds the cost to `rec`. It retries when DeepSeek is busy, and
+/// it opens a card when only the user can help. With empty `tools` the answer is JSON text.
+pub fn ask_model(mut rec: Rec, model: str, lines: [str], tools: str) -> Reply needs { Rig } fails { Halt } {
+    if Desk.key() == "" { wait_for_key(mut rec, "Paste a key from platform.deepseek.com. The key stays on this computer.")? }
+    let body_file = "${Desk.config().job_dir(rec.job.id)}/request.json"
+    write_private(body_file, request_body(model, lines, tools)) catch {
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the request file." }
+    }
+    rec.job.model = model.clone()
+    let trouble = ""
+    for n in 0..TRIES {
+        let reply = request(rec.job.id, model, body_file)?
+        rec.job.cost_usd += reply.usage.cost(model)
+        match Verdict.of(reply) {
+            .Good => return reply
+            .BadKey => wait_for_key(mut rec, "DeepSeek did not accept the key. Paste a different key from platform.deepseek.com.")?
+            .NoBalance => {
+                ask_user(mut rec, Card {
+                    kind: "trouble", title: "The DeepSeek balance is empty", body: "Add money at platform.deepseek.com. Then continue.",
+                    evidence: last_part(reply.other.trim(), 1000), options: [option("again", "Continue"), option("stop", "Stop the job")],
+                }, FOR_BALANCE)?
+            }
+            .Refused => {
+                trouble = "DeepSeek refused the request (${reply.status}). ${reply.other.trim()}"
+                break
+            }
+            .Again => {
+                trouble = "DeepSeek gave no complete answer (${reply.status}). ${reply.other.trim()}"
+                if n + 1 < TRIES { pause(rec.job.id, 1000 << n)? }
+            }
+        }
+    }
+    ask_user(mut rec, Card {
+        kind: "trouble", title: "DeepSeek does not answer correctly", body: "Factory tried again and it did not help.",
+        evidence: last_part(trouble, 1500), options: [option("again", "Try again"), option("stop", "Stop the job")],
+    }, FOR_BALANCE)?
+    fail Halt.Waiting
+}
+
+/// The first option of a card is the recommended one, unless the card says something else.
+pub fn option(id: str, label: str) -> Choice {
+    Choice { id: id.clone(), label: label.clone(), recommended: id != "stop" }
+}
+
+/// Opens a card and leaves the job until the user answers. If more options are recommended, only the
+/// first one stays recommended.
+pub fn ask_user(mut rec: Rec, card: Card, why: str) needs { Rig } fails { Halt } {
+    let c = card.clone()
+    let found = false
+    for o in mut c.options {
+        if found { o.recommended = false }
+        if o.recommended { found = true }
+    }
+    if !found && !c.options.is_empty() { c.options[0].recommended = true }
+    Desk.open_card(mut rec, c, why)
+    fail Halt.Waiting
+}
+
+/// The answer to the last card, if stage code asked it with `why`. It is given one time.
+pub fn take_answer(mut rec: Rec, why: str) -> Option<Answer> {
+    if rec.asked != why { return .None }
+    rec.asked = ""
+    std.mem.replace(mut rec.answer, .None)
+}

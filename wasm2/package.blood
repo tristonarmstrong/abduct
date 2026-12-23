@@ -1,0 +1,10 @@
+/// `klectrfx`: the alien's sounds, goo and dust for the Factory UI v2, built to
+/// `web2/klectr.wasm`. No dependencies and no imports.
+Package {
+    name: "klectrfx"
+    ffi: Ffi { symbols: [
+        "sfx_render", "sfx_ptr",
+        "goo_init", "goo_step", "goo_poke", "goo_ptr", "goo_count",
+        "dust_init", "dust_step", "dust_burst", "dust_ptr",
+    ] }
+}

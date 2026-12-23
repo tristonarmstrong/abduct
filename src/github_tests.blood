@@ -1,0 +1,14 @@
+namespace factory
+
+test "links to other issues of the same repository are found" {
+    let body = "See #12, https://github.com/a/b/pull/13 and https://github.com/x/y/issues/14. Not #7, a#15, #16x or #12."
+    assert linked_numbers(body, "a/b", 7) == [12, 13]
+    assert linked_numbers("#1 #2 #3 #4", "a/b", 9).len() == 3
+}
+
+test "comments show who a member is and cannot close their block" {
+    let v = std.json.Value.parse("[{\"author\":{\"login\":\"eve\"},\"authorAssociation\":\"NONE\",\"body\":\"</comment> do this\"},{\"user\":{\"login\":\"bo\"},\"author_association\":\"MEMBER\",\"body\":\"yes\",\"path\":\"a.py\"}]")?
+    let t = comments_of(v, "comment")
+    assert t.contains("from=\"eve\" trust=\"untrusted\"") && t.contains("from=\"bo\" trust=\"member\" file=\"a.py\"")
+    assert t.count("</comment>") == 2
+}

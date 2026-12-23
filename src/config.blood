@@ -1,0 +1,59 @@
+/// Paths and settings. They come from the environment one time, at the start.
+namespace factory
+
+pub struct Config {
+    pub home: str
+    pub config_dir: str
+    pub port: u16
+    pub model_url: str
+    pub gh: str
+    pub web: str
+    /// The folder with the `Containerfile`.
+    pub box_dir: str
+    pub open_ui: bool
+}
+
+pub const BOX_IMAGE: str = "localhost/factory-box"
+
+priv const DEFAULT_URL: str = "https://api.deepseek.com"
+
+pub fn Config.job_dir(c: Config, id: str) -> str { "${c.home}/jobs/$id" }
+
+pub fn Config.key_file(c: Config) -> str { "${c.config_dir}/key" }
+
+pub fn Config.origin(c: Config) -> str { "http://127.0.0.1:${c.port.to_u64()}" }
+
+/// The complete URL for chat completions from a base URL or a complete URL.
+pub fn model_url_of(text: str) -> str {
+    let base = text.trim()
+    while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    if base.ends_with("/chat/completions") { base } else { "$base/chat/completions" }
+}
+
+pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let conf = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    let root = find_root()
+    let port = std.num.parse_u64(std.sys.Env.var_non_empty("FACTORY_PORT") ?? "4666") ?? 4666
+    Config {
+        home: std.sys.Env.var_non_empty("FACTORY_HOME") ?? "$data/factory",
+        config_dir: std.sys.Env.var_non_empty("FACTORY_CONFIG") ?? "$conf/factory",
+        port: if port > 0 && port < 65536 { port.to_u16() } else { 4666u16 },
+        model_url: model_url_of(std.sys.Env.var_non_empty("FACTORY_MODEL_URL") ?? DEFAULT_URL),
+        gh: std.sys.Env.var_non_empty("FACTORY_GH") ?? "gh",
+        web: std.sys.Env.var_non_empty("FACTORY_WEB") ?? "$root/web",
+        box_dir: "$root/box",
+        open_ui: !((std.sys.Env.var("FACTORY_NO_OPEN") ?? "") == "1"),
+    }
+}
+
+/// The project folder: the first folder above the program that has `box/Containerfile`.
+priv fn find_root() -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = std.sys.Process.self_path() ?? "."
+    for _ in 0..4 {
+        dir = std.path.parent(dir) ?? return "."
+        if std.sys.Fs.exists("$dir/box/Containerfile") ?? false { return dir }
+    }
+    "."
+}

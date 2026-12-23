@@ -1,0 +1,6 @@
+/// `factoryfx`: sound cues and the blood fluid for the Factory UI, built to `web/blood.wasm`.
+/// No dependencies and no imports.
+Package {
+    name: "factoryfx"
+    ffi: Ffi { symbols: ["sfx_render", "sfx_ptr", "fluid_init", "fluid_step", "fluid_splash", "fluid_ptr"] }
+}

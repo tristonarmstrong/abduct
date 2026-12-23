@@ -1,0 +1,44 @@
+/// Small float helpers and a deterministic random generator.
+namespace klectrfx
+
+pub const TAU: f32 = 6.2831855
+
+pub fn lo(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn hi(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn mag(a: f32) -> f32 { if a < 0.0 { -a } else { a } }
+pub fn root(a: f32) -> f32 { std.f32.sqrt(hi(a, 0.0)) }
+
+/// `x` limited to `[a, b]`; `other` when `x` is NaN.
+pub fn bound(x: f32, a: f32, b: f32, other: f32) -> f32 {
+    if x != x { other } else { lo(hi(x, a), b) }
+}
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// xorshift32. The state must not be zero.
+pub fn rng_next(mut s: u32) -> u32 {
+    let x = s
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    s = x
+    x
+}
+
+/// Uniform in `[0, 1)`.
+pub fn rng_unit(mut s: u32) -> f32 {
+    (rng_next(mut s) >> 8).to_f32() / 16777216.0
+}
+
+/// Smooth step from 0 to 1.
+pub fn smooth(x: f32) -> f32 {
+    let t = bound(x, 0.0, 1.0, 0.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Exponential path from `a` to `b` (both positive) at `t` in 0..1.
+pub fn glide(a: f32, b: f32, t: f32) -> f32 {
+    a * std.f32.exp(std.f32.ln(b / a) * t)
+}
+
+pub fn sine(x: f32) -> f32 { std.f32.sin(x) }

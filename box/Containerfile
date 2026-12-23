@@ -1,0 +1,36 @@
+# The box where the agent works. It has tools only. It has no secrets.
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+        bash coreutils diffutils file findutils gawk grep patch procps-ng sed tar unzip which xz \
+        git ripgrep jq make cmake gcc gcc-c++ clang lld pkgconf-pkg-config openssl-devel sqlite \
+        python3 python3-devel python3-pip python3-pytest \
+        nodejs npm \
+        golang \
+        rust cargo clippy rustfmt \
+        php-cli php-mbstring php-xml php-pdo php-process composer \
+    && dnf clean all
+
+RUN npm install --global --no-fund --no-audit bun pnpm yarn && npm cache clean --force
+
+# Blood, for repositories with a package.blood. The build checks the hash of the archive.
+ARG BLOOD_VERSION=0.0.19
+RUN set -eu; case "$(uname -m)" in aarch64) host=linux-arm64 ;; *) host=linux-x86_64 ;; esac; \
+    base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"; \
+    archive="blood-$BLOOD_VERSION-$host.tar.gz"; cd /tmp; \
+    curl -fsSLO "$base/$archive"; curl -fsSLO "$base/SHA256SUMS.txt"; \
+    grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -; \
+    mkdir /opt/blood; tar -xzf "$archive" -C /opt/blood --no-same-owner; ln -s /opt/blood/blood /usr/local/bin/blood; \
+    rm "$archive" SHA256SUMS.txt
+
+RUN useradd --uid 1000 --create-home dev && mkdir /work && chown dev:dev /work
+
+ENV CI=1 GIT_TERMINAL_PROMPT=0 PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false \
+    PATH=/home/dev/.local/bin:/home/dev/go/bin:/home/dev/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+
+USER dev
+WORKDIR /work
+RUN git config --global user.name Factory && git config --global user.email factory@localhost \
+    && git config --global safe.directory '*' && git config --global advice.detachedHead false
+CMD ["sleep", "infinity"]

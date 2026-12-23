@@ -1,0 +1,262 @@
+/// Reads the patch that comes out of the box. The box is not trusted, so this parser accepts only
+/// the exact form that Factory asks `git diff` for. All other text fails.
+namespace factory
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Change { Added, Modified, Deleted }
+
+/// The changes of one file.
+@derive(std.Eq, std.Show)
+pub struct FilePatch {
+    pub path: str
+    pub change: Change = .Modified
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub binary: bool = false
+}
+
+pub struct BadPatch {
+    pub message: str
+}
+
+priv const SYMLINK: str = "120000"
+priv const SUBMODULE: str = "160000"
+
+/// True if `path` stays inside the repository and outside every `.git` folder.
+pub fn is_safe_path(path: str) -> bool {
+    if path.len() == 0 || path.len() > 1000 { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c < ' ' || c == 127 || c == '\\' || c == '"' { return false }
+    }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." || part.trim().eq_ignore_ascii_case(".git") { return false }
+        if part.ascii_lower_str().starts_with("git~") { return false }
+    }
+    true
+}
+
+/// True if a symlink at `path` with `target` stays inside the repository.
+pub fn is_safe_symlink(path: str, target: str) -> bool {
+    if target.len() == 0 || target.starts_with("/") || target.contains("\n") || target.contains("\\") { return false }
+    let depth = path.split("/").len() - 1
+    for part in target.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if depth == 0 { return false }
+            depth -= 1
+        } else {
+            if part.eq_ignore_ascii_case(".git") { return false }
+            depth += 1
+        }
+    }
+    true
+}
+
+/// The lines of a patch, without a copy.
+priv struct Lines {
+    at: u64 = 0
+}
+
+/// The next line without its newline. `.None` at the end.
+priv fn next_line(mut l: Lines, text: [u8]) -> Option<(u64, u64)> {
+    if l.at >= text.len() { return .None }
+    let from = l.at
+    let to = from
+    while to < text.len() && text[to] != '\n' { to += 1 }
+    l.at = to + 1
+    .Some((from, to))
+}
+
+priv fn starts(line: [u8], prefix: str) -> bool {
+    if line.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if line[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn text_of(line: [u8]) -> str fails { BadPatch } {
+    std.text.from_utf8_slice(line) catch {
+        std.Malformed { .. } => fail BadPatch { message: "a header has a character that is not UTF-8" }
+    }
+}
+
+/// `a/P b/P` gives `P`. Two different paths fail.
+priv fn header_path(rest: str) -> str fails { BadPatch } {
+    let bad = BadPatch { message: "a file header is not valid" }
+    if rest.len() < 7 || rest.len() % 2 == 0 { fail bad }
+    let half = (rest.len() - 1) / 2
+    if rest.byte(half) != ' ' || !rest.is_char_boundary(half) { fail bad }
+    let a = rest[..half].clone()
+    let b = rest[half + 1..].clone()
+    if !a.starts_with("a/") || !b.starts_with("b/") || a[2..] != b[2..] { fail bad }
+    let path = a[2..].clone()
+    if !is_safe_path(path) { fail BadPatch { message: "the path $path is not permitted" } }
+    path
+}
+
+/// The old and new line counts of `@@ -a,b +c,d @@`.
+priv fn hunk_counts(line: str) -> (u64, u64) fails { BadPatch } {
+    let bad = BadPatch { message: "a hunk header is not valid" }
+    let words = line.split(" ")
+    if words.len() < 4 || words[0] != "@@" || words[3] != "@@" { fail bad }
+    if !words[1].starts_with("-") || !words[2].starts_with("+") { fail bad }
+    (range_count(words[1])?, range_count(words[2])?)
+}
+
+priv fn range_count(range: str) -> u64 fails { BadPatch } {
+    let bad = BadPatch { message: "a hunk header is not valid" }
+    let parts = range[1..].clone().split(",")
+    if parts.len() > 2 { fail bad }
+    for p in parts {
+        let _ = std.num.parse_u64(p) catch { _ => fail bad }
+    }
+    if parts.len() == 1 { 1 } else { std.num.parse_u64(parts[1]) ?? 0 }
+}
+
+/// One file while the parser reads it.
+priv struct Section {
+    file: FilePatch
+    mode: str = ""
+    /// The new text of the file, kept only for a symlink.
+    target: str = ""
+}
+
+priv fn close_section(move s: Section, mut out: Vec<FilePatch>) fails { BadPatch } {
+    let path = s.file.path.clone()
+    if s.mode == SUBMODULE { fail BadPatch { message: "the submodule $path changed" } }
+    if s.mode == SYMLINK && !(s.file.change is .Deleted) {
+        if s.file.binary || !is_safe_symlink(path, s.target) {
+            fail BadPatch { message: "the symlink $path points outside the repository" }
+        }
+    }
+    for f in out {
+        if f.path == path { fail BadPatch { message: "the file $path is in the patch two times" } }
+    }
+    out.push(move s.file)
+}
+
+/// Reads the header lines of a file, up to the first hunk or the next file.
+priv fn read_header(mut s: Section, line: str) -> bool fails { BadPatch } {
+    let path = s.file.path.clone()
+    if line.starts_with("new file mode ") {
+        s.file.change = .Added
+        s.mode = line[14..].clone()
+    } else if line.starts_with("deleted file mode ") {
+        s.file.change = .Deleted
+        s.mode = line[18..].clone()
+    } else if line.starts_with("new mode ") {
+        s.mode = line[9..].clone()
+    } else if line.starts_with("index ") {
+        let words = line.split(" ")
+        if words.len() == 3 { s.mode = words[2].clone() }
+    } else if line.starts_with("--- ") {
+        if line != "--- /dev/null" && line != "--- a/$path" && line != "--- a/$path\t" { fail BadPatch { message: "two paths for $path do not agree" } }
+    } else if line.starts_with("+++ ") {
+        if line != "+++ /dev/null" && line != "+++ b/$path" && line != "+++ b/$path\t" { fail BadPatch { message: "two paths for $path do not agree" } }
+    } else if line.starts_with("GIT binary patch") {
+        s.file.binary = true
+    } else if !line.starts_with("old mode ") {
+        return false
+    }
+    true
+}
+
+/// Consumes the lines of one hunk and counts them.
+priv fn read_hunk(mut s: Section, mut l: Lines, text: [u8], header: str) fails { BadPatch } {
+    let (old, new) = hunk_counts(header)?
+    while old > 0 || new > 0 {
+        let .Some((from, to)) = next_line(mut l, text) else { fail BadPatch { message: "a hunk is not complete" } }
+        let line = text[from..to]
+        let mark: u8 = if line.len() == 0 { ' ' } else { line[0] }
+        if mark == '\\' { continue }
+        let takes_old = mark == ' ' || mark == '-'
+        let takes_new = mark == ' ' || mark == '+'
+        if (!takes_old && !takes_new) || (takes_old && old == 0) || (takes_new && new == 0) {
+            fail BadPatch { message: "a hunk of ${s.file.path} is not valid" }
+        }
+        if takes_old { old -= 1 }
+        if takes_new { new -= 1 }
+        if mark == '+' {
+            s.file.added += 1
+            if s.mode == SYMLINK {
+                if s.target.len() > 0 { s.target.push("\n") }
+                s.target.push(text_of(line[1..])?)
+            }
+        }
+        if mark == '-' { s.file.removed += 1 }
+    }
+}
+
+/// True for a line of a binary patch: `literal N`, `delta N`, an empty line or base 85 data.
+priv fn is_binary_line(line: [u8]) -> bool {
+    if line.len() == 0 || starts(line, "literal ") || starts(line, "delta ") { return true }
+    for c in line {
+        if c <= ' ' || c >= 127 { return false }
+    }
+    true
+}
+
+/// Reads and checks a complete patch.
+pub fn parse_patch(text: [u8]) -> Vec<FilePatch> fails { BadPatch } {
+    let out: Vec<FilePatch> = []
+    let l = Lines {}
+    let open: Option<Section> = .None
+    while next_line(mut l, text) is .Some(span) {
+        let line = text[span.0..span.1]
+        if starts(line, "diff --git ") {
+            if std.mem.replace(mut open, .None) is .Some(done) { close_section(done.clone(), mut out)? }
+            open = .Some(Section { file: FilePatch { path: header_path(text_of(line[11..])?)? } })
+            continue
+        }
+        let .Some(s) = std.mem.replace(mut open, .None) else { fail BadPatch { message: "the patch does not start with a file header" } }
+        let sec = s.clone()
+        if starts(line, "@@ ") && !sec.file.binary {
+            read_hunk(mut sec, mut l, text, text_of(line)?)?
+        } else if sec.file.binary {
+            if !is_binary_line(line) { fail BadPatch { message: "the binary patch of ${sec.file.path} is not valid" } }
+        } else if !starts(line, "\\ ") && !read_header(mut sec, text_of(line)?)? {
+            fail BadPatch { message: "the patch has a line that is not expected" }
+        }
+        open = .Some(move sec)
+    }
+    if open is .Some(done) { close_section(done.clone(), mut out)? }
+    out
+}
+
+/// The number of files, new lines and removed lines.
+@derive(Copy, std.Eq, std.Show)
+pub struct Totals {
+    pub files: u64 = 0
+    pub added: u64 = 0
+    pub removed: u64 = 0
+}
+
+pub fn Totals.of(files: [FilePatch]) -> Totals {
+    let t = Totals { files: files.len() }
+    for f in files {
+        t.added += f.added
+        t.removed += f.removed
+    }
+    t
+}
+
+/// The part of `text` that belongs to the files in `paths`, for the user to read.
+pub fn patch_of_files(text: [u8], paths: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    let l = Lines {}
+    let keep = false
+    while next_line(mut l, text) is .Some(span) {
+        let line = text[span.0..span.1]
+        if starts(line, "diff --git ") {
+            let path = try { header_path(text_of(line[11..])?)? } catch { BadPatch { .. } => "" }
+            keep = is_any(path, paths)
+        }
+        if keep {
+            out.push_bytes(line)
+            out.push_byte('\n')
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

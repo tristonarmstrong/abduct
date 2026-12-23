@@ -1,0 +1,100 @@
+/// One period of work on a job: from the moment that the worker takes it until the job is over or
+/// waits. Each stage reads the saved record, so a new period continues where the last one ended.
+namespace factory
+
+pub struct Shift {
+    pub rec: Rec
+    pub cfg: Config
+    pub h: History = History {}
+    /// The work container runs, and no old command is in it.
+    pub alive: bool = false
+}
+
+pub fn Shift.dir(s: Shift) -> str { s.cfg.job_dir(s.rec.job.id) }
+
+pub fn Shift.id(s: Shift) -> str { s.rec.job.id.clone() }
+
+pub fn Shift.box(s: Shift) -> str { work_box(s.cfg, s.rec.job.id) }
+
+pub fn Shift.save(s: Shift) needs { Desk } { Desk.save(s.rec) }
+
+/// Sets the sentence that the user sees.
+pub fn Shift.now(mut s: Shift, text: str) needs { Desk } {
+    if s.rec.job.now != text {
+        s.rec.job.now = text.clone()
+        Desk.save(s.rec)
+    }
+}
+
+/// Starts a stage.
+pub fn Shift.enter(mut s: Shift, stage: str, now: str) needs { Desk } {
+    s.rec.entered = true
+    s.rec.job.stage = stage.clone()
+    s.rec.job.now = now.clone()
+    tell_stage(s.rec.job.id, stage, "start", "")
+    Desk.save(s.rec)
+}
+
+pub fn Shift.pass(mut s: Shift, note: str) needs { Desk } { tell_stage(s.rec.job.id, s.rec.job.stage, "pass", note) }
+
+/// Ends the stage with a failure and gives `text` to the agent as the result of its `done` call.
+pub fn Shift.back_to_work(mut s: Shift, note: str, text: str) needs { Desk, std.sys.Fs } fails { Halt } {
+    tell_stage(s.rec.job.id, s.rec.job.stage, "fail", note)
+    if s.h.pending.is_empty() {
+        s.h.add(user_message(text))?
+    } else {
+        let call = s.h.pending[0].clone()
+        s.h.answer(call, text)?
+    }
+    s.enter(WORK, "Works on the problems")
+}
+
+pub fn Shift.messages_file(s: Shift) -> str { "${s.dir()}/messages.jsonl" }
+
+/// Makes the work container ready. If it is gone, the job starts again from `setup`.
+pub fn Shift.wake_box(mut s: Shift) -> bool needs { Rig } fails { Halt } {
+    if s.alive { return true }
+    if revive_box(s.rec.job.id, s.box())? {
+        s.alive = true
+        return true
+    }
+    tell_note(s.rec.job.id, "The container is gone. The work starts again.")
+    s.enter(SETUP, "Starts again")
+    false
+}
+
+/// Saves text in the folder of the job.
+pub fn Shift.put(s: Shift, name: str, text: [u8]) needs { std.sys.Fs } fails { Halt } {
+    write_private("${s.dir()}/$name", text) catch {
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write $name." }
+    }
+}
+
+pub fn Shift.get(s: Shift, name: str) -> str needs { std.sys.Fs } { read_or_empty("${s.dir()}/$name") }
+
+/// The patch bytes. A patch can have text that is not UTF-8.
+pub fn Shift.patch(s: Shift) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("${s.dir()}/patch.diff") ?? [] }
+
+/// All changes since the base, also new files. The names come out as they are, not quoted.
+priv const DIFF: str = """
+    cd /work || exit 1
+    rm -f .git/index.lock
+    git -c core.fsmonitor=false add -A >/dev/null 2>&1
+    git -c core.fsmonitor=false -c core.quotePath=false diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$$1"
+    """
+
+priv const MAX_PATCH: u64 = 4_000_000
+
+/// Reads the patch from the work container, checks it, and saves it for the user.
+pub fn Shift.take_patch(mut s: Shift) -> Vec<FilePatch> needs { Rig } fails { Halt, BadPatch } {
+    let r = run(Run { keep: MAX_PATCH, timeout_ms: 120_000, ..in_box(s.rec.job.id, s.box(), DIFF, [s.rec.base_sha.clone()]) })?
+    if !r.ok() { fail BadPatch { message: "git diff failed: ${r.trouble()}" } }
+    if r.cut || r.out.len() > MAX_PATCH { fail BadPatch { message: "the change is too large" } }
+    let files = parse_patch(r.out.view_of())?
+    s.put("patch.diff", r.out.view_of())?
+    let t = Totals.of(files)
+    s.rec.job.files = t.files
+    s.rec.job.added = t.added
+    s.rec.job.removed = t.removed
+    files
+}

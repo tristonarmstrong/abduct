@@ -1,0 +1,84 @@
+namespace factory
+
+priv fn why(text: str) -> str {
+    try {
+        let _ = parse_patch(text)?
+        ""
+    } catch {
+        BadPatch { message } => message
+    }
+}
+
+priv const EDIT: str = "diff --git a/src/a.py b/src/a.py\nindex 11..22 100644\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,3 +1,3 @@ def f():\n one\n-two\n+2\n three\n"
+priv const NEW: str = "diff --git a/b c.txt b/b c.txt\nnew file mode 100644\nindex 00..22\n--- /dev/null\n+++ b/b c.txt\t\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n"
+
+test "a patch gives its files and counts" {
+    let files = parse_patch("$EDIT$NEW")?
+    assert files.len() == 2
+    assert files[0] == FilePatch { path: "src/a.py", added: 1, removed: 1 }
+    assert files[1] == FilePatch { path: "b c.txt", change: .Added, added: 1 }
+    assert Totals.of(files) == Totals { files: 2, added: 2, removed: 1 }
+    assert patch_of_files("$EDIT$NEW", ["b c.txt"]) == NEW
+}
+
+test "an empty patch has no files" {
+    assert parse_patch("")?.is_empty()
+}
+
+test "a removed line that looks like a header is only a line" {
+    let files = parse_patch("diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1,2 +1 @@\n--- a/x\n-diff --git a/q b/q\n+y\n")?
+    assert files.len() == 1 && files[0].removed == 2
+}
+
+test "paths in .git and paths outside the repository fail" {
+    assert why("diff --git a/.git/hooks/pre-push b/.git/hooks/pre-push\n").contains("not permitted")
+    assert why("diff --git a/x/.GIT/config b/x/.GIT/config\n").contains("not permitted")
+    assert why("diff --git a/../x b/../x\n").contains("not permitted")
+    assert why("diff --git a//etc/x b//etc/x\n").contains("not permitted")
+    assert why("diff --git \"a/\\303\" \"b/\\303\"\n") != ""
+}
+
+test "paths that do not agree fail" {
+    assert why("diff --git a/a b/b\n") != ""
+    assert why("diff --git a/a b/a\n--- a/a\n+++ b/.git/config\n@@ -0,0 +1 @@\n+x\n").contains("do not agree")
+    assert why("diff --git a/a b/a\nrename from a\nrename to ../b\n").contains("not expected")
+    assert why("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n").contains("does not start")
+}
+
+test "text after a hunk fails" {
+    assert why("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n+z\n") != ""
+    assert why("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,5 +1 @@\n-x\n").contains("not complete")
+}
+
+priv fn link_patch(path: str, target: str) -> str {
+    "diff --git a/$path b/$path\nnew file mode 120000\nindex 00..22\n--- /dev/null\n+++ b/$path\n@@ -0,0 +1 @@\n+$target\n\\ No newline at end of file\n"
+}
+
+test "a symlink must stay inside the repository" {
+    assert why(link_patch("docs/x", "../README.md")) == ""
+    assert why(link_patch("docs/x", "../../etc/passwd")).contains("outside")
+    assert why(link_patch("x", "/etc/passwd")).contains("outside")
+    assert why(link_patch("x", "a/../../b")).contains("outside")
+    assert why(link_patch("x", ".git/hooks")).contains("outside")
+}
+
+test "a symlink with a changed target must stay inside the repository" {
+    let p = "diff --git a/x b/x\nindex 11..22 120000\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+/etc\n\\ No newline at end of file\n"
+    assert why(p).contains("outside")
+}
+
+test "a submodule change fails" {
+    assert why("diff --git a/m b/m\nindex 11..22 160000\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-Subproject commit a\n+Subproject commit b\n").contains("submodule")
+}
+
+test "a binary file is accepted" {
+    let files = parse_patch("diff --git a/i.png b/i.png\nnew file mode 100644\nindex 0..1\nGIT binary patch\nliteral 3\nKcmZQzU}Rtb0ssI2\n\nliteral 0\nHcmV?d00001\n\n$EDIT")?
+    assert files.len() == 2 && files[0].binary && !files[1].binary
+}
+
+test "text that is not UTF-8 stays valid in a hunk" {
+    let b = std.bytes.of_str("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+")
+    b.push(233)
+    b.push('\n')
+    assert parse_patch(b)?.len() == 1
+}

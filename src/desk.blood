@@ -1,0 +1,415 @@
+/// The desk holds all shared state: jobs, cards, the event number and the DeepSeek key. The web
+/// server and the workers use it at the same time, so one lock guards it.
+namespace factory
+
+/// What the app can use now. Until the first check ends, there is no reason to show a problem.
+@derive(std.Json, Copy, std.Eq)
+pub struct Ready {
+    pub model: bool = false
+    pub gh: bool = true
+    pub podman: bool = true
+    pub box: bool = true
+}
+
+pub shareable service Desk {
+    fn config() -> Config
+    /// The body of `GET /api/state`.
+    fn state_json() -> str
+    /// The body of `GET /api/jobs/<id>`.
+    fn job_json(id: str) -> Option<str>
+    fn has_job(id: str) -> bool
+    /// Adds a job for `link`, or gives the open job for the same link. The result is JSON.
+    fn add(link: Link) -> str
+    /// Records an answer. A failure is a sentence for the user.
+    fn reply(card: str, choice: str, text: str) -> Result<(), str>
+    fn stop(id: str) -> bool
+    /// The next job to work on, or `.None`.
+    fn take() -> Option<Rec>
+    /// Stores `rec` and tells the UI.
+    fn save(rec: Rec)
+    /// Opens `card` for `rec` and stores both. `why` is one of the `FOR_*` texts.
+    fn open_card(mut rec: Rec, card: Card, why: str)
+    /// Opens the DeepSeek key card if it is not open.
+    fn ask_key(body: str)
+    fn key() -> str
+    /// Sends an event. `body` is a JSON object. `saved` events also go to the log of the job.
+    fn emit(job: str, kind: str, body: str, saved: bool)
+    /// Why the worker must leave job `id`, if there is a reason.
+    fn halted(id: str) -> Option<Halt>
+    /// Tells all workers to end.
+    fn close()
+    fn is_closing() -> bool
+    fn set_ready(ready: Ready)
+    /// Sets the title of a job that still waits in the queue.
+    fn set_title(id: str, title: str)
+    /// Queued jobs that have no title yet: id, kind, repository and number.
+    fn untitled() -> Vec<Job>
+    /// Ids of jobs whose containers must go. Each id comes one time.
+    fn take_trash() -> Vec<str>
+    /// Ids of jobs that are not over.
+    fn open_jobs() -> Vec<str>
+}
+
+priv struct State {
+    cfg: Config
+    seq: u64 = 0
+    next_job: u64 = 1
+    recs: Vec<Rec> = []
+    key_card: Option<Card> = .None
+    key: str = ""
+    ready: Ready = Ready {}
+    stops: Vec<str> = []
+    trash: Vec<str> = []
+    closing: bool = false
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+pub layer Desk.Live(config: Config, env_key: str): Desk needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } fails { std.sys.IoError } {
+    let state: std.sync.Mutex<State> = open_state(config, env_key)?
+
+    fn config() -> Config { locked_config(state) }
+    fn state_json() -> str { locked_state_json(state) }
+    fn job_json(id: str) -> Option<str> { locked_job_json(state, id) }
+    fn has_job(id: str) -> bool { locked_has_job(state, id) }
+    fn add(link: Link) -> str { locked_add(state, link) }
+    fn reply(card: str, choice: str, text: str) -> Result<(), str> { locked_reply(state, card, choice, text) }
+    fn stop(id: str) -> bool { locked_stop(state, id) }
+    fn take() -> Option<Rec> { locked_take(state) }
+    fn save(rec: Rec) { locked_save(state, rec) }
+    fn open_card(mut rec: Rec, card: Card, why: str) { locked_open_card(state, mut rec, card, why) }
+    fn ask_key(body: str) { locked_ask_key(state, body) }
+    fn key() -> str { locked_key(state) }
+    fn emit(job: str, kind: str, body: str, saved: bool) { locked_emit(state, job, kind, body, saved) }
+    fn halted(id: str) -> Option<Halt> { locked_halted(state, id) }
+    fn close() { locked_close(state) }
+    fn is_closing() -> bool { locked_is_closing(state) }
+    fn set_ready(ready: Ready) { locked_set_ready(state, ready) }
+    fn set_title(id: str, title: str) { locked_set_title(state, id, title) }
+    fn untitled() -> Vec<Job> { locked_untitled(state) }
+    fn take_trash() -> Vec<str> { locked_take_trash(state) }
+    fn open_jobs() -> Vec<str> { locked_open_jobs(state) }
+}
+
+// One function for each operation, because a layer cannot pass a closure itself.
+
+priv fn locked_config(m: std.sync.Mutex<State>) -> Config { m.with { mut st => st.cfg.clone() } }
+priv fn locked_state_json(m: std.sync.Mutex<State>) -> str { m.with { mut st => state_text(st) } }
+priv fn locked_job_json(m: std.sync.Mutex<State>, id: str) -> Option<str> needs { std.sys.Fs } { m.with { mut st => job_text(st, id) } }
+priv fn locked_has_job(m: std.sync.Mutex<State>, id: str) -> bool { m.with { mut st => find(st, id) is .Some(_) } }
+priv fn locked_add(m: std.sync.Mutex<State>, link: Link) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => add_job(mut st, link) } }
+priv fn locked_reply(m: std.sync.Mutex<State>, card: str, choice: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => take_reply(mut st, card, choice, text) } }
+priv fn locked_stop(m: std.sync.Mutex<State>, id: str) -> bool needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => stop_job(mut st, id) } }
+priv fn locked_take(m: std.sync.Mutex<State>) -> Option<Rec> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => take_next(mut st) } }
+priv fn locked_save(m: std.sync.Mutex<State>, rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => store(mut st, rec.clone()) } }
+priv fn locked_open_card(m: std.sync.Mutex<State>, mut rec: Rec, card: Card, why: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_card(mut st, mut rec, card, why) } }
+priv fn locked_ask_key(m: std.sync.Mutex<State>, body: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_key_card(mut st, body) } }
+priv fn locked_key(m: std.sync.Mutex<State>) -> str { m.with { mut st => st.key.clone() } }
+priv fn locked_emit(m: std.sync.Mutex<State>, job: str, kind: str, body: str, saved: bool) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => push_event(mut st, job, kind, body, saved) } }
+priv fn locked_halted(m: std.sync.Mutex<State>, id: str) -> Option<Halt> { m.with { mut st => halt_of(st, id) } }
+priv fn locked_close(m: std.sync.Mutex<State>) { m.with { mut st => set_closing(mut st) } }
+priv fn locked_is_closing(m: std.sync.Mutex<State>) -> bool { m.with { mut st => st.closing } }
+priv fn locked_set_ready(m: std.sync.Mutex<State>, ready: Ready) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_ready(mut st, ready) } }
+priv fn locked_set_title(m: std.sync.Mutex<State>, id: str, title: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_title(mut st, id, title) } }
+priv fn locked_untitled(m: std.sync.Mutex<State>) -> Vec<Job> { m.with { mut st => [r.job.clone() for r in st.recs if r.job.status == QUEUED && r.job.title == default_title(r.job)] } }
+priv fn locked_take_trash(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => std.mem.replace(mut st.trash, []) } }
+priv fn locked_open_jobs(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => [r.job.id.clone() for r in st.recs if !r.job.is_over()] } }
+
+priv fn set_closing(mut st: State) { st.closing = true }
+
+/// The ready part of the state. `model` comes from the key.
+priv fn ready_now(st: State) -> Ready { Ready { model: st.key != "" && st.key_card is .None, ..st.ready } }
+
+priv fn put_ready(mut st: State, ready: Ready) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if st.ready == ready { return }
+    st.ready = ready
+    push_event(mut st, "", "ready", std.json.encode(ReadyBody { value: ready_now(st) }), false)
+}
+
+// Load
+
+priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } fails { std.sys.IoError } {
+    let st = State { cfg: config.clone() }
+    let key = if env_key.trim() != "" { env_key.clone() } else { read_or_empty(config.key_file()) }
+    if is_key(key.trim()) { st.key = key.trim() }
+    make_private_dir(config.home)?
+    make_private_dir("${config.home}/jobs")?
+    for entry in std.sys.Fs.list("${config.home}/jobs")? {
+        let number = std.num.parse_u64(entry.name[1..].clone()) catch { _ => continue }
+        if number >= st.next_job { st.next_job = number + 1 }
+        let rec: Rec = std.json.decode<Rec>(read_or_empty("${config.job_dir(entry.name)}/job.json")) catch { std.json.Bad { .. } => continue }
+        st.seq = std.num.max(st.seq, last_seq(read_or_empty("${config.job_dir(entry.name)}/events.jsonl")))
+        // A job that worked when the app ended goes first in the queue.
+        if rec.job.status == WORKING {
+            rec.job.status = QUEUED
+            rec.job.now = "Continues after a restart"
+        }
+        st.recs.push(move rec)
+    }
+    // Not all events are in the log. The clock keeps `seq` above each number that a window saw before.
+    st.seq = std.num.max(st.seq, now_ms())
+    st.recs.sort_by { a, b => a.job.created_at.cmp(b.job.created_at) }
+    if st.key == "" {
+        put_key_card(mut st, KEY_BODY)
+    } else {
+        requeue_for_key(mut st)
+    }
+    std.sync.Mutex.new(move st)
+}
+
+/// The `seq` of the last event in a log.
+priv fn last_seq(log: str) -> u64 {
+    let lines = log.trim().lines()
+    let n = lines.len()
+    if n == 0 { return 0 }
+    let v = std.json.Value.parse(lines[n - 1]) catch { std.json.Bad { .. } => return 0 }
+    u64_at(v, "seq")
+}
+
+/// A DeepSeek key has only visible ASCII characters, so it is safe in a `curl` config.
+pub fn is_key(key: str) -> bool {
+    if key.len() < 8 || key.len() > 500 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c <= ' ' || c >= 127 || c == '"' || c == '\\' { return false }
+    }
+    true
+}
+
+// Read
+
+priv fn find(st: State, id: str) -> Option<u64> {
+    for i in 0..st.recs.len() {
+        if st.recs[i].job.id == id { return .Some(i) }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct StateBody {
+    seq: u64
+    ready: Ready
+    jobs: Vec<Job>
+    inbox: Vec<Card>
+}
+
+priv fn state_text(st: State) -> str {
+    let inbox: Vec<Card> = []
+    if st.key_card is .Some(c) { inbox.push(c.clone()) }
+    for r in st.recs {
+        if r.card is .Some(c) { inbox.push(c.clone()) }
+    }
+    std.json.encode(StateBody { seq: st.seq, ready: ready_now(st), jobs: [r.job.clone() for r in st.recs], inbox })
+}
+
+priv fn job_text(st: State, id: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(i) = find(st, id) else { return .None }
+    let log = read_or_empty("${st.cfg.job_dir(id)}/events.jsonl").trim()
+    .Some("{\"job\":${std.json.encode(st.recs[i].job)},\"events\":[${log.replace("\n", ",")}]}")
+}
+
+priv fn halt_of(st: State, id: str) -> Option<Halt> {
+    if is_any(id, st.stops) { return .Some(Halt.Stopped) }
+    if st.closing { return .Some(Halt.Closing) }
+    .None
+}
+
+// Write
+
+@derive(std.Json)
+priv struct JobBody { value: Job }
+
+@derive(std.Json)
+priv struct ReadyBody { value: Ready }
+
+@derive(std.Json)
+priv struct CardBody { value: Card }
+
+@derive(std.Json)
+priv struct AnsweredBody { card: str, choice: str, text: str }
+
+priv fn push_event(mut st: State, job: str, kind: str, body: str, saved: bool) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    st.seq += 1
+    let owner = if job == "" { "null" } else { "\"$job\"" }
+    let rest = if body == "{}" || body == "" { "}" } else { ",${body[1..]}" }
+    let line = "{\"seq\":${st.seq},\"job\":$owner,\"at\":${now_ms()},\"type\":\"$kind\"$rest"
+    if saved && job != "" {
+        append_private("${st.cfg.job_dir(job)}/events.jsonl", "$line\n") catch {
+            std.sys.IoError { .. } => log("cannot write the events of $job")
+        }
+    }
+    let _ = http.SseHub.publish("all", http.SseFrame { event: "e", data: line })
+}
+
+/// Writes one line to stderr. It never gets a secret.
+pub fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("factory: $text") }
+
+priv fn write_rec(st: State, rec: Rec) needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = st.cfg.job_dir(rec.job.id)
+    try {
+        make_private_dir(dir)?
+        write_private("$dir/job.json", std.json.encode(rec))?
+    } catch {
+        std.sys.IoError { .. } => log("cannot write $dir/job.json")
+    }
+}
+
+/// Stores `rec`. If the user stopped the job while the worker opened a card, the stop wins.
+priv fn store(mut st: State, move rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let id = rec.job.id.clone()
+    if rec.job.status != WORKING && is_any(id, st.stops) {
+        st.stops.retain { s => s != id }
+        if !rec.job.is_over() { end_stopped(mut st, mut rec) }
+    }
+    // The key can arrive while a job starts to wait for it.
+    if rec.job.status == WAITING && rec.asked == FOR_KEY && st.key != "" && st.key_card is .None {
+        rec.asked = ""
+        rec.job.status = QUEUED
+    }
+    write_rec(st, rec)
+    push_event(mut st, id, "job", std.json.encode(JobBody { value: rec.job.clone() }), false)
+    if find(st, id) is .Some(i) { st.recs[i] = move rec } else { st.recs.push(move rec) }
+}
+
+priv fn end_stopped(mut st: State, mut rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if rec.card is .Some(c) {
+        push_event(mut st, rec.job.id, "answered", std.json.encode(AnsweredBody { card: c.id.clone(), choice: "stop", text: "" }), true)
+    }
+    rec.card = .None
+    rec.asked = ""
+    rec.job.status = STOPPED
+    rec.job.now = "You stopped this job"
+    rec.job.ended_at = .Some(now_ms())
+    st.trash.push(rec.job.id.clone())
+}
+
+pub fn default_title(j: Job) -> str { "${j.repo}#${j.number}" }
+
+priv fn add_job(mut st: State, link: Link) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let url = link.url()
+    for r in st.recs {
+        if r.job.url == url && !r.job.is_over() { return std.json.encode(r.job) }
+    }
+    let job = Job {
+        id: "j${st.next_job}", kind: link.kind.name(), repo: link.repo.clone(), number: link.number,
+        title: "${link.repo}#${link.number}", url, created_at: now_ms(),
+    }
+    st.next_job += 1
+    let text = std.json.encode(job)
+    store(mut st, Rec { job })
+    text
+}
+
+priv fn put_title(mut st: State, id: str, title: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let .Some(i) = find(st, id) else { return }
+    if st.recs[i].job.status != QUEUED || title == "" { return }
+    let rec = st.recs[i].clone()
+    rec.job.title = title.clone()
+    store(mut st, move rec)
+}
+
+/// Jobs that already started come before new jobs, then the oldest comes first.
+priv fn take_next(mut st: State) -> Option<Rec> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if st.closing { return .None }
+    let pick: Option<u64> = .None
+    for i in 0..st.recs.len() {
+        if st.recs[i].job.status != QUEUED { continue }
+        if st.recs[i].job.started_at is .Some(_) {
+            pick = .Some(i)
+            break
+        }
+        if pick is .None { pick = .Some(i) }
+    }
+    let .Some(i) = pick else { return .None }
+    let rec = st.recs[i].clone()
+    rec.job.status = WORKING
+    if rec.job.started_at is .None { rec.job.started_at = .Some(now_ms()) }
+    store(mut st, rec.clone())
+    .Some(move rec)
+}
+
+priv fn stop_job(mut st: State, id: str) -> bool needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let .Some(i) = find(st, id) else { return false }
+    if st.recs[i].job.is_over() { return true }
+    if st.recs[i].job.status == WORKING {
+        if !is_any(id, st.stops) { st.stops.push(id.clone()) }
+        return true
+    }
+    let rec = st.recs[i].clone()
+    end_stopped(mut st, mut rec)
+    store(mut st, move rec)
+    true
+}
+
+// Cards
+
+priv const KEY_BODY: str = "Factory uses the DeepSeek API. Paste a key from platform.deepseek.com. The key stays on this computer."
+
+priv fn put_key_card(mut st: State, body: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if st.key_card is .Some(_) { return }
+    let card = Card {
+        id: "c${st.seq + 1}", kind: "key", title: "Factory needs a DeepSeek key", body: body.clone(),
+        input: .Some(Input { label: "DeepSeek key", placeholder: "sk-...", secret: true }), created_at: now_ms(),
+    }
+    push_event(mut st, "", "card", std.json.encode(CardBody { value: card.clone() }), false)
+    st.key_card = .Some(move card)
+}
+
+priv fn put_card(mut st: State, mut rec: Rec, card: Card, why: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let c = card.clone()
+    c.id = "c${st.seq + 1}"
+    c.job = .Some(rec.job.id.clone())
+    c.created_at = now_ms()
+    rec.job.status = WAITING
+    rec.job.now = "Waits for your answer"
+    rec.asked = why.clone()
+    rec.card = .Some(c.clone())
+    push_event(mut st, rec.job.id, "card", std.json.encode(CardBody { value: move c }), true)
+    store(mut st, rec.clone())
+}
+
+priv fn requeue_for_key(mut st: State) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    for i in 0..st.recs.len() {
+        if st.recs[i].job.status == WAITING && st.recs[i].asked == FOR_KEY {
+            let rec = st.recs[i].clone()
+            rec.asked = ""
+            rec.job.status = QUEUED
+            rec.job.now = "Waits for its turn"
+            store(mut st, move rec)
+        }
+    }
+}
+
+priv fn take_reply(mut st: State, card: str, choice: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if st.key_card is .Some(c) && c.id == card { return take_key(mut st, card, choice, text.trim()) }
+    for i in 0..st.recs.len() {
+        let .Some(c) = st.recs[i].card else { continue }
+        if c.id != card { continue }
+        if !c.accepts(choice, text) { return .Err("This card does not accept that answer.") }
+        let rec = st.recs[i].clone()
+        let written = if choice == "text" || c.input is .Some(_) { text.trim() } else { "" }
+        push_event(mut st, rec.job.id, "answered", std.json.encode(AnsweredBody { card: card.clone(), choice: choice.clone(), text: written.clone() }), true)
+        rec.card = .None
+        rec.answer = .Some(Answer { choice: choice.clone(), text: written })
+        rec.job.status = QUEUED
+        rec.job.now = "Continues with your answer"
+        store(mut st, move rec)
+        return .Ok(())
+    }
+    .Err("This card is not open.")
+}
+
+priv fn take_key(mut st: State, card: str, choice: str, key: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if choice != "text" || !is_key(key) { return .Err("This text is not a DeepSeek key.") }
+    try {
+        make_private_dir(st.cfg.config_dir)?
+        write_private(st.cfg.key_file(), key)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("Factory cannot write the key file.")
+    }
+    st.key = key.clone()
+    st.key_card = .None
+    push_event(mut st, "", "answered", std.json.encode(AnsweredBody { card: card.clone(), choice: "text", text: "" }), false)
+    requeue_for_key(mut st)
+    .Ok(())
+}

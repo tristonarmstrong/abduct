@@ -111,6 +111,7 @@ Each event has `seq`, `job` (or null), `at`, `type`. Types:
 | `check` | `name`, `command`, `status` (`run`, `pass`, `fail`, `known`), `ms`, `tail` | yes |
 | `note` | `text` | yes |
 | `card` | `value: Card` | yes |
+| `ready` | `value: {model, gh, podman, box}` (replace the old one) | no |
 | `answered` | `card`, `choice`, `text` (empty for secret input) | yes |
 
 ## Wasm module: `web/blood.wasm`

@@ -1,0 +1,91 @@
+/// The messages of the model, one JSON text for each line in `messages.jsonl`. The lines are never
+/// changed, so the start of each request stays the same and DeepSeek can use its cache.
+namespace factory
+
+pub struct History {
+    pub lines: Vec<str> = []
+    /// Calls that have no result yet, in order.
+    pub pending: Vec<Call> = []
+    /// The last message came from the model.
+    pub model_spoke_last: bool = false
+    /// How many times the model made its last call without a different call between.
+    pub same: u64 = 0
+    priv last_call: str = ""
+    priv path: str = ""
+}
+
+@derive(std.Json)
+priv struct TextMessage { role: str, content: str }
+
+@derive(std.Json)
+priv struct ToolMessage { role: str, tool_call_id: str, content: str }
+
+@derive(std.Json)
+priv struct CallFunction { name: str, arguments: str }
+
+@derive(std.Json)
+priv struct CallMessage { id: str, r#type: str, function: CallFunction }
+
+pub fn system_message(text: str) -> str { std.json.encode(TextMessage { role: "system", content: text.clone() }) }
+
+pub fn user_message(text: str) -> str { std.json.encode(TextMessage { role: "user", content: text.clone() }) }
+
+/// The message that goes back to DeepSeek. `reasoning_content` is always in it, also when it is empty.
+pub fn assistant_message(r: Reply) -> str {
+    let out = "{\"role\":\"assistant\",\"content\":${std.json.encode(r.content)},\"reasoning_content\":${std.json.encode(r.reasoning)}"
+    if !r.calls.is_empty() {
+        let calls = [CallMessage { id: c.id.clone(), r#type: "function", function: CallFunction { name: c.name.clone(), arguments: c.args.clone() } } for c in r.calls]
+        out.push(",\"tool_calls\":${std.json.encode(calls)}")
+    }
+    out.push("}")
+    out
+}
+
+/// Reads the messages of a job. A last line that is not complete is dropped.
+pub fn History.load(path: str) -> History needs { std.sys.Fs } {
+    let h = History { path: path.clone() }
+    for line in read_or_empty(path).lines() {
+        if !h.note(line) { break }
+    }
+    h
+}
+
+/// Adds a message in memory and updates the calls. False if `line` is not JSON.
+pub fn History.note(mut h: History, line: str) -> bool {
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return false }
+    let role = str_at(v, "role")
+    h.model_spoke_last = role == "assistant"
+    if role == "tool" {
+        let id = str_at(v, "tool_call_id")
+        h.pending.retain { c => c.id != id }
+    } else if role == "user" {
+        h.same = 0
+        h.last_call = ""
+    }
+    if v.get_view("tool_calls") is .Some(calls) {
+        for i in 0..calls.len() {
+            let .Some(c) = calls.at_view(i) else { continue }
+            let .Some(f) = c.get_view("function") else { continue }
+            let call = Call { id: str_at(c, "id"), name: str_at(f, "name"), args: str_at(f, "arguments") }
+            let key = "${call.name} ${call.args}"
+            h.same = if key == h.last_call { h.same + 1 } else { 1 }
+            h.last_call = key
+            h.pending.push(move call)
+        }
+    }
+    h.lines.push(line.clone())
+    true
+}
+
+/// Adds a message to the file and to memory.
+pub fn History.add(mut h: History, line: str) needs { std.sys.Fs } fails { Halt } {
+    append_private(h.path, "$line\n") catch {
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the messages of the job." }
+    }
+    let _ = h.note(line)
+}
+
+/// Adds the result of a call.
+pub fn History.answer(mut h: History, call: Call, text: str) needs { std.sys.Fs } fails { Halt } {
+    h.add(std.json.encode(ToolMessage { role: "tool", tool_call_id: call.id.clone(), content: text.clone() }))?
+}

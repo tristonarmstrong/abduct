@@ -1,0 +1,106 @@
+/// The tasks behind the web server: one worker that does the jobs, and one helper for small work.
+namespace factory
+
+/// Works on `rec` until the job is over or waits.
+priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
+    let id = rec.job.id.clone()
+    let s = Shift { rec, cfg: Desk.config() }
+    s.h = History.load(s.messages_file())
+    try {
+        if s.rec.answer is .Some(a) && a.choice == "stop" { fail Halt.Stopped }
+        if !s.rec.entered { s.enter(READ, "Reads the ${if s.rec.job.kind == "pr" { "PR" } else { "issue" }}") }
+        while s.rec.job.pr_url is .None {
+            check_halt(id)?
+            match s.rec.job.stage {
+                "read" => stage_read(mut s)?
+                "setup" => stage_setup(mut s)?
+                "work" => stage_work(mut s)?
+                "check" => stage_check(mut s)?
+                "review" => stage_review(mut s)?
+                _ => stage_ship(mut s)?
+            }
+        }
+        end_job(mut s, DONE, "The pull request is open", "")
+    } catch {
+        Halt.Stopped => {
+            tell_note(id, "You stopped the job.")
+            end_job(mut s, STOPPED, "You stopped this job", "")
+        }
+        Halt.Failed { why } => {
+            tell_stage(id, s.rec.job.stage, "fail", why)
+            end_job(mut s, FAILED, "The job failed", why)
+        }
+        // The record is saved. The job continues after the answer or after the next start.
+        Halt.Waiting => return
+        Halt.Closing => return
+    }
+    clean_up(id)?
+}
+
+priv fn end_job(mut s: Shift, status: str, now: str, error: str) needs { Desk, std.sys.Clock } {
+    s.rec.job.status = status.clone()
+    s.rec.job.now = now.clone()
+    s.rec.job.ended_at = .Some(now_ms())
+    if error != "" { s.rec.job.error = .Some(error.clone()) }
+    s.rec.asked = ""
+    s.rec.answer = .None
+    s.save()
+}
+
+/// Removes the containers, the image and the clone of a job that is over. The log and the patch stay.
+priv fn clean_up(id: str) needs { Rig } fails { Halt } {
+    clean_job(Desk.config(), id)?
+    let dir = Desk.config().job_dir(id)
+    for name in ["repo", "request.json"] {
+        std.sys.Fs.remove_tree("$dir/$name") catch { std.sys.IoError { .. } => log("cannot remove $dir/$name") }
+    }
+}
+
+/// Does one job after the other until the app closes.
+pub fn worker_loop() needs { Rig } {
+    while !Desk.is_closing() {
+        if Desk.take() is .Some(rec) {
+            work_on(rec.clone()) catch { _ => () }
+        } else {
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+priv const READY_EVERY: u64 = 30_000_000_000
+
+/// Finds what the app can use, and removes what an earlier start left.
+pub fn helper_start() needs { Rig } {
+    find_ready() catch { _ => () }
+    clean_old_jobs(Desk.config()) catch { _ => () }
+}
+
+/// Reads titles for the queue, removes containers of stopped jobs, and checks again what the app can use.
+pub fn helper_loop() needs { Rig } {
+    let checked = std.sys.Clock.now()
+    let asked: Vec<str> = []
+    while !Desk.is_closing() {
+        try {
+            for id in Desk.take_trash() { clean_up(id)? }
+            for j in Desk.untitled() {
+                if asked.contains(j.id) { continue }
+                asked.push(j.id.clone())
+                Desk.set_title(j.id, one_line(read_title(Desk.config(), j)?))
+            }
+            if std.sys.Clock.now() - checked > READY_EVERY {
+                find_ready()?
+                checked = std.sys.Clock.now()
+            }
+        } catch {
+            _ => ()
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn find_ready() needs { Rig } fails { Halt } {
+    let signed_in = gh(Desk.config(), "", ["auth", "status", "--hostname", "github.com"])?.ok()
+    let podman = run(Run { argv: ["podman", "version", "--format", "{{.Client.Version}}"] })?.ok()
+    let image = podman && has_box_image()?
+    Desk.set_ready(Ready { gh: signed_in, podman, box: image })
+}

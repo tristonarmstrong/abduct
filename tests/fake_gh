@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""A fake `gh` for the tests. It reads $FAKE_GH/data.json and records writes in $FAKE_GH/writes.jsonl."""
+import json, os, sys
+
+root = os.environ["FAKE_GH"]
+args = sys.argv[1:]
+data = json.load(open(f"{root}/data.json"))
+
+
+def flag(name):
+    return args[args.index(name) + 1] if name in args else ""
+
+
+def record():
+    body = open(flag("--body-file")).read()
+    with open(f"{root}/writes.jsonl", "a") as f:
+        f.write(json.dumps({"args": args, "body": body}) + "\n")
+
+
+what = args[:2]
+if what == ["auth", "status"]:
+    pass
+elif what == ["repo", "view"]:
+    print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
+elif what in (["issue", "view"], ["pr", "view"]):
+    item = data.get(args[0], {}).get(args[2])
+    if item is None:
+        sys.exit("GraphQL: Could not resolve to an issue or pull request")
+    print(json.dumps(item))
+elif what == ["pr", "list"]:
+    print("[]")
+elif what == ["pr", "create"]:
+    record()
+    print("Warning: 1 uncommitted change")
+    print("https://github.com/acme/calc/pull/99")
+elif what == ["pr", "comment"]:
+    record()
+    print("https://github.com/acme/calc/pull/8#issuecomment-1")
+elif args[0] == "api":
+    print(json.dumps(data.get("review_comments", [])))
+elif what in (["pr", "checks"], ["pr", "diff"]):
+    pass
+else:
+    sys.exit(f"fake gh: no answer for {args}")

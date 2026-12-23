@@ -1,0 +1,32 @@
+namespace factory
+
+test "test files are found by folder and by name" {
+    for p in ["tests/a.py", "src/__tests__/a.js", "pkg/a_test.go", "a.test.ts", "test_a.py", "src/FooTest.php", "a_tests.blood", "conftest.py"] {
+        assert is_test_path(p)
+    }
+    for p in ["src/a.py", "contest.py", "src/latest.js", "attest/a.c", "testing.md"] {
+        assert !is_test_path(p)
+    }
+}
+
+test "a changed or deleted test breaks a rule and a new test does not" {
+    let files = [
+        FilePatch { path: "tests/a.py", added: 1 },
+        FilePatch { path: "tests/b.py", change: .Deleted, removed: 1 },
+        FilePatch { path: "tests/c.py", change: .Added, added: 1 },
+        FilePatch { path: "src/a.py", added: 1 },
+    ]
+    let flags = broken_rules(files)
+    assert flags == [Flag { rule: .ExistingTest, path: "tests/a.py" }, Flag { rule: .ExistingTest, path: "tests/b.py" }]
+    assert not_approved(flags, ["test:tests/a.py"]) == [Flag { rule: .ExistingTest, path: "tests/b.py" }]
+}
+
+test "a change in .github breaks a rule, also for a new file" {
+    let flags = broken_rules([FilePatch { path: ".github/workflows/x.yml", change: .Added, added: 1 }])
+    assert flags == [Flag { rule: .GithubFolder, path: ".github/workflows/x.yml" }]
+}
+
+test "more than 800 changed lines break a rule" {
+    assert broken_rules([FilePatch { path: "a", added: 700, removed: 100 }]).is_empty()
+    assert broken_rules([FilePatch { path: "a", added: 700, removed: 101 }]) == [Flag { rule: .TooLarge }]
+}

@@ -1,0 +1,166 @@
+/// Reads the answer of a chat completion while it arrives (server-sent events from `curl`).
+namespace factory
+
+/// One tool call from the model. `args` is JSON text that the model wrote, so it can be wrong.
+@derive(std.Eq, std.Show)
+pub struct Call {
+    pub id: str = ""
+    pub name: str = ""
+    pub args: str = ""
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Usage {
+    pub hit: u64 = 0
+    pub miss: u64 = 0
+    pub out: u64 = 0
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Channel { Think, Say }
+
+pub fn Channel.name(c: Channel) -> str {
+    match c {
+        .Think => "think"
+        .Say => "say"
+    }
+}
+
+/// A new part of the text.
+@derive(std.Eq, std.Show)
+pub struct Delta {
+    pub channel: Channel
+    pub text: str
+}
+
+/// The answer so far.
+pub struct Reply {
+    pub reasoning: str = ""
+    pub content: str = ""
+    pub calls: Vec<Call> = []
+    pub finish: str = ""
+    pub usage: Usage = Usage {}
+    /// The HTTP status that `curl` reported, or 0.
+    pub status: u64 = 0
+    /// The stream sent `[DONE]`.
+    pub done: bool = false
+    /// Text that is not an event: the body of an error.
+    pub other: str = ""
+    priv rest: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// `curl` writes this byte before the HTTP status, on a line of its own. JSON text cannot have it.
+pub const STATUS_MARK: u8 = 30
+
+priv const MAX_OTHER: u64 = 4000
+priv const MAX_CALLS: u64 = 32
+
+/// Adds the next bytes. A frame can arrive in many parts, so only complete lines are read.
+pub fn Reply.feed(mut r: Reply, bytes: [u8]) -> Vec<Delta> {
+    let out: Vec<Delta> = []
+    r.rest.push_bytes(bytes)
+    let from: u64 = 0
+    let all = std.mem.replace(mut r.rest, std.bytes.Bytes.new())
+    let view = all.view_of()
+    for i in 0..view.len() {
+        if view[i] == '\n' {
+            read_line(mut r, std.text.from_utf8_lossy(view[from..i]).trim_end(), mut out)
+            from = i + 1
+        }
+    }
+    r.rest.push_bytes(view[from..])
+    out
+}
+
+/// Reads a last line that has no newline.
+pub fn Reply.finish_feed(mut r: Reply) -> Vec<Delta> { r.feed(b"\n") }
+
+priv fn read_line(mut r: Reply, line: str, mut out: Vec<Delta>) {
+    if line.len() == 0 || line.starts_with(":") || line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:") { return }
+    if line.byte(0) == STATUS_MARK {
+        r.status = std.num.parse_u64(line[1..].clone().trim()) ?? 0
+        return
+    }
+    if !line.starts_with("data:") {
+        if r.other.len() < MAX_OTHER {
+            r.other.push(line)
+            r.other.push("\n")
+        }
+        return
+    }
+    let data = line[5..].clone().trim()
+    if data == "[DONE]" {
+        r.done = true
+        return
+    }
+    let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => return }
+    read_chunk(mut r, v, mut out)
+}
+
+priv fn str_at(v: std.json.Value, key: str) -> str {
+    let .Some(field) = v.get_view(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn u64_at(v: std.json.Value, key: str) -> u64 {
+    let .Some(field) = v.get_view(key) else { return 0 }
+    field.as_u64() ?? 0
+}
+
+priv fn read_chunk(mut r: Reply, v: std.json.Value, mut out: Vec<Delta>) {
+    if v.get_view("error") is .Some(e) && !e.is_null() && r.other.len() < MAX_OTHER { r.other.push(e.encode()) }
+    if v.get_view("usage") is .Some(u) && u.is_object() { r.usage = read_usage(u) }
+    let .Some(choices) = v.get_view("choices") else { return }
+    let .Some(choice) = choices.at_view(0) else { return }
+    let finish = str_at(choice, "finish_reason")
+    if finish != "" { r.finish = finish }
+    let .Some(delta) = choice.get_view("delta") else { return }
+    let think = str_at(delta, "reasoning_content")
+    if think != "" {
+        r.reasoning.push(think)
+        out.push(Delta { channel: .Think, text: think })
+    }
+    let say = str_at(delta, "content")
+    if say != "" {
+        r.content.push(say)
+        out.push(Delta { channel: .Say, text: say })
+    }
+    let .Some(calls) = delta.get_view("tool_calls") else { return }
+    for i in 0..calls.len() {
+        if calls.at_view(i) is .Some(c) { read_call(mut r, c, i) }
+    }
+}
+
+/// Adds a part of a tool call. `index` tells which call it belongs to.
+priv fn read_call(mut r: Reply, c: std.json.Value, position: u64) {
+    let index = if c.get_view("index") is .Some(n) { n.as_u64() ?? position } else { position }
+    if index >= MAX_CALLS { return }
+    while r.calls.len() <= index { r.calls.push(Call {}) }
+    let id = str_at(c, "id")
+    if id != "" { r.calls[index].id = id }
+    let .Some(f) = c.get_view("function") else { return }
+    r.calls[index].name.push(str_at(f, "name"))
+    r.calls[index].args.push(str_at(f, "arguments"))
+}
+
+priv fn read_usage(u: std.json.Value) -> Usage {
+    let prompt = u64_at(u, "prompt_tokens")
+    let hit = u64_at(u, "prompt_cache_hit_tokens")
+    let miss = if u.get_view("prompt_cache_miss_tokens") is .Some(_) {
+        u64_at(u, "prompt_cache_miss_tokens")
+    } else if prompt > hit {
+        prompt - hit
+    } else {
+        0
+    }
+    Usage { hit, miss, out: u64_at(u, "completion_tokens") }
+}
+
+pub const FLASH: str = "deepseek-flash"
+pub const PRO: str = "deepseek-v4-pro"
+
+/// The cost in USD. The prices are the peak prices, so the real cost is this or less.
+pub fn Usage.cost(u: Usage, model: str) -> f64 {
+    let (hit, miss, out): (f64, f64, f64) = if model == PRO { (0.044, 1.32, 3.96) } else { (0.006, 0.3, 1.2) }
+    (u.hit.to_f64() * hit + u.miss.to_f64() * miss + u.out.to_f64() * out) / 1000000.0
+}

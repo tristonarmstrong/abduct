@@ -1,0 +1,127 @@
+"""A mock of the DeepSeek API. A test gives a function that makes each answer from the request."""
+import json, os, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def call(name, **args):
+    return (name, json.dumps(args))
+
+
+def say(*calls, text="", think="I think about it."):
+    return {"calls": calls, "text": text, "think": think}
+
+
+def keys_in_processes(key):
+    """The processes that show `key` in their arguments or in their environment."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        for part in ("cmdline", "environ"):
+            try:
+                if key.encode() in open(f"/proc/{pid}/{part}", "rb").read():
+                    found.append((pid, part, open(f"/proc/{pid}/cmdline", "rb").read()[:80]))
+            except OSError:
+                pass
+    return found
+
+
+class MockModel:
+    def __init__(self, answer, key="sk-test-0123456789"):
+        self.answer, self.key, self.requests, self.leaks = answer, key, [], []
+        self.gone, self.problem = threading.Event(), ""
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                mock.serve(self)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_port}/chat/completions"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def work(self):
+        """The requests of the agent, without the requests of the reviewer."""
+        return [r for r in self.requests if "tools" in r]
+
+    def reviews(self):
+        return [r for r in self.requests if "tools" not in r]
+
+    def serve(self, h):
+        body = json.loads(h.rfile.read(int(h.headers["Content-Length"])))
+        given = h.headers.get("Authorization", "")
+        self.leaks += keys_in_processes(given.removeprefix("Bearer "))
+        if given != f"Bearer {self.key}":
+            return self.error(h, 401, "Authentication Fails")
+        self.requests.append(body)
+        turn = sum(1 for m in body["messages"] if m["role"] == "assistant")
+        for m in body["messages"]:
+            assert m["role"] != "assistant" or isinstance(m.get("reasoning_content"), str), "reasoning_content is missing"
+        try:
+            got = self.answer(turn, body) if "tools" in body else self.review(body)
+        except Exception as e:
+            self.problem = f"the mock has no answer for turn {turn}: {e!r}. Last message: {body['messages'][-1]['content']}"
+            return self.error(h, 400, self.problem)
+        if isinstance(got, int):
+            return self.error(h, got, "The server is busy")
+        self.stream(h, got)
+
+    def review(self, body):
+        return say(text='{"ok": true, "problems": []}')
+
+    def error(self, h, status, message):
+        data = json.dumps({"error": {"message": message}}).encode()
+        h.send_response(status)
+        h.send_header("Content-Length", str(len(data)))
+        h.end_headers()
+        h.wfile.write(data)
+
+    def stream(self, h, got):
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        frames = [": keep-alive\n\n"]
+
+        def delta(d, finish=None, usage=None):
+            frames.append("data: " + json.dumps({"choices": [{"index": 0, "delta": d, "finish_reason": finish}], "usage": usage}) + "\n\n")
+
+        delta({"role": "assistant", "content": None, "reasoning_content": ""})
+        for part in pieces(got["think"], 6):
+            delta({"reasoning_content": part})
+        for part in pieces(got["text"], 5):
+            delta({"content": part})
+        for i, (name, args) in enumerate(got["calls"]):
+            delta({"tool_calls": [{"index": i, "id": f"call_{len(self.requests)}_{i}", "type": "function", "function": {"name": name, "arguments": ""}}]})
+            for part in pieces(args, 9):
+                delta({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
+        frames.append(": keep-alive\n\n")
+        usage = {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
+        delta({}, "tool_calls" if got["calls"] else "stop", usage)
+        if not got.get("hang"):
+            frames.append("data: [DONE]\n\n")
+        raw = "".join(frames).encode()
+        try:
+            # 37 bytes at a time: frames and characters are split.
+            for i in range(0, len(raw), 37):
+                h.wfile.write(raw[i:i + 37])
+                h.wfile.flush()
+                time.sleep(0.0005)
+            while got.get("hang"):
+                h.wfile.write(b": keep-alive\n\n")
+                h.wfile.flush()
+                time.sleep(0.1)
+        except OSError:
+            self.gone.set()
+
+
+def pieces(s, n):
+    return [s[i:i + n] for i in range(0, len(s), n)]

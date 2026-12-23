@@ -1,0 +1,233 @@
+/// Stars and spores behind the page. Space: height 1, width `aspect`, y down. Each particle has
+/// a depth (0 far, 1 near). The pointer stirs them and the UFO beam pulls them in a spiral.
+namespace klectrfx
+
+const MAX_DUST: u64 = 4000
+/// Margin around the view. Dust that leaves it enters again on the other side.
+const EDGE: f32 = 0.03
+
+// State: u32 words.
+const U_N: u64 = 0
+const U_SEED: u64 = 1
+const U_CURSOR: u64 = 2
+// State: f32 words.
+const U_ASPECT: u64 = 3
+const U_CLOCK: u64 = 4
+
+@export("dust_init")
+pub fn dust_init(n: u32, aspect: f32, seed: u32) {
+    let count = std.num.min(n.to_u64(), MAX_DUST)
+    let wide = bound(aspect, 0.1, 10.0, 1.6)
+    let rng: u32 = seed ^ 0x2545F491
+    if rng == 0 { rng = 0x7654321 }
+    provide { std.Unsafe } {
+        for i in 0..count {
+            let out = DUST_OUT + i * 16
+            let vel = DUST_VEL + i * 16
+            // Most dust is far away.
+            let d = rng_unit(mut rng)
+            poke(out, 0, rng_unit(mut rng) * wide)
+            poke(out, 1, rng_unit(mut rng))
+            poke(out, 2, d * d)
+            poke(out, 3, 0.2)
+            poke(vel, 0, 0.0)
+            poke(vel, 1, 0.0)
+            poke(vel, 2, 1.0)
+            poke(vel, 3, 0.0)
+        }
+        poke_u32(DUST_STATE + U_N * 4, count.to_u32())
+        poke_u32(DUST_STATE + U_SEED * 4, rng)
+        poke_u32(DUST_STATE + U_CURSOR * 4, 0)
+        poke(DUST_STATE, U_ASPECT, wide)
+        poke(DUST_STATE, U_CLOCK, 0.0)
+    }
+}
+
+/// What moves the dust in one step.
+@derive(Copy)
+struct Field {
+    dt: f32
+    wide: f32
+    clock: f32
+    px: f32
+    py: f32
+    pvx: f32
+    pvy: f32
+    bx: f32
+    by: f32
+    beam: f32
+}
+
+priv fn move_one(i: u64, f: Field, mut rng: u32) needs { std.Unsafe } {
+    let out = DUST_OUT + i * 16
+    let vel = DUST_VEL + i * 16
+    let x = peek(out, 0)
+    let y = peek(out, 1)
+    let depth = peek(out, 2)
+    let vx = peek(vel, 0)
+    let vy = peek(vel, 1)
+    let age = lo(peek(vel, 2) + f.dt * 0.8, 1.0)
+    let hot = peek(vel, 3) * hi(1.0 - f.dt * 1.1, 0.0)
+
+    // Drift: a slow common wind, more for near dust, with soft eddies.
+    let pace = 0.004 + 0.022 * depth
+    let id = (i % 97).to_f32()
+    let wind_x = pace * (0.8 + 0.7 * sine(y * 5.0 + f.clock * 0.13 + id * 0.19))
+    let wind_y = pace * (-0.35 + 0.7 * sine(x * 4.0 - f.clock * 0.11 + id * 0.31))
+    let ax = (wind_x - vx) * 1.6
+    let ay = (wind_y - vy) * 1.6
+
+    // Pointer: push out, swirl around, and drag along.
+    let dx = x - f.px
+    let dy = y - f.py
+    let d2 = dx * dx + dy * dy
+    let reach: f32 = 0.17
+    if d2 < reach * reach {
+        let d = root(d2) + 0.004
+        let near = 1.0 - lo(d / reach, 1.0)
+        let feel = near * near * (0.3 + 0.9 * depth)
+        let speed = lo(root(f.pvx * f.pvx + f.pvy * f.pvy), 4.0)
+        // The sense of the swirl follows the side of the path.
+        let turn: f32 = if f.pvx * dy - f.pvy * dx >= 0.0 { 1.0 } else { -1.0 }
+        let out_force = (0.5 + 0.9 * speed) * feel / d
+        let swirl = turn * 2.6 * speed * feel / d
+        ax += dx * out_force - dy * swirl + f.pvx * feel * 5.0
+        ay += dy * out_force + dx * swirl + f.pvy * feel * 5.0
+        hot = hi(hot, lo(speed * near, 0.7))
+    }
+
+    // Beam: inward and around, faster near the mouth.
+    let caught = false
+    if f.beam > 0.0 {
+        let tx = f.bx - x
+        let ty = f.by - y
+        let t2 = tx * tx + ty * ty
+        let range = 0.25 + 0.55 * f.beam
+        if t2 < range * range {
+            let t = root(t2) + 0.0001
+            if t < 0.04 {
+                caught = true
+            } else {
+                let near = 1.0 - t / range
+                let grip = f.beam * near * (0.4 + depth)
+                let pull = 2.4 * grip / t
+                // The swirl fades near the mouth, so the dust cannot orbit it.
+                let spin = 0.7 * grip / (t + 0.15)
+                // Extra drag on the way in stops a stable orbit around the mouth.
+                ax += tx * pull - ty * spin / t * lo(t, 0.3) - vx * 5.0 * f.beam * near
+                ay += ty * pull + tx * spin / t * lo(t, 0.3) - vy * 5.0 * f.beam * near
+                hot = hi(hot, f.beam * near)
+            }
+        }
+    }
+
+    let nvx = bound(vx + ax * f.dt, -2.5, 2.5, 0.0)
+    let nvy = bound(vy + ay * f.dt, -2.5, 2.5, 0.0)
+    let nx = x + nvx * f.dt
+    let ny = y + nvy * f.dt
+    let span = f.wide + 2.0 * EDGE
+    if caught {
+        // Swallowed: it starts again, unseen, in a band along an edge.
+        let side = rng_next(mut rng) % 4
+        let along = rng_unit(mut rng)
+        let inset = 0.2 * rng_unit(mut rng) * lo(f.wide, 1.0)
+        nx = if side == 0 { inset } else if side == 1 { f.wide - inset } else { along * f.wide }
+        ny = if side == 2 { inset } else if side == 3 { 1.0 - inset } else { along }
+        nvx = 0.0
+        nvy = 0.0
+        age = 0.0
+        hot = 0.0
+    } else {
+        // Both sides can be left in the same step.
+        if nx < -EDGE || nx > f.wide + EDGE {
+            nx = bound(if nx < -EDGE { nx + span } else { nx - span }, -EDGE, f.wide + EDGE, 0.0)
+            age = 0.0
+        }
+        if ny < -EDGE || ny > 1.0 + EDGE {
+            ny = bound(if ny < -EDGE { ny + 1.0 + 2.0 * EDGE } else { ny - 1.0 - 2.0 * EDGE }, -EDGE, 1.0 + EDGE, 0.5)
+            age = 0.0
+        }
+    }
+    poke(out, 0, nx)
+    poke(out, 1, ny)
+    let twinkle = 0.17 + 0.20 * depth + 0.09 * sine(f.clock * (0.7 + 0.015 * id) + id)
+    poke(out, 3, bound((twinkle + hot) * age, 0.0, 1.0, 0.0))
+    poke(vel, 0, nvx)
+    poke(vel, 1, nvy)
+    poke(vel, 2, age)
+    poke(vel, 3, hot)
+}
+
+@export("dust_step")
+pub fn dust_step(dt_ms: f32, px: f32, py: f32, pvx: f32, pvy: f32, bx: f32, by: f32, beam: f32) {
+    let dt = bound(dt_ms, 0.0, 100.0, 0.0) * 0.001
+    provide { std.Unsafe } {
+        let count = peek_u32(DUST_STATE + U_N * 4).to_u64()
+        if count == 0 || dt <= 0.0 { return }
+        let wide = peek(DUST_STATE, U_ASPECT)
+        let clock = peek(DUST_STATE, U_CLOCK) + dt
+        let clock = if clock > 3600.0 { clock - 3600.0 } else { clock }
+        poke(DUST_STATE, U_CLOCK, clock)
+        let f = Field {
+            dt,
+            wide,
+            clock,
+            // A missing pointer is far away, so it has no effect.
+            px: bound(px, -10.0, 20.0, -10.0),
+            py: bound(py, -10.0, 20.0, -10.0),
+            pvx: bound(pvx, -8.0, 8.0, 0.0),
+            pvy: bound(pvy, -8.0, 8.0, 0.0),
+            bx: bound(bx, -1.0, 11.0, 0.0),
+            by: bound(by, -1.0, 2.0, 0.0),
+            beam: if bx != bx || by != by { 0.0 } else { bound(beam, 0.0, 1.0, 0.0) },
+        }
+        let rng = peek_u32(DUST_STATE + U_SEED * 4)
+        for i in 0..count { move_one(i, f, mut rng) }
+        poke_u32(DUST_STATE + U_SEED * 4, rng)
+    }
+}
+
+@export("dust_burst")
+pub fn dust_burst(x: f32, y: f32, count: u32, force: f32) {
+    provide { std.Unsafe } {
+        let n = peek_u32(DUST_STATE + U_N * 4).to_u64()
+        if n == 0 { return }
+        let wide = peek(DUST_STATE, U_ASPECT)
+        let at_x = bound(x, 0.0, wide, 0.5 * wide)
+        let at_y = bound(y, 0.0, 1.0, 0.5)
+        let f = bound(force, 0.0, 3.0, 0.0)
+        if f <= 0.0 { return }
+        let want = std.num.min(count.to_u64(), n)
+        let rng = peek_u32(DUST_STATE + U_SEED * 4)
+        let cursor = peek_u32(DUST_STATE + U_CURSOR * 4).to_u64() % n
+        let made: u64 = 0
+        // First pass: far dust only, so nothing near the point disappears. Second pass: any.
+        for k in 0..2 * n {
+            if made >= want { break }
+            let i = cursor % n
+            cursor = (cursor + 1) % n
+            let out = DUST_OUT + i * 16
+            let dx = peek(out, 0) - at_x
+            let dy = peek(out, 1) - at_y
+            if k < n && (peek(out, 2) > 0.5 || dx * dx + dy * dy < 0.09) { continue }
+            let angle = TAU * rng_unit(mut rng)
+            let speed = f * (0.03 + 0.85 * root(rng_unit(mut rng)))
+            poke(out, 0, at_x + 0.008 * std.f32.cos(angle))
+            poke(out, 1, at_y + 0.008 * std.f32.sin(angle))
+            // It comes forward, and keeps that depth.
+            poke(out, 2, 0.3 + 0.7 * rng_unit(mut rng))
+            poke(out, 3, 1.0)
+            let vel = DUST_VEL + i * 16
+            poke(vel, 0, speed * std.f32.cos(angle))
+            poke(vel, 1, speed * std.f32.sin(angle) - 0.12 * f)
+            poke(vel, 2, 1.0)
+            poke(vel, 3, 0.9)
+            made += 1
+        }
+        poke_u32(DUST_STATE + U_SEED * 4, rng)
+        poke_u32(DUST_STATE + U_CURSOR * 4, cursor.to_u32())
+    }
+}
+
+@export("dust_ptr")
+pub fn dust_ptr() -> u32 { DUST_OUT.to_u32() }

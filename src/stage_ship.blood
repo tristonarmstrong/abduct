@@ -1,0 +1,85 @@
+/// Stage `ship`: puts the checked patch in the clean clone, commits, pushes and opens a draft PR.
+namespace factory
+
+/// Text from the model must not notify people on GitHub.
+priv fn quiet(s: str) -> str { s.replace("@", "@\u{200b}") }
+
+/// The text of the PR, or of the comment on an existing PR. Factory writes it, not the model.
+pub fn pr_text(r: Rec) -> str {
+    let out = "${quiet(r.summary)}\n\n**Checks**\n\n"
+    if r.checks.is_empty() { out.push("Factory found no checks in this repository, so nothing tested this change automatically.\n") }
+    for c in r.checks {
+        let result = if is_any(c.name, r.known) {
+            "fails, and it failed before this change too"
+        } else if is_any(c.name, r.accepted) {
+            "**fails with this change**"
+        } else {
+            "passes"
+        }
+        out.push("- `${c.command}`: $result\n")
+    }
+    if !r.review_notes.is_empty() {
+        out.push("\n**Remarks from the automatic review**\n\n")
+        for n in r.review_notes { out.push("- ${quiet(n)}\n") }
+    }
+    if r.job.kind == "issue" { out.push("\nFixes #${r.job.number}\n") }
+    out.push("\nMade by Factory. A person must review it before the merge.\n")
+    out
+}
+
+/// Makes the commit in the clean clone, if an earlier period did not make it.
+priv fn commit(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let head = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
+    if s.rec.commit != "" && s.rec.commit == head { return }
+    let _ = parse_patch(s.patch()) catch { BadPatch { message } => fail Halt.Failed { why: "The patch is not valid: $message." } }
+    let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Factory cannot reset the clone")?
+    let _ = git_or_fail(s.cfg, id, ["apply", "--index", "--whitespace=nowarn", "${s.dir()}/patch.diff"], "The change does not apply to the clean clone")?
+    s.put("commit.txt", "${s.rec.title}\n\n${s.rec.summary}\n")?
+    let args: Vec<str> = []
+    if git(s.cfg, id, ["config", "user.email"])?.text().trim() == "" { args = ["-c", "user.name=Factory", "-c", "user.email=factory@localhost"] }
+    for a in ["commit", "--quiet", "--no-verify", "--file=${s.dir()}/commit.txt"] { args.push(a.clone()) }
+    let _ = git_or_fail(s.cfg, id, args, "Factory cannot make the commit")?
+    s.rec.commit = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Factory cannot read the commit")?
+    s.save()
+}
+
+priv fn push(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    if s.rec.branch == "" {
+        s.rec.branch = if s.rec.job.kind == "pr" { s.rec.base_branch.clone() } else { free_branch(s.cfg, id, "factory/${s.rec.job.number}-${slug_of(s.rec.job.title)}")? }
+        s.save()
+    }
+    let _ = git_or_fail(s.cfg, id, ["push", "origin", "HEAD:refs/heads/${s.rec.branch}"], "Factory cannot push the branch ${s.rec.branch}")?
+}
+
+pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_ACCESS)
+    let job = s.rec.job.clone()
+    commit(mut s)?
+    s.now("Pushes the branch")
+    push(mut s)?
+    s.now("Opens the pull request")
+    s.put("pr.md", pr_text(s.rec))?
+    let file = "${s.dir()}/pr.md"
+    let url = try {
+        if job.kind == "pr" {
+            comment_pr(s.cfg, job, file)?
+            job.url.clone()
+        } else {
+            let old = find_pr(s.cfg, job, s.rec.branch)?
+            if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, file)? }
+        }
+    } catch {
+        GhError { why } => {
+            ask_user(mut s.rec, Card {
+                kind: "access", title: "Factory cannot open the pull request", body: "The branch ${s.rec.branch} is on GitHub.", evidence: why,
+                options: [option("again", "Try again"), option("stop", "Stop the job")],
+            }, FOR_ACCESS)?
+            ""
+        }
+        _ => ?
+    }
+    s.rec.job.pr_url = .Some(url)
+    s.pass("")
+}

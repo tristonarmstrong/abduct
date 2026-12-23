@@ -1,0 +1,34 @@
+namespace factory
+
+priv fn says(id: str, args: str) -> str {
+    assistant_message(Reply { reasoning: "r", calls: [Call { id: id.clone(), name: "bash", args: args.clone() }] })
+}
+
+test "reasoning_content is always in an assistant message" {
+    assert assistant_message(Reply { content: "hi" }) == "{\"role\":\"assistant\",\"content\":\"hi\",\"reasoning_content\":\"\"}"
+    assert says("a", "{oops").contains("\"arguments\":\"{oops\"")
+}
+
+test "a history that is loaded again knows the calls with no result" {
+    provide { std.sys.MemFs } {
+        make_private_dir("/x")?
+        let h = History.load("/x/m")
+        h.add(system_message("s")) ?? fail NotFound {}
+        h.add(assistant_message(Reply { calls: [Call { id: "a", name: "bash", args: "{}" }, Call { id: "b", name: "ask", args: "{}" }] })) ?? fail NotFound {}
+        h.answer(Call { id: "a" }, "ok") ?? fail NotFound {}
+        append_private("/x/m", "{\"role\":\"to")?
+        let again = History.load("/x/m")
+        assert again.lines.len() == 3 && again.pending == [Call { id: "b", name: "ask", args: "{}" }]
+        assert !again.model_spoke_last
+    }
+}
+
+test "the same call is counted until a different call or a user message" {
+    let h = History {}
+    for id in ["a", "b", "c"] { let _ = h.note(says(id, "{}")) }
+    assert h.same == 3
+    let _ = h.note(says("d", "{\"x\":1}"))
+    assert h.same == 1
+    let _ = h.note(user_message("go"))
+    assert h.same == 0
+}

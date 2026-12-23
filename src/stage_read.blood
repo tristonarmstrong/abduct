@@ -1,0 +1,41 @@
+/// Stage `read`: finds out what the work is, and if Factory can do it.
+namespace factory
+
+priv const RETRY: [(str, str); 2] = [("again", "Try again"), ("stop", "Stop the job")]
+
+priv fn choices(pairs: [(str, str)]) -> Vec<Choice> { [option(p.0, p.1) for p in pairs] }
+
+priv fn ask_access(mut s: Shift, title: str, body: str, evidence: str) needs { Rig } fails { Halt } {
+    ask_user(mut s.rec, Card { kind: "access", title: title.clone(), body: body.clone(), evidence: evidence.clone(), options: choices(RETRY) }, FOR_ACCESS)?
+}
+
+pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_ACCESS)
+    let kept = take_answer(mut s.rec, FOR_DUPLICATE) is .Some(_)
+    let job = s.rec.job.clone()
+    try {
+        let access = read_access(s.cfg, job.id, job.repo)?
+        if access.archived { fail Halt.Failed { why: "The repository ${job.repo} is archived." } }
+        let task = if job.kind == "pr" { read_pr(s.cfg, job)? } else { read_issue(s.cfg, job, access)? }
+        s.rec.job.title = one_line(task.title)
+        if !task.is_open { fail Halt.Failed { why: "The ${if job.kind == "pr" { "PR" } else { "issue" }} is not open." } }
+        if !access.can_push && task.push_repo == job.repo {
+            ask_access(mut s, "You cannot push to ${job.repo}", "Factory needs write access to open a PR. Ask the owner for access, then try again.", "")?
+        }
+        if task.other_pr != "" && !kept {
+            ask_user(mut s.rec, Card {
+                kind: "trouble", title: "An open PR already solves this issue", body: "Do you want a second PR for the same issue?", evidence: task.other_pr.clone(),
+                options: [Choice { id: "stop", label: "Stop the job", recommended: true }, Choice { id: "go", label: "Continue" }],
+            }, FOR_DUPLICATE)?
+        }
+        if !is_branch_name(task.base_branch) || !is_repo(task.push_repo) { fail GhError { why: "The repository has no default branch." } }
+        s.rec.base_branch = task.base_branch.clone()
+        s.rec.push_repo = task.push_repo.clone()
+        s.put("task.md", task.text)?
+    } catch {
+        GhError { why } => ask_access(mut s, "Factory cannot read ${job.repo}", "If gh is not signed in, run gh auth login in a terminal. Then try again.", why)?
+        _ => ?
+    }
+    s.pass("")
+    s.enter(SETUP, "Prepares the box")
+}

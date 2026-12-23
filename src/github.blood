@@ -1,0 +1,237 @@
+/// Reads issues and pull requests, and opens pull requests, through `gh`.
+namespace factory
+
+/// What `read` learns about the work.
+pub struct Task {
+    pub title: str = ""
+    /// The text for the model: the issue or the PR, its comments and its links.
+    pub text: str = ""
+    pub is_open: bool = false
+    /// The branch to clone.
+    pub base_branch: str = ""
+    /// The repository to clone and to push to.
+    pub push_repo: str = ""
+    /// Another open PR that already closes this issue.
+    pub other_pr: str = ""
+}
+
+/// `gh` failed. `why` is for the user.
+pub struct GhError { why: str }
+
+pub fn gh(cfg: Config, job: str, args: [str]) -> Ran needs { Rig } fails { Halt } {
+    let argv: Vec<str> = [cfg.gh.clone()]
+    for a in args { argv.push(a.clone()) }
+    run(Run { argv, job: job.clone(), timeout_ms: 90_000 })?
+}
+
+priv fn gh_json(cfg: Config, job: str, args: [str]) -> std.json.Value needs { Rig } fails { Halt, GhError } {
+    let r = gh(cfg, job, args)?
+    if !r.ok() { fail GhError { why: r.trouble() } }
+    std.json.Value.parse_bytes(r.out.view_of()) catch {
+        std.json.Bad { .. } => fail GhError { why: "GitHub gave an answer that Factory cannot read." }
+    }
+}
+
+priv fn bool_at(v: std.json.Value, key: str) -> bool {
+    let .Some(field) = v.get_view(key) else { return false }
+    field.as_bool() ?? false
+}
+
+/// `v[key][inner]` as text, or "".
+priv fn str_in(v: std.json.Value, key: str, inner: str) -> str {
+    let .Some(field) = v.get_view(key) else { return "" }
+    str_at(field, inner)
+}
+
+/// The access that a user has to a repository.
+pub struct Access {
+    pub can_push: bool
+    pub archived: bool
+    pub default_branch: str
+}
+
+pub fn read_access(cfg: Config, job: str, repo: str) -> Access needs { Rig } fails { Halt, GhError } {
+    let v = gh_json(cfg, job, ["repo", "view", repo.clone(), "--json", "viewerPermission,isArchived,defaultBranchRef"])?
+    let level = str_at(v, "viewerPermission")
+    Access { can_push: is_any(level, ["WRITE", "MAINTAIN", "ADMIN"]), archived: bool_at(v, "isArchived"), default_branch: str_in(v, "defaultBranchRef", "name") }
+}
+
+// Text for the model
+
+priv const MAX_BODY: u64 = 20_000
+priv const MAX_COMMENT: u64 = 4_000
+priv const MAX_COMMENTS: u64 = 40
+
+/// Text from GitHub can try to close its own block. This stops that.
+pub fn quote_text(s: str) -> str { s.replace("</", "<\\/") }
+
+priv fn is_member(association: str) -> bool { is_any(association, ["OWNER", "MEMBER", "COLLABORATOR"]) }
+
+/// One block for each comment. A comment from a person who is not a member is marked.
+priv fn comment_text(v: std.json.Value, key: str, tag: str) -> str {
+    let .Some(list) = v.get_view(key) else { return "" }
+    comments_of(list, tag)
+}
+
+priv fn comments_of(list: std.json.Value, tag: str) -> str {
+    let out = ""
+    let from = if list.len() > MAX_COMMENTS { list.len() - MAX_COMMENTS } else { 0 }
+    for i in from..list.len() {
+        let .Some(c) = list.at_view(i) else { continue }
+        let body = str_at(c, "body").trim()
+        if body == "" { continue }
+        let who = str_in(c, "author", "login")
+        if who == "" { who = str_in(c, "user", "login") }
+        let link = str_at(c, "authorAssociation")
+        if link == "" { link = str_at(c, "author_association") }
+        let trust = if is_member(link) { "member" } else { "untrusted" }
+        let path = str_at(c, "path")
+        let place = if path == "" { "" } else { " file=\"${quote_text(path)}\"" }
+        out.push("<$tag from=\"${quote_text(who)}\" trust=\"$trust\"$place>\n${quote_text(first_part(body, MAX_COMMENT))}\n</$tag>\n")
+    }
+    out
+}
+
+/// The numbers of issues and PRs of the same repository that `body` names, 3 at most.
+pub fn linked_numbers(body: str, repo: str, own: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < body.len() && out.len() < 3 {
+        let skip: u64 = 0
+        if body.byte(i) == '#' && (i == 0 || !is_word(body.byte(i - 1))) { skip = 1 }
+        for form in ["https://github.com/$repo/issues/", "https://github.com/$repo/pull/"] {
+            if body.matches_at(i, form) { skip = form.len() }
+        }
+        i += 1
+        if skip == 0 { continue }
+        let at = i - 1 + skip
+        let n: u64 = 0
+        let digits: u64 = 0
+        while at < body.len() && std.text.is_ascii_digit(body.byte(at)) && digits < 9 {
+            n = n * 10 + (body.byte(at) - '0').to_u64()
+            digits += 1
+            at += 1
+        }
+        if n > 0 && n != own && !out.contains(n) && (at >= body.len() || !is_word(body.byte(at))) { out.push(n) }
+    }
+    out
+}
+
+priv fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '/' }
+
+priv fn linked_text(cfg: Config, job: str, repo: str, body: str, own: u64) -> str needs { Rig } fails { Halt } {
+    let out = ""
+    for n in linked_numbers(body, repo, own) {
+        try {
+            let v = gh_json(cfg, job, ["issue", "view", "$n", "--repo", repo.clone(), "--json", "title,body,state"])?
+            out.push("<linked number=\"$n\" state=\"${str_at(v, "state")}\">\n${quote_text(str_at(v, "title"))}\n${quote_text(first_part(str_at(v, "body"), 1500))}\n</linked>\n")
+        } catch {
+            GhError { .. } => ()
+            _ => ?
+        }
+    }
+    out
+}
+
+pub fn read_issue(cfg: Config, job: Job, access: Access) -> Task needs { Rig } fails { Halt, GhError } {
+    let v = gh_json(cfg, job.id, ["issue", "view", "${job.number}", "--repo", job.repo.clone(), "--json", "number,title,body,author,state,comments,closedByPullRequestsReferences"])?
+    let title = str_at(v, "title")
+    let body = str_at(v, "body")
+    let text = "<issue repository=\"${job.repo}\" number=\"${job.number}\" from=\"${quote_text(str_in(v, "author", "login"))}\">\n${quote_text(title)}\n\n${quote_text(first_part(body, MAX_BODY))}\n</issue>\n"
+    text.push(comment_text(v, "comments", "comment"))
+    text.push(linked_text(cfg, job.id, job.repo, body, job.number)?)
+    Task {
+        title, text, is_open: str_at(v, "state") == "OPEN", base_branch: access.default_branch.clone(),
+        push_repo: job.repo.clone(), other_pr: open_closing_pr(cfg, job, v)?,
+    }
+}
+
+/// The URL of an open PR that closes this issue, or "".
+priv fn open_closing_pr(cfg: Config, job: Job, issue: std.json.Value) -> str needs { Rig } fails { Halt } {
+    let .Some(refs) = issue.get_view("closedByPullRequestsReferences") else { return "" }
+    for i in 0..std.num.min(refs.len(), 5) {
+        let .Some(r) = refs.at_view(i) else { continue }
+        let url = str_at(r, "url")
+        if !url.starts_with("https://github.com/") { continue }
+        let state = try { str_at(gh_json(cfg, job.id, ["pr", "view", url.clone(), "--json", "state"])?, "state") } catch {
+            GhError { .. } => ""
+            _ => ?
+        }
+        if state == "OPEN" { return url }
+    }
+    ""
+}
+
+pub fn read_pr(cfg: Config, job: Job) -> Task needs { Rig } fails { Halt, GhError } {
+    let n = "${job.number}"
+    let v = gh_json(cfg, job.id, ["pr", "view", n.clone(), "--repo", job.repo.clone(), "--json", "number,title,body,author,state,comments,reviews,headRefName,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify"])?
+    let title = str_at(v, "title")
+    let body = str_at(v, "body")
+    let push_repo = job.repo.clone()
+    if bool_at(v, "isCrossRepository") {
+        push_repo = "${str_in(v, "headRepositoryOwner", "login")}/${str_in(v, "headRepository", "name")}"
+        if !bool_at(v, "maintainerCanModify") || !is_repo(push_repo) {
+            fail GhError { why: "The PR comes from a fork that does not permit changes from you." }
+        }
+    }
+    let branch = str_at(v, "headRefName")
+    if !is_branch_name(branch) { fail GhError { why: "The branch name of the PR is not valid." } }
+    let text = "<pull_request repository=\"${job.repo}\" number=\"$n\" from=\"${quote_text(str_in(v, "author", "login"))}\">\n${quote_text(title)}\n\n${quote_text(first_part(body, MAX_BODY))}\n</pull_request>\n"
+    text.push(comment_text(v, "comments", "comment"))
+    text.push(comment_text(v, "reviews", "review"))
+    let notes = gh(cfg, job.id, ["api", "repos/${job.repo}/pulls/$n/comments?per_page=50"])?
+    if notes.ok() {
+        let part = try { comments_of(std.json.Value.parse_bytes(notes.out.view_of())?, "review_comment") } catch { std.json.Bad { .. } => "" }
+        text.push(part)
+    }
+    let checks = gh(cfg, job.id, ["pr", "checks", n.clone(), "--repo", job.repo.clone()])?
+    if checks.text().trim() != "" { text.push("<checks>\n${quote_text(first_part(checks.text(), 3000))}\n</checks>\n") }
+    let diff = gh(cfg, job.id, ["pr", "diff", n.clone(), "--repo", job.repo.clone()])?
+    if diff.ok() { text.push("<diff_of_the_pull_request>\n${quote_text(first_part(diff.text(), 40_000))}\n</diff_of_the_pull_request>\n") }
+    text.push(linked_text(cfg, job.id, job.repo, body, job.number)?)
+    Task { title, text, is_open: str_at(v, "state") == "OPEN", base_branch: branch, push_repo, other_pr: "" }
+}
+
+/// The last line of `text` that is a GitHub URL, or "".
+priv fn url_in(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        if line.trim().starts_with("https://github.com/") { out = line.trim() }
+    }
+    out
+}
+
+/// The URL of an open PR from `branch`, or "".
+pub fn find_pr(cfg: Config, job: Job, branch: str) -> str needs { Rig } fails { Halt } {
+    try {
+        let v = gh_json(cfg, job.id, ["pr", "list", "--repo", job.repo.clone(), "--head", branch.clone(), "--state", "open", "--json", "url"])?
+        let .Some(first) = v.at_view(0) else { return "" }
+        str_at(first, "url")
+    } catch {
+        GhError { .. } => ""
+        _ => ?
+    }
+}
+
+/// Opens a draft PR and gives its URL.
+pub fn open_pr(cfg: Config, job: Job, base: str, branch: str, title: str, body_file: str) -> str needs { Rig } fails { Halt, GhError } {
+    let r = gh(cfg, job.id, ["pr", "create", "--draft", "--repo", job.repo.clone(), "--base", base.clone(), "--head", branch.clone(), "--title", title.clone(), "--body-file", body_file.clone()])?
+    let url = url_in(r.text())
+    if !r.ok() || url == "" { fail GhError { why: r.trouble() } }
+    url
+}
+
+pub fn comment_pr(cfg: Config, job: Job, body_file: str) needs { Rig } fails { Halt, GhError } {
+    let r = gh(cfg, job.id, ["pr", "comment", "${job.number}", "--repo", job.repo.clone(), "--body-file", body_file.clone()])?
+    if !r.ok() { fail GhError { why: r.trouble() } }
+}
+
+/// The title of a job that waits in the queue, or "".
+pub fn read_title(cfg: Config, job: Job) -> str needs { Rig } fails { Halt } {
+    try {
+        str_at(gh_json(cfg, "", [job.kind.clone(), "view", "${job.number}", "--repo", job.repo.clone(), "--json", "title"])?, "title")
+    } catch {
+        GhError { .. } => ""
+        _ => ?
+    }
+}

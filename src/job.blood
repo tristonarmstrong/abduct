@@ -1,0 +1,156 @@
+/// The data of a job. `Job` and `Card` go to the UI. `Rec` is the complete record on disk.
+namespace factory
+
+@derive(std.Json)
+pub struct Job {
+    pub id: str
+    pub kind: str
+    pub repo: str
+    pub number: u64
+    pub title: str
+    pub url: str
+    pub status: str = QUEUED
+    pub stage: str = READ
+    /// One short sentence for the user.
+    pub now: str = "Waits for its turn"
+    pub turns: u64 = 0
+    pub cost_usd: f64 = 0.0
+    pub model: str = FLASH
+    pub files: u64 = 0
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub created_at: u64
+    pub started_at: Option<u64> = .None
+    pub ended_at: Option<u64> = .None
+    pub pr_url: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+pub const QUEUED: str = "queued"
+pub const WORKING: str = "working"
+pub const WAITING: str = "waiting"
+pub const DONE: str = "done"
+pub const FAILED: str = "failed"
+pub const STOPPED: str = "stopped"
+
+pub const READ: str = "read"
+pub const SETUP: str = "setup"
+pub const WORK: str = "work"
+pub const CHECK: str = "check"
+pub const REVIEW: str = "review"
+pub const SHIP: str = "ship"
+
+/// True when the job is over.
+pub fn Job.is_over(j: Job) -> bool {
+    j.status == DONE || j.status == FAILED || j.status == STOPPED
+}
+
+@derive(std.Json)
+pub struct Choice {
+    pub id: str
+    pub label: str
+    pub recommended: bool = false
+}
+
+@derive(std.Json)
+pub struct Input {
+    pub label: str
+    pub placeholder: str = ""
+    pub secret: bool = false
+}
+
+/// One question for the user.
+@derive(std.Json)
+pub struct Card {
+    pub id: str = ""
+    pub job: Option<str> = .None
+    pub kind: str
+    pub title: str
+    pub body: str = ""
+    pub evidence: str = ""
+    pub options: Vec<Choice> = []
+    pub input: Option<Input> = .None
+    pub created_at: u64 = 0
+}
+
+/// True if the card accepts `choice`. A question always accepts a written answer.
+pub fn Card.accepts(c: Card, choice: str, text: str) -> bool {
+    if choice == "text" {
+        return text.trim().len() > 0 && (c.kind == "question" || c.input is .Some(_))
+    }
+    for o in c.options {
+        if o.id == choice { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+pub struct Answer {
+    pub choice: str
+    pub text: str = ""
+}
+
+/// Why a job stopped to wait. The stage that asked reads this together with the answer.
+pub const FOR_ACCESS: str = "access"
+pub const FOR_DUPLICATE: str = "duplicate"
+pub const FOR_KEY: str = "key"
+pub const FOR_BALANCE: str = "balance"
+pub const FOR_ASK: str = "ask"
+pub const FOR_BUDGET: str = "budget"
+pub const FOR_STUCK: str = "stuck"
+pub const FOR_DIFF: str = "diff"
+pub const FOR_CHECKS: str = "checks"
+
+/// The complete record of a job.
+@derive(std.Json)
+pub struct Rec {
+    pub job: Job
+    /// The open card of this job.
+    pub card: Option<Card> = .None
+    /// One of the `FOR_*` texts while the job waits, and until the stage reads the answer.
+    pub asked: str = ""
+    pub answer: Option<Answer> = .None
+    pub base_branch: str = ""
+    pub base_sha: str = ""
+    /// The repository and the branch that get the push.
+    pub push_repo: str = ""
+    pub branch: str = ""
+    pub commit: str = ""
+    pub installs: Vec<Step> = []
+    pub checks: Vec<Step> = []
+    /// Checks that fail on the base too.
+    pub known: Vec<str> = []
+    /// Checks that the user permitted to fail.
+    pub accepted: Vec<str> = []
+    /// Keys of the broken diff rules that the user approved.
+    pub approved: Vec<str> = []
+    pub check_fails: u64 = 0
+    /// The first stage started, so the UI knows about it.
+    pub entered: bool = false
+    pub reviews: u64 = 0
+    pub review_notes: Vec<str> = []
+    pub title: str = ""
+    pub summary: str = ""
+    /// Turns in a row with no tool call.
+    pub quiet_turns: u64 = 0
+    pub work_ms: u64 = 0
+    pub max_turns: u64 = LIMIT_TURNS
+    pub max_cost: f64 = LIMIT_COST
+    pub max_ms: u64 = LIMIT_MS
+}
+
+pub const LIMIT_TURNS: u64 = 120
+pub const LIMIT_COST: f64 = 1.0
+pub const LIMIT_MS: u64 = 3_600_000
+
+/// Why the worker leaves a job.
+pub enum Halt {
+    /// The user stopped the job.
+    Stopped
+    /// The app closes. The job continues after the next start.
+    Closing
+    /// A card is open.
+    Waiting
+    /// The job cannot continue. `why` is a sentence for the user.
+    Failed { why: str }
+}

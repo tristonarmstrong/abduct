@@ -1,0 +1,319 @@
+/// Viscous goo in a pod (0..1 square, y down): 32 balls per slot for a metaball renderer. Each
+/// ball is a damped spring toward a moving target. The targets make the puddle, the arm that
+/// reaches for the pointer, and the bubbles.
+namespace klectrfx
+
+const SLOTS: u64 = 16
+const BALLS: u64 = 32
+/// Balls 0..ARM form the arm. Balls ARM..ARM + BUBBLES rise when the goo is hot.
+const ARM: u64 = 9
+const BUBBLES: u64 = 8
+const FLOOR: f32 = 0.95
+const BALL_SIZE: u64 = 8
+const SLOT_SIZE: u64 = 1024
+
+// Slot header, then `BALLS` records from HEAD.
+const G_LIVE: u64 = 0
+const G_CLOCK: u64 = 1
+const G_LEVEL: u64 = 2
+const G_PULL: u64 = 3
+const G_WOBBLE: u64 = 4
+const G_WOBBLE_T: u64 = 5
+const G_STEPPED: u64 = 6
+const G_AIM_X: u64 = 7
+const G_AIM_Y: u64 = 8
+const HEAD: u64 = 16
+
+// Ball record.
+const B_X: u64 = 0
+const B_Y: u64 = 1
+const B_VX: u64 = 2
+const B_VY: u64 = 3
+const B_U: u64 = 4
+const B_V: u64 = 5
+const B_RISE: u64 = 6
+const B_FLASH: u64 = 7
+
+/// The shape of the puddle at a level.
+@derive(Copy)
+struct Pool {
+    half: f32
+    tall: f32
+    r: f32
+}
+
+priv fn pool(level: f32) -> Pool {
+    let tall = mix(0.085, 0.80, level)
+    let half = mix(0.22, 0.41, root(level))
+    Pool { half, tall, r: bound(0.23 * root(2.0 * half * tall), 0.034, 0.13, 0.05) }
+}
+
+priv fn slot_base(slot: u64) -> u64 { GOO_STATE + slot * SLOT_SIZE * 4 }
+priv fn ball_base(slot: u64, k: u64) -> u64 { slot_base(slot) + (HEAD + k * BALL_SIZE) * 4 }
+
+/// Where ball `k` rests: its place `(u, v)` in the puddle, with a slow surface motion.
+priv fn rest(q: Pool, u: f32, v: f32, clock: f32) -> (f32, f32) {
+    // Narrower near the top: a dome, like a drop with surface tension.
+    let half = q.half * (1.0 - 0.30 * v * v * v)
+    let x = 0.5 + (u - 0.5) * 2.0 * hi(half - 0.7 * q.r, 0.0)
+    let swell = v * (0.010 * sine(clock * 1.7 + u * 7.0) + 0.006 * sine(clock * 2.9 - u * 11.0))
+    let y = FLOOR - 0.75 * q.r - v * hi(q.tall - 1.5 * q.r, 0.0) + swell
+    (x, y)
+}
+
+priv fn fract(x: f32) -> f32 { x - x.to_u64().to_f32() }
+
+@export("goo_init")
+pub fn goo_init(slot: u32, seed: u32) {
+    let s = slot.to_u64()
+    if s >= SLOTS { return }
+    let rng: u32 = seed ^ 0x6D2B79F5
+    if rng == 0 { rng = 0x1234567 }
+    provide { std.Unsafe } {
+        let base = slot_base(s)
+        for i in 0..SLOT_SIZE { poke(base, i, 0.0) }
+        poke(base, G_LIVE, 1.0)
+        poke(base, G_CLOCK, 20.0 * rng_unit(mut rng))
+        poke(base, G_AIM_X, 0.5)
+        poke(base, G_AIM_Y, 0.5)
+        let shift = rng_unit(mut rng)
+        let lift = rng_unit(mut rng)
+        for k in 0..BALLS {
+            let at = ball_base(s, k)
+            // An even low-discrepancy set, with a little jitter: arm and bubbles take balls from
+            // all over the puddle.
+            let u = fract(shift + k.to_f32() * 0.754878 + 0.03 * rng_unit(mut rng))
+            let spread = fract(lift + k.to_f32() * 0.569840 + 0.03 * rng_unit(mut rng))
+            poke(at, B_U, u)
+            poke(at, B_V, spread)
+            poke(at, B_RISE, rng_unit(mut rng))
+            let (x, y) = rest(pool(0.0), u, spread, 0.0)
+            poke(at, B_X, x)
+            poke(at, B_Y, y)
+        }
+        for k in 0..BALLS { emit(s, k, pool(0.0).r, 0.2) }
+    }
+}
+
+priv fn emit(s: u64, k: u64, r: f32, glow: f32) needs { std.Unsafe } {
+    let at = ball_base(s, k)
+    let out = GOO_OUT + (s * BALLS + k) * 16
+    let size = bound(r, 0.0, 0.2, 0.0)
+    poke(out, 0, bound(peek(at, B_X), 0.0, 1.0, 0.5))
+    poke(out, 1, bound(peek(at, B_Y), 0.0, 1.0, 0.5))
+    poke(out, 2, size)
+    poke(out, 3, bound(glow, 0.0, 1.0, 0.0))
+}
+
+/// Advances one ball toward `(tx, ty)` by `dt` seconds with stiffness `k` and damping `c`.
+priv fn spring(at: u64, tx: f32, ty: f32, k: f32, c: f32, dt: f32) needs { std.Unsafe } {
+    let x = peek(at, B_X)
+    let y = peek(at, B_Y)
+    let vx = bound(peek(at, B_VX) + (k * (tx - x) - c * peek(at, B_VX)) * dt, -4.0, 4.0, 0.0)
+    let vy = bound(peek(at, B_VY) + (k * (ty - y) - c * peek(at, B_VY)) * dt, -4.0, 4.0, 0.0)
+    let nx = x + vx * dt
+    let ny = y + vy * dt
+    poke(at, B_X, bound(nx, 0.03, 0.97, 0.5))
+    poke(at, B_Y, bound(ny, 0.03, 0.97, 0.5))
+    poke(at, B_VX, if nx < 0.03 || nx > 0.97 { -0.3 * vx } else { vx })
+    poke(at, B_VY, if ny < 0.03 || ny > 0.97 { -0.3 * vy } else { vy })
+}
+
+@export("goo_step")
+pub fn goo_step(slot: u32, dt_ms: f32, px: f32, py: f32, pull: f32, level: f32, heat: f32) {
+    let s = slot.to_u64()
+    if s >= SLOTS { return }
+    let dt = bound(dt_ms, 0.0, 100.0, 0.0) * 0.001
+    let want_level = bound(level, 0.0, 1.0, 0.0)
+    let want_pull = bound(pull, 0.0, 1.0, 0.0)
+    let hot = bound(heat, 0.0, 1.0, 0.0)
+    let aim_x = bound(px, 0.0, 1.0, 0.5)
+    let aim_y = bound(py, 0.0, 1.0, 0.5)
+    provide { std.Unsafe } {
+        let base = slot_base(s)
+        if peek(base, G_LIVE) == 0.0 { return }
+        // The first step takes the level as it is: the puddle does not grow from nothing.
+        let first = peek(base, G_STEPPED) == 0.0
+        if first {
+            peek_into(base, want_level)
+            for k in 0..BALLS {
+                let at = ball_base(s, k)
+                let (x, y) = rest(pool(want_level), peek(at, B_U), peek(at, B_V), peek(base, G_CLOCK))
+                poke(at, B_X, x)
+                poke(at, B_Y, y)
+            }
+        }
+        let slices = (dt / 0.008).to_u64() + 1
+        let part = dt / slices.to_f32()
+        for n in 0..slices { advance(s, part, aim_x, aim_y, want_pull, want_level, hot) }
+        render(s)
+    }
+}
+
+priv fn peek_into(base: u64, level: f32) needs { std.Unsafe } {
+    poke(base, G_LEVEL, level)
+    poke(base, G_STEPPED, 1.0)
+}
+
+priv fn advance(s: u64, dt: f32, px: f32, py: f32, pull: f32, level: f32, heat: f32) needs { std.Unsafe } {
+    let base = slot_base(s)
+    let clock = peek(base, G_CLOCK) + dt
+    let clock = if clock > 1000.0 { clock - 1000.0 } else { clock }
+    poke(base, G_CLOCK, clock)
+    let lv = peek(base, G_LEVEL) + (level - peek(base, G_LEVEL)) * lo(dt * 3.0, 1.0)
+    poke(base, G_LEVEL, lv)
+    let arm = peek(base, G_PULL) + (pull - peek(base, G_PULL)) * lo(dt * 6.0, 1.0)
+    poke(base, G_PULL, arm)
+    // The aim follows the pointer slowly: the arm is heavy.
+    let ax = peek(base, G_AIM_X) + (px - peek(base, G_AIM_X)) * lo(dt * 9.0, 1.0)
+    let ay = peek(base, G_AIM_Y) + (py - peek(base, G_AIM_Y)) * lo(dt * 9.0, 1.0)
+    poke(base, G_AIM_X, ax)
+    poke(base, G_AIM_Y, ay)
+    let wobble = peek(base, G_WOBBLE) * (1.0 - 1.9 * dt)
+    poke(base, G_WOBBLE, wobble)
+    let wt = lo(peek(base, G_WOBBLE_T) + dt, 100.0)
+    poke(base, G_WOBBLE_T, wt)
+    let sway = wobble * sine(wt * 17.0)
+
+    let q = pool(lv)
+    let top = FLOOR - q.tall
+    // The arm starts inside the puddle and reaches at most 0.6.
+    let root_y = FLOOR - 0.6 * q.tall
+    let dx = ax - 0.5
+    let dy = ay - root_y
+    let len = root(dx * dx + dy * dy)
+    let reach = lo(len, 0.6) * arm / hi(len, 0.001)
+
+    for k in 0..BALLS {
+        let at = ball_base(s, k)
+        let u = peek(at, B_U)
+        let v = peek(at, B_V)
+        let (rx, ry) = rest(q, u, v, clock)
+        // Jelly: squash and stretch around the floor, and a shear that is larger at the top.
+        let tx = 0.5 + (rx - 0.5) * (1.0 + sway) + sway * 0.35 * v
+        let ty = FLOOR + (ry - FLOOR) * (1.0 - sway * 0.9)
+        let stiff: f32 = 110.0
+        let damp: f32 = 8.5
+        let flash = hi(peek(at, B_FLASH) - dt * 3.5, 0.0)
+        poke(at, B_FLASH, flash)
+        if k < ARM {
+            let along = (k + 1).to_f32() / ARM.to_f32()
+            // The middle of the arm sags.
+            let sag = 0.09 * arm * along * (1.0 - along)
+            let gx = 0.5 + dx * reach * along
+            let gy = root_y + dy * reach * along + sag
+            let take = smooth(arm * 2.5)
+            // The tip is loose and the root is firm, so a move travels along the arm.
+            spring(at, mix(tx, gx, take), mix(ty, gy, take), mix(150.0, 70.0, along), 11.0, dt)
+        } else if k < ARM + BUBBLES {
+            let rise = peek(at, B_RISE)
+            if rise < 0.0 {
+                // Born at the bottom: the ball waits out of sight under the surface.
+                poke(at, B_RISE, lo(rise + dt * 2.0, 0.0))
+                spring(at, tx, ty, stiff, damp, dt)
+            } else if heat > 0.02 || rise > 1.0 {
+                let pace = 0.16 + 0.5 * heat * (0.5 + u)
+                let next = rise + dt * pace
+                let lift = smooth((next - 1.0) / 0.35)
+                if next > 1.0 {
+                    let start = FLOOR - 0.75 * q.r
+                    let drift = 0.035 * sine(clock * 3.0 + 9.0 * u)
+                    let ex = 0.5 + (u - 0.5) * 1.4 * q.half + drift
+                    let ey = mix(start, top - 0.11 - 0.05 * u, smooth(next - 1.0))
+                    spring(at, ex, hi(ey, 0.06), 60.0 + 40.0 * lift, 10.0, dt)
+                } else {
+                    spring(at, tx, ty, stiff, damp, dt)
+                }
+                if next >= 2.0 {
+                    // Pop: it falls back as a new ball at the bottom.
+                    poke(at, B_X, bound(0.5 + (u - 0.5) * 1.4 * q.half, 0.05, 0.95, 0.5))
+                    poke(at, B_Y, FLOOR - 0.75 * q.r)
+                    poke(at, B_VX, 0.0)
+                    poke(at, B_VY, 0.0)
+                    poke(at, B_RISE, -rng_free(u, clock))
+                    poke(at, B_FLASH, 0.0)
+                } else {
+                    if next > 1.85 { poke(at, B_FLASH, 1.0) }
+                    poke(at, B_RISE, next)
+                }
+            } else {
+                spring(at, tx, ty, stiff, damp, dt)
+            }
+        } else {
+            spring(at, tx, ty, stiff, damp, dt)
+        }
+    }
+}
+
+/// A wait of 0.1..1 that differs per ball and time, without a stored generator.
+priv fn rng_free(u: f32, clock: f32) -> f32 { 0.1 + 0.9 * fract(u * 31.7 + clock * 7.31) }
+
+priv fn render(s: u64) needs { std.Unsafe } {
+    let base = slot_base(s)
+    let q = pool(peek(base, G_LEVEL))
+    let arm = peek(base, G_PULL)
+    let wobble = peek(base, G_WOBBLE)
+    let clock = peek(base, G_CLOCK)
+    for k in 0..BALLS {
+        let at = ball_base(s, k)
+        let u = peek(at, B_U)
+        let vx = peek(at, B_VX)
+        let vy = peek(at, B_VY)
+        let speed = root(vx * vx + vy * vy)
+        let r = q.r * (0.86 + 0.28 * fract(u * 5.3))
+        let glow = 0.22 + 0.10 * sine(clock * 1.3 + 12.0 * u) + 0.5 * speed + 0.5 * wobble + peek(at, B_FLASH)
+        if k < ARM {
+            let along = (k + 1).to_f32() / ARM.to_f32()
+            // A thin neck and a round hand.
+            let shape = if k + 1 == ARM { 0.066 } else { mix(0.072, 0.048, along) }
+            let take = smooth(arm * 2.5)
+            r = mix(r, shape, take)
+            glow += 0.3 * arm * along
+        } else if k < ARM + BUBBLES {
+            let rise = peek(at, B_RISE)
+            if rise > 1.0 {
+                let up = rise - 1.0
+                let small = 0.028 + 0.024 * fract(u * 9.1)
+                r = mix(r, small, smooth(up * 4.0)) * (1.0 + 0.4 * smooth((up - 0.82) * 8.0)) * smooth((1.0 - up) * 14.0)
+                glow += 0.3
+            }
+        }
+        emit(s, k, r, glow)
+    }
+}
+
+@export("goo_poke")
+pub fn goo_poke(slot: u32, x: f32, y: f32, force: f32) {
+    let s = slot.to_u64()
+    if s >= SLOTS { return }
+    let at_x = bound(x, 0.0, 1.0, 0.5)
+    let at_y = bound(y, 0.0, 1.0, 0.5)
+    let f = bound(force, 0.0, 2.0, 0.0)
+    if f <= 0.0 { return }
+    provide { std.Unsafe } {
+        let base = slot_base(s)
+        if peek(base, G_LIVE) == 0.0 { return }
+        for k in 0..BALLS {
+            let at = ball_base(s, k)
+            let dx = peek(at, B_X) - at_x
+            let dy = peek(at, B_Y) - at_y
+            let d = root(dx * dx + dy * dy)
+            let near = hi(1.0 - d / 0.45, 0.0)
+            let push = 2.2 * f * near * near / hi(d, 0.04)
+            poke(at, B_VX, bound(peek(at, B_VX) + push * dx, -4.0, 4.0, 0.0))
+            poke(at, B_VY, bound(peek(at, B_VY) + push * dy - 0.25 * f * near, -4.0, 4.0, 0.0))
+            poke(at, B_FLASH, bound(peek(at, B_FLASH) + 0.5 * f * near, 0.0, 1.0, 0.0))
+        }
+        poke(base, G_WOBBLE, bound(peek(base, G_WOBBLE) + 0.18 * f, 0.0, 0.25, 0.0))
+        poke(base, G_WOBBLE_T, 0.0)
+    }
+}
+
+/// `goo_count()` balls of x, y, radius, glow.
+@export("goo_ptr")
+pub fn goo_ptr(slot: u32) -> u32 {
+    (GOO_OUT + std.num.min(slot.to_u64(), SLOTS - 1) * BALLS * 16).to_u32()
+}
+
+@export("goo_count")
+pub fn goo_count() -> u32 { BALLS.to_u32() }

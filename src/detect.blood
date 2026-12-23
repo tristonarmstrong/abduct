@@ -1,0 +1,146 @@
+/// Finds how a repository installs its dependencies and how it checks itself. The input is the
+/// names in the top folder and the text of a few files, so this code runs no repository code.
+namespace factory
+
+/// One command that runs in the box.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Step {
+    pub name: str
+    pub command: str
+}
+
+/// What Factory knows about a repository before it runs a command.
+pub struct Tree {
+    /// Names in the top folder.
+    pub names: Vec<str> = []
+    pub package_json: str = ""
+    pub composer_json: str = ""
+    pub makefile: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct Plan {
+    pub installs: Vec<Step> = []
+    pub checks: Vec<Step> = []
+}
+
+priv const SCRIPTS: [str; 4] = ["test", "lint", "typecheck", "build"]
+
+/// The value of `scripts.<name>` in a `package.json` or `composer.json`, or "".
+priv fn script(json: str, name: str) -> str {
+    try {
+        let v = std.json.Value.parse(json)?
+        let .Some(scripts) = v.get_view("scripts") else { return "" }
+        let .Some(s) = scripts.get_view(name) else { return "" }
+        if s.as_str() is .Some(text) { return text.clone() }
+        if s.is_array() { return "list" }
+        ""
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+}
+
+/// True for the script that `npm init` writes.
+priv fn is_placeholder(text: str) -> bool {
+    text.trim().is_empty() || text.contains("no test specified")
+}
+
+priv fn has(t: Tree, name: str) -> bool {
+    is_any(name, t.names)
+}
+
+/// The program that installs and runs `package.json` scripts here.
+priv fn js_tool(t: Tree) -> str {
+    if has(t, "bun.lock") || has(t, "bun.lockb") {
+        "bun"
+    } else if has(t, "pnpm-lock.yaml") {
+        "pnpm"
+    } else if has(t, "yarn.lock") {
+        "yarn"
+    } else {
+        "npm"
+    }
+}
+
+priv fn detect_js(t: Tree, mut p: Plan) {
+    if !has(t, "package.json") { return }
+    let tool = js_tool(t)
+    let install = match tool {
+        "bun" => "bun install --frozen-lockfile || bun install"
+        "pnpm" => "pnpm install --frozen-lockfile || pnpm install"
+        "yarn" => "yarn install --immutable || yarn install"
+        _ => if has(t, "package-lock.json") { "npm ci || npm install" } else { "npm install --no-package-lock" }
+    }
+    p.installs.push(Step { name: tool.clone(), command: install })
+    for name in SCRIPTS {
+        if !is_placeholder(script(t.package_json, name)) {
+            p.checks.push(Step { name: name.clone(), command: "$tool run $name" })
+        }
+    }
+}
+
+priv fn detect_php(t: Tree, mut p: Plan) {
+    if !has(t, "composer.json") { return }
+    p.installs.push(Step { name: "composer", command: "composer install --no-interaction --no-progress" })
+    for name in SCRIPTS {
+        if !is_placeholder(script(t.composer_json, name)) {
+            p.checks.push(Step { name: "composer $name", command: "composer run-script --no-interaction $name" })
+        }
+    }
+    if script(t.composer_json, "test") == "" && (has(t, "phpunit.xml") || has(t, "phpunit.xml.dist")) {
+        p.checks.push(Step { name: "phpunit", command: "vendor/bin/phpunit" })
+    }
+}
+
+priv fn detect_python(t: Tree, mut p: Plan) {
+    let project = has(t, "pyproject.toml") || has(t, "setup.py")
+    for file in t.names {
+        if file.starts_with("requirements") && file.ends_with(".txt") && is_plain_name(file) {
+            p.installs.push(Step { name: "pip", command: "python3 -m pip install --user -r $file" })
+        }
+    }
+    if project {
+        p.installs.push(Step { name: "pip", command: "python3 -m pip install --user -e '.[test,tests,dev]' || python3 -m pip install --user -e . || true" })
+    }
+    let tests = has(t, "pytest.ini") || has(t, "conftest.py") || has(t, "tox.ini") || (project && (has(t, "tests") || has(t, "test")))
+    let loose = t.names.any({ n => n.starts_with("test_") && n.ends_with(".py") })
+    let folder = has(t, "tests") && t.names.any({ n => n.ends_with(".py") || n.starts_with("requirements") })
+    if tests || loose || folder {
+        p.checks.push(Step { name: "pytest", command: "python3 -m pytest -q" })
+    }
+}
+
+/// A file name that is safe to put in a command line.
+priv fn is_plain_name(s: str) -> bool { is_repo_part(s) }
+
+priv fn has_make_test(makefile: str) -> bool {
+    for line in makefile.lines() {
+        if line.starts_with("test:") && !line.starts_with("test:=") { return true }
+    }
+    false
+}
+
+/// The install steps and the checks for a repository.
+pub fn Plan.of(t: Tree) -> Plan {
+    let p = Plan {}
+    detect_js(t, mut p)
+    detect_php(t, mut p)
+    if has(t, "Cargo.toml") {
+        p.installs.push(Step { name: "cargo", command: "cargo fetch" })
+        p.checks.push(Step { name: "cargo test", command: "cargo test --offline" })
+    }
+    if has(t, "go.mod") {
+        p.installs.push(Step { name: "go", command: "go mod download" })
+        p.checks.push(Step { name: "go vet", command: "go vet ./..." })
+        p.checks.push(Step { name: "go test", command: "go test ./..." })
+    }
+    detect_python(t, mut p)
+    if has(t, "package.blood") {
+        p.checks.push(Step { name: "blood check", command: "blood check" })
+        p.checks.push(Step { name: "blood test", command: "blood test" })
+    }
+    if p.checks.is_empty() && has_make_test(t.makefile) {
+        p.checks.push(Step { name: "make test", command: "make test" })
+    }
+    p
+}

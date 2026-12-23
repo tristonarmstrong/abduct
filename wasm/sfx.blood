@@ -1,0 +1,234 @@
+/// The eight sound cues: short, dry and wet-organic. Each cue is a sum of layers in a mono
+/// buffer, then DC removal, a fade at both ends, a peak target and a narrow stereo image.
+namespace factoryfx
+
+const RATE: f32 = 48000.0
+
+/// One sine layer. The pitch glides from `f0` to `f1` in `glide` seconds. The level rises in
+/// `attack` seconds and then falls with time constant `decay`.
+@derive(Copy)
+struct Tone {
+    at: f32
+    f0: f32
+    f1: f32
+    glide: f32
+    attack: f32
+    decay: f32
+    gain: f32
+}
+
+/// One band-passed noise layer. The center glides from `f0` to `f1` in `glide` seconds.
+@derive(Copy)
+struct Hiss {
+    at: f32
+    f0: f32
+    f1: f32
+    glide: f32
+    attack: f32
+    decay: f32
+    gain: f32
+    q: f32
+}
+
+priv fn envelope(t: f32, attack: f32, decay: f32) -> f32 {
+    if t < attack { t / attack } else { std.f32.exp(-(t - attack) / decay) }
+}
+
+priv fn glide_hz(f0: f32, f1: f32, t: f32, glide: f32) -> f32 {
+    f0 * std.f32.exp(std.f32.ln(f1 / f0) * lo(t / glide, 1.0))
+}
+
+priv fn tone(n: u64, pitch: f32, c: Tone) needs { std.Unsafe } {
+    let start = (c.at * RATE).to_u64()
+    let phase: f32 = 0.0
+    for i in start..n {
+        let t = (i - start).to_f32() / RATE
+        let env = envelope(t, c.attack, c.decay)
+        if t > c.attack && env < 0.0005 { break }
+        phase += TAU * pitch * glide_hz(c.f0, c.f1, t, c.glide) / RATE
+        if phase > TAU { phase -= TAU }
+        poke(SFX_MONO, i, peek(SFX_MONO, i) + c.gain * env * std.f32.sin(phase))
+    }
+}
+
+/// State-variable band-pass over white noise.
+priv fn hiss(n: u64, pitch: f32, mut seed: u32, c: Hiss) needs { std.Unsafe } {
+    let start = (c.at * RATE).to_u64()
+    let low: f32 = 0.0
+    let band: f32 = 0.0
+    for i in start..n {
+        let t = (i - start).to_f32() / RATE
+        let env = envelope(t, c.attack, c.decay)
+        if t > c.attack && env < 0.0005 { break }
+        let hz = lo(pitch * glide_hz(c.f0, c.f1, t, c.glide), 7000.0)
+        let k = 2.0 * std.f32.sin(3.1415927 * hz / RATE)
+        let white = rng_unit(mut seed) * 2.0 - 1.0
+        low += k * band
+        let high = white - low - band / c.q
+        band += k * high
+        poke(SFX_MONO, i, peek(SFX_MONO, i) + c.gain * env * band / root(c.q))
+    }
+}
+
+/// A liquid drip: a tiny contact click, then a bubble whose pitch rises as it closes.
+priv fn drip(n: u64, pitch: f32, mut seed: u32, at: f32, f: f32, decay: f32, gain: f32) needs { std.Unsafe } {
+    hiss(n, pitch, mut seed, Hiss { at, f0: 3200.0, f1: 2200.0, glide: 0.006, attack: 0.0004, decay: 0.0022, gain: 0.35 * gain, q: 1.6 })
+    tone(n, pitch, Tone { at, f0: 0.55 * f, f1: 0.3 * f, glide: 0.02, attack: 0.002, decay: 0.012, gain: 0.35 * gain })
+    tone(n, pitch, Tone { at: at + 0.008, f0: f, f1: 2.5 * f, glide: 4.0 * decay, attack: 0.004, decay, gain })
+    tone(n, pitch, Tone { at: at + 0.008, f0: 2.01 * f, f1: 4.6 * f, glide: 4.0 * decay, attack: 0.004, decay: 0.5 * decay, gain: 0.12 * gain })
+}
+
+/// Cue length in frames. 0 for an unknown kind.
+priv fn cue_frames(kind: u32) -> u64 {
+    match kind {
+        0 => 960,
+        1 => 8640,
+        2 => 2880,
+        3 => 5760,
+        4 => 21600,
+        5 => 33600,
+        6 => 16800,
+        7 => 1920,
+        _ => 0,
+    }
+}
+
+priv fn cue_peak(kind: u32) -> f32 {
+    match kind {
+        0 => 0.14,
+        1 => 0.42,
+        2 => 0.30,
+        3 => 0.42,
+        4 => 0.34,
+        5 => 0.28,
+        6 => 0.30,
+        _ => 0.25,
+    }
+}
+
+priv fn variant_pitch(variant: u32) -> f32 {
+    match variant % 8 {
+        0 => 1.0,
+        1 => 0.944,
+        2 => 1.059,
+        3 => 0.891,
+        4 => 1.122,
+        5 => 0.972,
+        6 => 1.029,
+        _ => 1.189,
+    }
+}
+
+priv fn layers(kind: u32, n: u64, p: f32, mut seed: u32) needs { std.Unsafe } {
+    match kind {
+        // tick: band-passed click with two short partials.
+        0 => {
+            hiss(n, p, mut seed, Hiss { at: 0.0, f0: 3400.0, f1: 2300.0, glide: 0.012, attack: 0.0006, decay: 0.0032, gain: 1.0, q: 2.2 })
+            tone(n, p, Tone { at: 0.0, f0: 1500.0, f1: 1440.0, glide: 0.01, attack: 0.0008, decay: 0.0030, gain: 0.30 })
+            tone(n, p, Tone { at: 0.0, f0: 210.0, f1: 120.0, glide: 0.014, attack: 0.001, decay: 0.0055, gain: 0.55 })
+        }
+        // drop: one heavy drip and a small follower.
+        1 => {
+            drip(n, p, mut seed, 0.0, 520.0, 0.030, 1.0)
+            tone(n, p, Tone { at: 0.0, f0: 165.0, f1: 80.0, glide: 0.04, attack: 0.003, decay: 0.022, gain: 0.5 })
+            drip(n, p, mut seed, 0.088, 880.0, 0.015, 0.26)
+        }
+        // pop: a wet bubble that bursts.
+        2 => {
+            tone(n, p, Tone { at: 0.0, f0: 330.0, f1: 880.0, glide: 0.035, attack: 0.0025, decay: 0.012, gain: 1.0 })
+            tone(n, p, Tone { at: 0.0, f0: 190.0, f1: 120.0, glide: 0.02, attack: 0.001, decay: 0.008, gain: 0.45 })
+            hiss(n, p, mut seed, Hiss { at: 0.0, f0: 2600.0, f1: 1400.0, glide: 0.01, attack: 0.0004, decay: 0.0025, gain: 0.5, q: 1.5 })
+        }
+        // stamp: low thud, ink squelch, paper.
+        3 => {
+            tone(n, p, Tone { at: 0.0, f0: 150.0, f1: 58.0, glide: 0.06, attack: 0.0025, decay: 0.028, gain: 1.0 })
+            tone(n, p, Tone { at: 0.0, f0: 310.0, f1: 140.0, glide: 0.03, attack: 0.001, decay: 0.010, gain: 0.35 })
+            hiss(n, p, mut seed, Hiss { at: 0.0, f0: 900.0, f1: 320.0, glide: 0.04, attack: 0.001, decay: 0.014, gain: 0.8, q: 1.1 })
+            hiss(n, p, mut seed, Hiss { at: 0.004, f0: 3800.0, f1: 2600.0, glide: 0.06, attack: 0.003, decay: 0.020, gain: 0.30, q: 0.8 })
+        }
+        // call: two soft drips, the second one higher.
+        4 => {
+            drip(n, p, mut seed, 0.0, 430.0, 0.050, 0.8)
+            drip(n, p, mut seed, 0.190, 590.0, 0.062, 1.0)
+        }
+        // done: a drip into a low open fifth that settles.
+        5 => {
+            drip(n, p, mut seed, 0.0, 392.0, 0.030, 0.35)
+            tone(n, p, Tone { at: 0.01, f0: 146.83, f1: 146.83, glide: 1.0, attack: 0.030, decay: 0.21, gain: 0.75 })
+            tone(n, p, Tone { at: 0.07, f0: 220.0, f1: 220.0, glide: 1.0, attack: 0.035, decay: 0.20, gain: 0.55 })
+            tone(n, p, Tone { at: 0.14, f0: 293.66, f1: 293.66, glide: 1.0, attack: 0.040, decay: 0.19, gain: 0.45 })
+            tone(n, p, Tone { at: 0.14, f0: 441.0, f1: 441.0, glide: 1.0, attack: 0.040, decay: 0.09, gain: 0.08 })
+        }
+        // fail: dull and falling.
+        6 => {
+            tone(n, p, Tone { at: 0.0, f0: 210.0, f1: 82.0, glide: 0.28, attack: 0.008, decay: 0.11, gain: 1.0 })
+            tone(n, p, Tone { at: 0.0, f0: 316.0, f1: 122.0, glide: 0.28, attack: 0.008, decay: 0.07, gain: 0.28 })
+            hiss(n, p, mut seed, Hiss { at: 0.0, f0: 520.0, f1: 180.0, glide: 0.20, attack: 0.004, decay: 0.05, gain: 0.45, q: 0.9 })
+        }
+        // press: a soft mechanical push.
+        _ => {
+            hiss(n, p, mut seed, Hiss { at: 0.0, f0: 2100.0, f1: 900.0, glide: 0.02, attack: 0.0006, decay: 0.0055, gain: 0.8, q: 1.6 })
+            tone(n, p, Tone { at: 0.0, f0: 185.0, f1: 92.0, glide: 0.03, attack: 0.0015, decay: 0.010, gain: 0.9 })
+            tone(n, p, Tone { at: 0.0, f0: 720.0, f1: 560.0, glide: 0.02, attack: 0.001, decay: 0.0045, gain: 0.25 })
+        }
+    }
+}
+
+/// Raised window, zero at both ends.
+priv fn fade(i: u64, n: u64) -> f32 {
+    let head = lo(i.to_f32() / 24.0, 1.0)
+    let tail_len = hi(n.to_f32() * 0.2, 96.0)
+    let tail = lo((n - 1 - i).to_f32() / tail_len, 1.0)
+    head * tail * tail * (3.0 - 2.0 * tail)
+}
+
+/// High-pass, fade, remove the remaining offset, then scale to `peak`.
+priv fn finish(n: u64, peak: f32) needs { std.Unsafe } {
+    let prev_in: f32 = 0.0
+    let prev_out: f32 = 0.0
+    let sum: f32 = 0.0
+    let weight: f32 = 0.0
+    for i in 0..n {
+        let x = peek(SFX_MONO, i)
+        prev_out = x - prev_in + 0.995 * prev_out
+        prev_in = x
+        let w = fade(i, n)
+        let y = prev_out * w
+        sum += y
+        weight += w
+        poke(SFX_MONO, i, y)
+    }
+    let offset = sum / hi(weight, 1.0)
+    let top: f32 = 0.000001
+    for i in 0..n {
+        let y = peek(SFX_MONO, i) - offset * fade(i, n)
+        poke(SFX_MONO, i, y)
+        top = hi(top, mag(y))
+    }
+    let scale = peak / top
+    // The side signal is a short delayed difference: a little width, and no offset.
+    for i in 0..n {
+        let m = peek(SFX_MONO, i) * scale
+        let late: f32 = if i >= 17 { peek(SFX_MONO, i - 17) * scale } else { 0.0 }
+        let side = 0.07 * (late - m) * fade(i, n)
+        poke(SFX_OUT, i * 2, bound(m + side, -peak, peak, 0.0))
+        poke(SFX_OUT, i * 2 + 1, bound(m - side, -peak, peak, 0.0))
+    }
+}
+
+/// Renders cue `kind` as interleaved stereo f32 at 48 kHz at `sfx_ptr()`. Returns the frames.
+@export("sfx_render")
+pub fn sfx_render(kind: u32, variant: u32) -> u32 {
+    let n = cue_frames(kind)
+    if n == 0 { return 0 }
+    provide { std.Unsafe } {
+        for i in 0..n { poke(SFX_MONO, i, 0.0) }
+        let seed: u32 = 0x9E3779B9 ^ (kind * 7919 + variant % 8 * 104729 + 1)
+        layers(kind, n, variant_pitch(variant), mut seed)
+        finish(n, cue_peak(kind))
+    }
+    n.to_u32()
+}
+
+@export("sfx_ptr")
+pub fn sfx_ptr() -> u32 { SFX_OUT.to_u32() }

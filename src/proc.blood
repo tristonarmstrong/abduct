@@ -1,0 +1,154 @@
+/// Runs child processes. Each argument is one item of `argv`: no text goes through a host shell.
+/// A child ends at once when the user stops the job or the app closes.
+namespace factory
+
+/// What the workers need from the machine.
+pub bundle Rig = { Desk, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+
+pub struct Run {
+    pub argv: Vec<str>
+    pub stdin: Vec<u8> = []
+    pub cwd: str = ""
+    pub timeout_ms: u64 = 60_000
+    /// The largest output to keep. The middle of a larger output is dropped.
+    pub keep: u64 = 1_000_000
+    /// Puts stderr into stdout.
+    pub merge: bool = false
+    /// The job that this child works for. Its stop ends the child.
+    pub job: str = ""
+}
+
+pub struct Ran {
+    /// The exit status, or -1 when a signal ended the child or it did not start.
+    pub code: i64 = -1
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub err: str = ""
+    pub timed_out: bool = false
+    /// The middle of `out` was dropped.
+    pub cut: bool = false
+    pub ms: u64 = 0
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 }
+
+pub fn Ran.text(r: Ran) -> str { std.text.from_utf8_lossy(r.out.view_of()) }
+
+/// The last part of the output, for the user or the model. It uses stderr when there is text in it.
+pub fn Ran.trouble(r: Ran) -> str {
+    let text = if r.err.trim() != "" { r.err.trim() } else { r.text().trim() }
+    if r.timed_out { return "${last_part(text, 1500)}\n(time limit)" }
+    last_part(text, 1500)
+}
+
+/// The last `max` bytes of `s`, at the start of a character.
+pub fn last_part(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let from = s.len() - max
+    while from < s.len() && !s.is_char_boundary(from) { from += 1 }
+    s[from..].clone()
+}
+
+/// The first `max` bytes of `s`, at the end of a character.
+pub fn first_part(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    s[..s.floor_char_boundary(max)].clone()
+}
+
+/// The start and the end of `s`, with a note between them, if `s` is larger than `max` bytes.
+pub fn head_and_tail(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let part = max / 2 - 40
+    "${first_part(s, part)}\n... (${s.len() - part * 2} bytes are not shown) ...\n${last_part(s, part)}"
+}
+
+/// Children never see the key of the app, and `gh` and `git` never ask questions.
+priv const ENV: [str; 9] = [
+    "env", "-u", "DEEPSEEK_API_KEY", "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1",
+    "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "LC_ALL=C.UTF-8",
+]
+
+priv const SLICE_NS: u64 = 100_000_000
+
+pub fn check_halt(job: str) needs { Desk } fails { Halt } {
+    if Desk.halted(job) is .Some(h) {
+        match h {
+            .Stopped => fail Halt.Stopped
+            _ => fail Halt.Closing
+        }
+    }
+}
+
+priv fn drop_middle(mut r: Ran, keep: u64) {
+    if r.out.len() <= keep * 2 { return }
+    let all = std.mem.replace(mut r.out, std.bytes.Bytes.new())
+    let v = all.view_of()
+    r.out.push_bytes(v[..keep / 2])
+    r.out.push_bytes(v[v.len() - keep / 2..])
+    r.cut = true
+}
+
+/// Runs a child to its end.
+pub fn run(r: Run) -> Ran needs { Rig } fails { Halt } {
+    run_live(r, { _ => () })?
+}
+
+/// Runs a child to its end and passes each part of its output to `on_part` when it arrives.
+/// `on_part` also gets an empty part when there is no output for a short time.
+pub fn run_live(r: Run, on_part: [u8] -> ()) -> Ran needs { Rig } fails { Halt } {
+    check_halt(r.job)?
+    let started = std.sys.Clock.now()
+    let cmd = std.sys.command("env")
+    for i in 1..ENV.len() { cmd.args.push(ENV[i].clone()) }
+    for a in r.argv { cmd.args.push(a.clone()) }
+    cmd.cwd = r.cwd.clone()
+    let options = std.sys.SpawnOptions.piped()
+    if r.merge { options.stderr = std.sys.Stream.MergeStdout }
+    if r.stdin.is_empty() { options.stdin = std.sys.StdinMode.Null }
+    let ran = Ran {}
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { .. } => {
+            ran.err = "cannot start ${r.argv[0]}"
+            return ran
+        }
+    }
+    if !r.stdin.is_empty() {
+        let _ = try child.write_all(r.stdin)
+        child.close_stdin()
+    }
+    let part = std.bytes.Bytes.new()
+    loop {
+        if Desk.halted(r.job) is .Some(_) {
+            child.abort()
+            check_halt(r.job)?
+            return ran
+        }
+        if (std.sys.Clock.now() - started) / 1_000_000 > r.timeout_ms {
+            child.abort()
+            ran.timed_out = true
+            ran.ms = r.timeout_ms
+            return ran
+        }
+        part.clear()
+        let got: Option<u64> = try { .Some(child.read_stdout_within(mut part, SLICE_NS)?) } catch {
+            std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.TimedOut { .None } else { .Some(0) }
+        }
+        on_part(part.view_of())
+        if got is .Some(n) {
+            if n == 0 { break }
+            ran.out.push_bytes(part.view_of())
+            drop_middle(mut ran, r.keep)
+        }
+    }
+    try {
+        let end = child.close()?
+        ran.code = match end.status {
+            .Code { code } => code.to_i64()
+            _ => -1
+        }
+        ran.err = end.stderr.clone()
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+    ran.ms = (std.sys.Clock.now() - started) / 1_000_000
+    ran
+}

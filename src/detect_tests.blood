@@ -1,0 +1,47 @@
+namespace factory
+
+priv fn names_of(steps: [Step]) -> str {
+    let names: Vec<str> = [s.name.clone() for s in steps]
+    std.text.join(names, ",")
+}
+
+test "package.json scripts become checks and the lock file picks the tool" {
+    let json = """
+        {"scripts":{"test":"bun test","lint":"eslint .","start":"node ."}}
+        """
+    let p = Plan.of(Tree { names: ["package.json", "bun.lock"], package_json: json })
+    assert p.checks == [Step { name: "test", command: "bun run test" }, Step { name: "lint", command: "bun run lint" }]
+    assert names_of(p.installs) == "bun"
+}
+
+test "the npm placeholder and a bad package.json give no checks" {
+    let json = """
+        {"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}
+        """
+    assert Plan.of(Tree { names: ["package.json"], package_json: json }).checks.is_empty()
+    assert Plan.of(Tree { names: ["package.json"], package_json: "{" }).checks.is_empty()
+}
+
+test "each language gives its checks" {
+    assert names_of(Plan.of(Tree { names: ["Cargo.toml"] }).checks) == "cargo test"
+    assert names_of(Plan.of(Tree { names: ["go.mod"] }).checks) == "go vet,go test"
+    assert names_of(Plan.of(Tree { names: ["app.py", "tests"] }).checks) == "pytest"
+    assert names_of(Plan.of(Tree { names: ["test_app.py"] }).checks) == "pytest"
+    assert names_of(Plan.of(Tree { names: ["composer.json", "phpunit.xml"], composer_json: "{}" }).checks) == "phpunit"
+    assert names_of(Plan.of(Tree { names: ["package.blood"] }).checks) == "blood check,blood test"
+}
+
+test "make test is used only when there is nothing else" {
+    assert names_of(Plan.of(Tree { names: ["Makefile"], makefile: "all:\n\ntest: all\n\t./t\n" }).checks) == "make test"
+    assert Plan.of(Tree { names: ["Makefile"], makefile: "all:\n" }).checks.is_empty()
+    assert names_of(Plan.of(Tree { names: ["Makefile", "go.mod"], makefile: "test:\n" }).checks) == "go vet,go test"
+}
+
+test "a requirements file with a strange name is not put in a command" {
+    let p = Plan.of(Tree { names: ["requirements.txt", "requirements;id.txt", "tests"] })
+    assert p.installs == [Step { name: "pip", command: "python3 -m pip install --user -r requirements.txt" }]
+}
+
+test "a repository with no known files has no checks" {
+    assert Plan.of(Tree { names: ["README.md"] }) == Plan {}
+}

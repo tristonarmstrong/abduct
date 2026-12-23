@@ -1,0 +1,21 @@
+/// Static state at fixed addresses. Blood has no mutable globals, so `build.sh` links with
+/// `--global-base=4194304` and `--stack-first` (1 MiB stack). That leaves 1 MiB..4 MiB untouched by
+/// the linker and the heap. Every address below is in that range.
+namespace factoryfx
+
+pub const SFX_OUT: u64 = 0x200000
+pub const SFX_MONO: u64 = 0x260000
+pub const STATE: u64 = 0x290000
+pub const DROPS: u64 = 0x291000
+pub const PIXELS: u64 = 0x2A0000
+pub const DIST: u64 = 0x2C0000
+pub const HEIGHT: u64 = 0x300000
+pub const BLUR: u64 = 0x340000
+
+pub fn peek(base: u64, i: u64) -> f32 needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<f32>(base + i * 4).read()
+}
+
+pub fn poke(base: u64, i: u64, v: f32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<f32>(base + i * 4).write(v)
+}

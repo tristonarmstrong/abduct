@@ -1,0 +1,41 @@
+/// A small line diff for one edit: the lines that are the same at both ends are left out.
+namespace factory
+
+@derive(std.Eq, std.Show)
+pub struct LineDiff {
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub text: str = ""
+}
+
+priv const CONTEXT: u64 = 3
+
+/// The lines of `s`. A newline at the end does not start a new line.
+priv fn lines_of(s: str) -> Vec<str> {
+    if s == "" { return [] }
+    let v = s.split("\n")
+    if s.ends_with("\n") { v.truncate(v.len() - 1) }
+    [l.clone() for l in v]
+}
+
+/// The change from `old` to `new`, as one hunk.
+pub fn LineDiff.of(old: str, new: str) -> LineDiff {
+    let a = lines_of(old)
+    let b = lines_of(new)
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
+    let end: u64 = 0
+    while end < a.len() - start && end < b.len() - start && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    let removed = a.len() - start - end
+    let added = b.len() - start - end
+    if removed + added == 0 { return LineDiff {} }
+    let from = if start > CONTEXT { start - CONTEXT } else { 0 }
+    let after = std.num.min(end, CONTEXT)
+    let context = start - from + after
+    let text = "@@ -${from + 1},${context + removed} +${from + 1},${context + added} @@\n"
+    for i in from..start { text.push(" ${a[i]}\n") }
+    for i in start..start + removed { text.push("-${a[i]}\n") }
+    for i in start..start + added { text.push("+${b[i]}\n") }
+    for i in b.len() - end..b.len() - end + after { text.push(" ${b[i]}\n") }
+    LineDiff { added, removed, text }
+}

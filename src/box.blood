@@ -1,0 +1,125 @@
+/// Runs the containers. A container has no secrets, no host folders and no capabilities. Only the
+/// setup container has a network, and no model command runs in it. The work container and the check
+/// container start from a copy of the setup container, with no network at all.
+namespace factory
+
+pub const WORKDIR: str = "/work"
+
+/// A short name for this app folder, so that two apps do not touch the containers of each other.
+pub fn home_tag(home: str) -> str {
+    let h: u64 = 14695981039346656037
+    for i in 0..home.len() { h = (h ^ home.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    let out = ""
+    for i in 0..10 { out.push_ascii(std.text.Ascii(std.enc.hex_digit_lower(h >> (i * 4)))) }
+    out
+}
+
+priv fn box_name(cfg: Config, job: str, part: str) -> str { "factory-${home_tag(cfg.home)}-$job-$part" }
+
+pub fn work_box(cfg: Config, job: str) -> str { box_name(cfg, job, "work") }
+
+pub fn setup_box(cfg: Config, job: str) -> str { box_name(cfg, job, "setup") }
+
+pub fn check_box(cfg: Config, job: str) -> str { box_name(cfg, job, "check") }
+
+/// The image with the repository and its dependencies, before the agent works.
+pub fn base_image(cfg: Config, job: str) -> str { "localhost/factory-base-${home_tag(cfg.home)}-$job" }
+
+priv const LIMITS: [str; 10] = [
+    "--cap-drop=all", "--security-opt=no-new-privileges", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024",
+    "--cpus=4", "--http-proxy=false", "--init", "--pull=never", "--stop-timeout=0",
+]
+
+@derive(Copy, std.Eq)
+pub enum Network { Setup, Off }
+
+/// The arguments that start a container. Tests check them, because they hold the security rules.
+pub fn start_args(cfg: Config, job: str, name: str, image: str, network: Network) -> Vec<str> {
+    let a: Vec<str> = ["podman", "run", "--detach", "--name", name.clone(), "--label", "factory.home=${home_tag(cfg.home)}", "--label", "factory.job=$job"]
+    for l in LIMITS { a.push(l.clone()) }
+    match network {
+        // The container can use the internet, but not the loopback services of the host.
+        .Setup => a.push("--network=pasta:--no-map-gw")
+        .Off => {
+            a.push("--network=none")
+            for e in ["CARGO_NET_OFFLINE=true", "GOPROXY=off", "npm_config_offline=true"] { a.push("--env=$e") }
+        }
+    }
+    a.push(image.clone())
+    a
+}
+
+pub fn start_box(cfg: Config, job: str, name: str, image: str, network: Network) needs { Rig } fails { Halt } {
+    let _ = run(Run { argv: ["podman", "rm", "--force", "--time=0", "--ignore", name.clone()], job: job.clone() })?
+    let r = run(Run { argv: start_args(cfg, job, name, image, network), job: job.clone(), timeout_ms: 120_000 })?
+    if !r.ok() { fail Halt.Failed { why: "Podman cannot start a container: ${r.trouble()}" } }
+}
+
+pub fn remove_box(job: str, name: str) needs { Rig } fails { Halt } {
+    let _ = run(Run { argv: ["podman", "rm", "--force", "--time=0", "--ignore", name.clone()], job: job.clone() })?
+}
+
+/// A constant bash script in a container. The values go as arguments, never into the script.
+pub fn in_box(job: str, name: str, script: str, args: [str]) -> Run {
+    let argv: Vec<str> = ["podman", "exec", "--interactive", name.clone(), "bash", "-c", script.clone(), "factory"]
+    for a in args { argv.push(a.clone()) }
+    Run { argv, job: job.clone() }
+}
+
+/// Runs `$2` for `$1` seconds at most. When it ends, all processes that it started end too.
+priv const COMMAND: str = """
+    cd /work || exit 1
+    timeout -k 2 "$$1" bash -c "$$2" </dev/null 2>&1 &
+    p=$$!
+    wait $$p
+    c=$$?
+    kill -9 -- -$$p 2>/dev/null
+    exit $$c
+    """
+
+/// The status of `timeout` when the time is over.
+pub fn is_time_over(code: i64) -> bool { code == 124 || code == 137 }
+
+/// A command from the agent or a check.
+pub fn command_in_box(job: str, name: str, command: str, seconds: u64) -> Run {
+    Run { merge: true, keep: 200_000, timeout_ms: (seconds + 20) * 1000, ..in_box(job, name, COMMAND, ["$seconds", command.clone()]) }
+}
+
+/// Makes the work container ready after the app started again: old commands end, files stay.
+pub fn revive_box(job: str, name: str) -> bool needs { Rig } fails { Halt } {
+    run(Run { argv: ["podman", "restart", "--time=0", name.clone()], job: job.clone() })?.ok()
+}
+
+/// Removes the containers and the image of a job.
+pub fn clean_job(cfg: Config, id: str) needs { Rig } fails { Halt } {
+    remove_labelled("--filter=label=factory.job=$id", cfg)?
+    let _ = run(Run { argv: ["podman", "rmi", "--force", "--ignore", base_image(cfg, id)] })?
+}
+
+priv fn remove_labelled(filter: str, cfg: Config) needs { Rig } fails { Halt } {
+    let found = run(Run { argv: ["podman", "ps", "--all", "--quiet", "--filter=label=factory.home=${home_tag(cfg.home)}", filter.clone()] })?
+    for id in found.text().lines() {
+        if id.trim() != "" { remove_box("", id.trim())? }
+    }
+}
+
+/// Removes what is left of jobs that are over. It runs one time, at the start.
+pub fn clean_old_jobs(cfg: Config) needs { Rig } fails { Halt } {
+    let list = run(Run { argv: ["podman", "ps", "--all", "--filter=label=factory.home=${home_tag(cfg.home)}", "--format={{index .Labels \"factory.job\"}}"] })?
+    let open = Desk.open_jobs()
+    for id in list.text().lines() {
+        if id.trim() != "" && !is_any(id.trim(), open) { clean_job(cfg, id.trim())? }
+    }
+}
+
+pub fn has_box_image() -> bool needs { Rig } fails { Halt } {
+    run(Run { argv: ["podman", "image", "exists", BOX_IMAGE.clone()] })?.ok()
+}
+
+/// Builds the box image if it is absent.
+pub fn ensure_box_image(cfg: Config, job: str) needs { Rig } fails { Halt } {
+    if has_box_image()? { return }
+    let argv: Vec<str> = ["podman", "build", "--tag", BOX_IMAGE.clone(), "--label", "factory.app=1", cfg.box_dir.clone()]
+    let r = run_shown(Run { argv, job: job.clone(), merge: true, timeout_ms: 3_600_000 }, "build-box", "bash", "Builds the box (one time)", "podman build ${cfg.box_dir}")?
+    if !r.ok() { fail Halt.Failed { why: "Factory cannot build the box image: ${last_part(r.trouble(), 400)}" } }
+}

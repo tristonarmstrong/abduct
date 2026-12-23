@@ -1,0 +1,182 @@
+/// The web server: the UI files, the API and the event stream. It listens on 127.0.0.1 only.
+namespace factory
+
+priv const R_HOME: u32 = 1
+priv const R_STATE: u32 = 2
+priv const R_JOB: u32 = 3
+priv const R_DIFF: u32 = 4
+priv const R_DROP: u32 = 5
+priv const R_ANSWER: u32 = 6
+priv const R_STOP: u32 = 7
+priv const R_EVENTS: u32 = 8
+priv const R_FILE: u32 = 9
+
+priv const COOKIE: str = "factory"
+priv const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+
+@derive(std.Json)
+priv struct DropBody { url: str }
+
+@derive(std.Json)
+priv struct AnswerBody { card: str, choice: str, text: str = "" }
+
+@derive(std.Json)
+priv struct StopBody { job: str }
+
+@derive(std.Json)
+priv struct ErrorBody { error: str }
+
+pub layer Site(token: str): http.Exchange needs { Desk, http.SseHub, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", R_HOME)?
+        b.add(http.Method.Get, "/api/state", R_STATE)?
+        b.add(http.Method.Get, "/api/jobs/{id}", R_JOB)?
+        b.add(http.Method.Get, "/api/jobs/{id}/diff", R_DIFF)?
+        b.add(http.Method.Post, "/api/drop", R_DROP)?
+        b.add(http.Method.Post, "/api/answer", R_ANSWER)?
+        b.add(http.Method.Post, "/api/stop", R_STOP)?
+        b.add_stream(http.Method.Get, "/api/events", R_EVENTS)?
+        b.add(http.Method.Get, "/*path", R_FILE)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if refuse(req, token) is .Some(no) { return http.Outcome.Reply(no.clone()) }
+        if req.route_id == R_EVENTS {
+            let _ = http.SseHub.subscribe(meta.conn_id, "all")
+            return http.Outcome.Sse { head: http.ResponseHead.sse() }
+        }
+        http.Outcome.Reply(answer(req))
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        head = with_security(head.clone())
+    }
+}
+
+priv fn with_security(head: http.ResponseHead) -> http.ResponseHead {
+    try {
+        head.clone()
+            .with_header("Content-Security-Policy", CSP)?
+            .with_header("X-Content-Type-Options", "nosniff")?
+            .with_header("Referrer-Policy", "no-referrer")?
+            .with_header("Cache-Control", "no-store")?
+    } catch {
+        _ => head.clone()
+    }
+}
+
+/// Compares two secrets in a time that does not depend on where they are different.
+pub fn same_secret(a: str, b: str) -> bool {
+    if a.len() != b.len() || a.len() == 0 { return false }
+    let diff: u8 = 0
+    for i in 0..a.len() { diff = diff | (a.byte(i) ^ b.byte(i)) }
+    diff == 0
+}
+
+/// The value of a cookie in a `Cookie` header, or "".
+pub fn cookie_value(header: str, name: str) -> str {
+    for part in header.split(";") {
+        let p = part.trim()
+        if p.starts_with("$name=") { return p[name.len() + 1..].clone() }
+    }
+    ""
+}
+
+/// The answer for a request that breaks a rule of the API, or `.None` for a good request.
+priv fn refuse(req: http.Request, token: str) -> Option<http.Response> needs { Desk } {
+    let origin = Desk.config().origin()
+    if "http://${req.header("Host") ?? ""}" != origin { return .Some(problem(403, "The host is not correct.")) }
+    if req.route_id == R_HOME {
+        let query = std.bytes.to_str(req.query()) ?? ""
+        if query.starts_with("k=") && same_secret(query[2..].clone(), token) {
+            return .Some(http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", "$COOKIE=$token; Path=/; HttpOnly; SameSite=Strict"))
+        }
+    }
+    if !same_secret(cookie_value(req.header("Cookie") ?? "", COOKIE), token) {
+        return .Some(problem(403, "Open Factory from its program. This page has no session."))
+    }
+    if req.method() is http.Method.Post {
+        if (req.header("X-Factory") ?? "") != "1" { return .Some(problem(403, "The request does not come from Factory.")) }
+        if req.header("Origin") is .Some(from) && from != origin { return .Some(problem(403, "The request does not come from Factory.")) }
+    }
+    .None
+}
+
+priv fn json_text(status: u16, move text: str) -> http.Response {
+    http.Response.text(status, move text).with_content_type("application/json")
+}
+
+priv fn problem(status: u16, text: str) -> http.Response { json_text(status, std.json.encode(ErrorBody { error: text.clone() })) }
+
+priv fn done() -> http.Response { json_text(200, "{\"ok\":true}") }
+
+priv fn answer(req: http.Request) -> http.Response needs { Desk, std.sys.Fs } {
+    match req.route_id {
+        R_HOME => static_file("index.html")
+        R_STATE => json_text(200, Desk.state_json())
+        R_JOB => {
+            let .Some(text) = Desk.job_json(req.param(0) ?? "") else { return problem(404, "There is no such job.") }
+            json_text(200, text.clone())
+        }
+        R_DIFF => {
+            let id = req.param(0) ?? ""
+            if !Desk.has_job(id) { return problem(404, "There is no such job.") }
+            let bytes = std.sys.Fs.read("${Desk.config().job_dir(id)}/patch.diff") ?? []
+            http.Response.text(200, std.text.from_utf8_lossy(bytes)).with_content_type("text/plain; charset=utf-8")
+        }
+        R_DROP => {
+            let body = std.json.decode<DropBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }
+            let link = Link.parse(body.url) catch { BadLink { message } => return problem(400, message) }
+            json_text(200, "{\"job\":${Desk.add(link)}}")
+        }
+        R_ANSWER => {
+            let body = std.json.decode<AnswerBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }
+            match Desk.reply(body.card, body.choice, body.text) {
+                .Ok(_) => done()
+                .Err(why) => problem(400, why)
+            }
+        }
+        R_STOP => {
+            let body = std.json.decode<StopBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }
+            if Desk.stop(body.job) { done() } else { problem(404, "There is no such job.") }
+        }
+        R_FILE => static_file(std.bytes.to_str(req.path()) ?? "")
+        _ => problem(404, "There is no such page.")
+    }
+}
+
+priv fn body_text(req: http.Request) -> str { std.bytes.to_str(req.body_bytes()) ?? "" }
+
+priv const TYPES: [(str, str); 10] = [
+    (".html", "text/html; charset=utf-8"), (".css", "text/css; charset=utf-8"), (".js", "text/javascript; charset=utf-8"),
+    (".wasm", "application/wasm"), (".woff2", "font/woff2"), (".svg", "image/svg+xml"), (".txt", "text/plain; charset=utf-8"),
+    (".png", "image/png"), (".webp", "image/webp"), (".ttf", "font/ttf"),
+]
+
+/// The name of a UI file from a request path, or "". The folder `dev/` is not for users.
+pub fn file_name(path: str) -> str {
+    let name = if path.starts_with("/") { path[1..].clone() } else { path.clone() }
+    if name.contains("%") || !is_safe_path(name) || name.starts_with(".") || name.contains("/.") { return "" }
+    if name == "dev" || name.starts_with("dev/") { return "" }
+    name
+}
+
+priv fn static_file(path: str) -> http.Response needs { Desk, std.sys.Fs } {
+    let missing = problem(404, "There is no such page.")
+    let name = file_name(path)
+    if name == "" { return missing }
+    for t in TYPES {
+        if !name.ends_with(t.0) { continue }
+        let bytes = try {
+            // The real path must stay in the UI folder, also when a part of it is a symlink.
+            let root = std.sys.Fs.resolve(Desk.config().web)?
+            let real = std.sys.Fs.resolve("$root/$name")?
+            if !real.starts_with("$root/") { return missing }
+            std.sys.Fs.read(real)?
+        } catch {
+            std.sys.IoError { .. } => return missing
+        }
+        return http.Response.bytes(200, bytes).with_content_type(t.1)
+    }
+    missing
+}

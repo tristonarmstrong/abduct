@@ -1,0 +1,44 @@
+/// Small file helpers. Files with private data get mode 0600, and folders get mode 0700.
+namespace factory
+
+priv const MODE_FILE: u32 = 384
+priv const MODE_DIR: u32 = 448
+
+/// Replaces `path` with `text`. The new file has mode 0600 from its first moment.
+pub fn write_private(path: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let next = "$path.new"
+    if std.sys.Fs.exists(next)? { std.sys.Fs.remove(next)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(next), std.sys.OpenHow.CreateNew, MODE_FILE)?
+    {
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    }
+    std.sys.Fs.rename(next, path)?
+}
+
+/// Adds `text` to the end of `path`.
+pub fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, MODE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// Makes `path` with mode 0700, and the folders above it.
+pub fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    let above = std.path.parent(path) ?? ""
+    if above != "" { std.sys.Fs.make_dir_all(above)? }
+    std.sys.Fs.create_dir_mode(path, MODE_DIR)?
+}
+
+/// The text of `path`, or "" when the file is absent.
+pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// The text of a normal file in a repository. A symlink or a large file gives "".
+pub fn read_repo_file(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return "" }
+    if !(st.kind is std.sys.FileKind.File) || st.len > 1_000_000 { return "" }
+    read_or_empty(path)
+}

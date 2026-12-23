@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d0d13">
+<meta name="referrer" content="no-referrer">
+<title>Factory</title>
+<link id="favicon" rel="icon" href="data:,">
+<link rel="preload" href="fonts/ibm-plex-sans-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 32 32"><rect x=".5" y=".5" width="31" height="31" rx="9" fill="#0c1a13" stroke="rgba(236,232,223,.16)"/><path fill="#ece8df" d="M11 8h3.2v6.6L19.6 8h3.9l-6 7.2L24 24h-4l-4.6-6.5-1.2 1.4V24H11z"/></symbol>
+  <symbol id="i-run" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M13 17h6"/></symbol>
+  <symbol id="i-read" viewBox="0 0 24 24"><path d="M6 4h8l4 4v12H6zM9.5 12h5M9.5 15.5h5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 19 1-4L16 5l3 3L9 18zM14 7l3 3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+  <symbol id="i-think" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M9 9.2a3 3 0 1 1 4.2 2.9c-.8.4-1.2 1-1.2 1.9M12 17.5h.01"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m5-5-5 5 5 5"/></symbol>
+</svg>
+<canvas id="stage" aria-hidden="true"></canvas>
+
+<header id="top">
+  <a class="brand" href="#" aria-label="Factory, all jobs"><svg aria-hidden="true"><use href="#i-logo"/></svg><span>Factory</span></a>
+  <p id="calm"></p>
+  <button id="mute" type="button" aria-pressed="false" aria-label="Mute sounds">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g class="bars"><path d="M5 10v4"/><path d="M9.7 7v10"/><path d="M14.4 9v6"/><path d="M19 5.5v13"/></g><path class="off" d="M5 12h.01M9.7 12h.01M14.4 12h.01M19 12h.01"/></svg>
+  </button>
+</header>
+
+<main id="home" hidden>
+  <div class="copy">
+    <h1><span id="head-1">Drop a link.</span> <em id="head-2">Get a pull request.</em></h1>
+    <form id="drop" autocomplete="off">
+      <p id="voice" role="status"></p>
+      <button type="button" id="open-type" class="quiet">type it</button>
+      <span class="typing"><input id="link" type="text" inputmode="url" spellcheck="false" autocapitalize="off" aria-label="GitHub link" placeholder="github.com/owner/name/issues/42"><button class="btn" type="submit">Send</button></span>
+    </form>
+    <p id="trouble" hidden></p>
+  </div>
+  <i id="spot-ufo" class="spot"></i><i id="spot-alien" class="spot"></i><i id="spot-bed" class="spot"></i>
+  <section id="line" aria-label="Jobs">
+    <i id="ledge"></i>
+    <div id="pods"></div>
+    <div id="older"></div>
+  </section>
+</main>
+
+<main id="job" hidden></main>
+
+<section id="inbox" aria-label="Needs you" hidden></section>
+<p id="toast" role="status"></p>
+<div id="say-now" class="sr" aria-live="polite"></div>
+<div id="say-card" class="sr" aria-live="assertive"></div>
+<noscript>Factory needs JavaScript.</noscript>
+</body>
+</html>

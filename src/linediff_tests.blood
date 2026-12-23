@@ -1,0 +1,21 @@
+namespace factory
+
+test "an edit shows the changed lines with three lines around them" {
+    let d = LineDiff.of("1\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\n3\n4\nfive\n5b\n6\n7\n8\n")
+    assert d == LineDiff { added: 2, removed: 1, text: "@@ -2,7 +2,8 @@\n 2\n 3\n 4\n-5\n+five\n+5b\n 6\n 7\n 8\n" }
+}
+
+test "a new file and an equal file" {
+    assert LineDiff.of("", "a\nb\n") == LineDiff { added: 2, text: "@@ -1,0 +1,2 @@\n+a\n+b\n" }
+    assert LineDiff.of("a\na\n", "a\na\n") == LineDiff {}
+    assert LineDiff.of("a\na\n", "a\n").removed == 1
+}
+
+test "a batch keeps a character that is not complete" {
+    let b = Batch {}
+    b.push([104u8, 195u8])
+    assert b.take(1_000_000_000, false) == "h"
+    b.push([169u8])
+    assert b.take(1_010_000_000, false) == ""
+    assert b.take(1_010_000_000, true) == "\u{e9}"
+}

@@ -1,0 +1,21 @@
+namespace factory
+
+test "the request has the messages, the tools and the options" {
+    let v = std.json.Value.parse(request_body(FLASH, [user_message("a"), user_message("b")], "[{}]"))?
+    let .Some(m) = v.get_view("messages") else { fail NotFound {} }
+    assert m.len() == 2 && str_at(v, "model") == "deepseek-flash" && v.get_view("tools") is .Some(_)
+    assert !request_body(FLASH, [], "").contains("tools")
+}
+
+test "the curl config holds the key and the body file" {
+    let c = curl_config("https://x/y", "sk-1", "/a/b.json")
+    assert c.contains("header = \"Authorization: Bearer sk-1\"\n") && c.contains("data-binary = \"@/a/b.json\"\n")
+}
+
+test "the status decides what happens next" {
+    assert Verdict.of(Reply { status: 200, done: true }) is .Good
+    assert Verdict.of(Reply { status: 200 }) is .Again
+    assert Verdict.of(Reply { status: 429 }) is .Again && Verdict.of(Reply {}) is .Again
+    assert Verdict.of(Reply { status: 401 }) is .BadKey && Verdict.of(Reply { status: 402 }) is .NoBalance
+    assert Verdict.of(Reply { status: 400 }) is .Refused
+}

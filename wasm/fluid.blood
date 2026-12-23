@@ -1,0 +1,441 @@
+/// The blood drop: a signed distance field (one teardrop body, a viscous arm, splash droplets,
+/// all joined with a smooth minimum) and a height field of round solids, lit from the upper left.
+/// Lengths are in units of `min(w, h)`.
+namespace factoryfx
+
+const MAX_W: u64 = 320
+const MAX_H: u64 = 200
+const DROP_COUNT: u64 = 28
+const BODY_R: f32 = 0.25
+/// Height of the tip above the center of the round bottom, in radii.
+const TIP: f32 = 1.75
+
+// State slots.
+const S_W: u64 = 0
+const S_H: u64 = 1
+const S_BREATH: u64 = 2
+const S_WAVE: u64 = 3
+const S_TIP_X: u64 = 4
+const S_TIP_Y: u64 = 5
+const S_TIP_VX: u64 = 6
+const S_TIP_VY: u64 = 7
+const S_MID_X: u64 = 8
+const S_MID_Y: u64 = 9
+const S_PULL: u64 = 10
+const S_LEVEL: u64 = 11
+const S_WOBBLE: u64 = 12
+const S_WOBBLE_T: u64 = 13
+const S_SEED: u64 = 14
+const S_MASS: u64 = 15
+const S_LEVEL_SET: u64 = 16
+
+// Droplet fields. A droplet is free while its radius is 0.
+const D_X: u64 = 0
+const D_Y: u64 = 1
+const D_VX: u64 = 2
+const D_VY: u64 = 3
+const D_R: u64 = 4
+const D_AGE: u64 = 5
+const D_SIZE: u64 = 6
+
+priv fn state(i: u64) -> f32 needs { std.Unsafe } { peek(STATE, i) }
+priv fn set_state(i: u64, v: f32) needs { std.Unsafe } { poke(STATE, i, v) }
+
+/// The grid and the center of the round bottom of the body.
+@derive(Copy)
+struct Grid {
+    w: u64
+    h: u64
+    s: f32
+    cx: f32
+    cy: f32
+}
+
+priv fn grid(w: u64, h: u64) -> Grid {
+    let s = lo(w.to_f32(), h.to_f32())
+    Grid { w, h, s, cx: w.to_f32() * 0.5 / s, cy: h.to_f32() * 0.5 / s + 0.095 }
+}
+
+@export("fluid_init")
+pub fn fluid_init(w: u32, h: u32, seed: u32) {
+    let gw = std.num.min(std.num.max(w.to_u64(), 1), MAX_W)
+    let gh = std.num.min(std.num.max(h.to_u64(), 1), MAX_H)
+    let g = grid(gw, gh)
+    provide { std.Unsafe } {
+        for i in 0..32 { set_state(i, 0.0) }
+        for i in 0..DROP_COUNT * D_SIZE { poke(DROPS, i, 0.0) }
+        set_state(S_W, gw.to_f32())
+        set_state(S_H, gh.to_f32())
+        set_state(S_TIP_X, g.cx)
+        set_state(S_TIP_Y, g.cy)
+        set_state(S_MID_X, g.cx)
+        set_state(S_MID_Y, g.cy)
+        set_state(S_MASS, 1.0)
+        // The seed is kept in two halves: each one is exact in an f32.
+        set_state(S_SEED, (seed % 65536).to_f32())
+        set_state(S_SEED + 8, (seed / 65536).to_f32())
+        let rng = take_rng()
+        set_state(S_BREATH, rng_unit(mut rng) * TAU)
+        set_state(S_WAVE, rng_unit(mut rng) * TAU)
+        put_rng(rng)
+        for i in 0..gw * gh { std.ffi.MutPtr.from_raw<u8>(PIXELS + i).write(0) }
+    }
+}
+
+priv fn take_rng() -> u32 needs { std.Unsafe } {
+    let s = state(S_SEED).to_u32() + state(S_SEED + 8).to_u32() * 65536
+    if s == 0 { 0x6D2B79F5 } else { s }
+}
+
+priv fn put_rng(s: u32) needs { std.Unsafe } {
+    set_state(S_SEED, (s % 65536).to_f32())
+    set_state(S_SEED + 8, (s / 65536).to_f32())
+}
+
+@export("fluid_splash")
+pub fn fluid_splash(x: f32, y: f32, force: f32) {
+    provide { std.Unsafe } {
+        let w = state(S_W).to_u64()
+        let h = state(S_H).to_u64()
+        if w == 0 || h == 0 { return }
+        let g = grid(w, h)
+        let f = bound(force, 0.0, 1.5, 0.0)
+        if f <= 0.0 { return }
+        let at_x = bound(x, 0.0, 1.0, 0.5) * w.to_f32() / g.s
+        let at_y = bound(y, 0.0, 1.0, 0.5) * h.to_f32() / g.s
+        let rng = take_rng()
+        let want = 8 + (f * 10.0).to_u64()
+        let made: u64 = 0
+        for k in 0..DROP_COUNT {
+            if made >= want { break }
+            let base = DROPS + k * D_SIZE * 4
+            if peek(base, D_R) > 0.0 { continue }
+            let angle = TAU * (made.to_f32() + rng_unit(mut rng) * 0.8) / want.to_f32()
+            let speed = (0.5 + 1.1 * rng_unit(mut rng)) * (0.4 + f)
+            let big = rng_unit(mut rng)
+            poke(base, D_X, at_x + 0.05 * std.f32.cos(angle))
+            poke(base, D_Y, at_y + 0.05 * std.f32.sin(angle))
+            poke(base, D_VX, speed * std.f32.cos(angle))
+            poke(base, D_VY, speed * std.f32.sin(angle) - 0.25 * f)
+            poke(base, D_R, 0.016 + 0.034 * big * big)
+            poke(base, D_AGE, 0.0)
+            made += 1
+        }
+        put_rng(rng)
+        set_state(S_WOBBLE, bound(state(S_WOBBLE) + 0.11 * f, 0.0, 0.16, 0.0))
+        set_state(S_WOBBLE_T, 0.0)
+    }
+}
+
+/// One integration step of at most 8 ms.
+priv fn advance(g: Grid, dt: f32, px: f32, py: f32, pull: f32, level: f32) needs { std.Unsafe } {
+    let breath = state(S_BREATH) + dt * 1.5
+    set_state(S_BREATH, if breath > TAU { breath - TAU } else { breath })
+    let wave = state(S_WAVE) + dt * 2.6
+    set_state(S_WAVE, if wave > TAU { wave - TAU } else { wave })
+    set_state(S_WOBBLE_T, lo(state(S_WOBBLE_T) + dt, 100.0))
+    set_state(S_WOBBLE, state(S_WOBBLE) * (1.0 - 2.6 * dt))
+
+    let eased = state(S_PULL) + (pull - state(S_PULL)) * lo(dt * 9.0, 1.0)
+    set_state(S_PULL, eased)
+    set_state(S_LEVEL, state(S_LEVEL) + (level - state(S_LEVEL)) * lo(dt * 8.0, 1.0))
+
+    // The arm tip is a damped spring toward the pointer, with a limited reach.
+    let dx = px * g.w.to_f32() / g.s - g.cx
+    let dy = py * g.h.to_f32() / g.s - g.cy
+    let len = root(dx * dx + dy * dy)
+    let reach = lo(len, 0.68) * eased / hi(len, 0.001)
+    let goal_x = bound(g.cx + dx * reach, 0.1, hi(g.w.to_f32() / g.s - 0.1, 0.1), g.cx)
+    let goal_y = bound(g.cy + dy * reach, 0.1, hi(g.h.to_f32() / g.s - 0.1, 0.1), g.cy)
+    let x = state(S_TIP_X)
+    let y = state(S_TIP_Y)
+    let vx = state(S_TIP_VX) + (150.0 * (goal_x - x) - 17.0 * state(S_TIP_VX)) * dt
+    let vy = state(S_TIP_VY) + (150.0 * (goal_y - y) - 17.0 * state(S_TIP_VY)) * dt
+    set_state(S_TIP_VX, vx)
+    set_state(S_TIP_VY, vy)
+    set_state(S_TIP_X, x + vx * dt)
+    set_state(S_TIP_Y, y + vy * dt)
+    // The middle of the arm lags behind and sags: that reads as viscosity.
+    let mx = state(S_MID_X)
+    let my = state(S_MID_Y)
+    let follow = lo(dt * 12.0, 1.0)
+    set_state(S_MID_X, mx + ((g.cx + x) * 0.5 - mx) * follow)
+    set_state(S_MID_Y, my + ((g.cy + y) * 0.5 + 0.03 * eased - my) * follow)
+
+    // Droplets fly out, then surface tension calls them home.
+    let right = g.w.to_f32() / g.s
+    let bottom = g.h.to_f32() / g.s
+    let away: f32 = 0.0
+    for k in 0..DROP_COUNT {
+        let base = DROPS + k * D_SIZE * 4
+        let r = peek(base, D_R)
+        if r <= 0.0 { continue }
+        let age = lo(peek(base, D_AGE) + dt, 100.0)
+        let ox = peek(base, D_X)
+        let oy = peek(base, D_Y)
+        let to_x = g.cx - ox
+        let to_y = g.cy - oy
+        let dist = root(to_x * to_x + to_y * to_y)
+        let call = hi(age - 0.35, 0.0)
+        let tension = lo(call * 30.0, 45.0)
+        let drag = 2.2 + lo(call * 8.0, 9.0)
+        let nvx = peek(base, D_VX) + (to_x * tension - peek(base, D_VX) * drag) * dt
+        let nvy = peek(base, D_VY) + (to_y * tension - peek(base, D_VY) * drag + 0.6 * (1.0 - lo(age, 1.0))) * dt
+        let nx = ox + nvx * dt
+        let ny = oy + nvy * dt
+        let edge = r + 0.01
+        poke(base, D_VX, if nx < edge || nx > right - edge { -0.4 * nvx } else { nvx })
+        poke(base, D_VY, if ny < edge || ny > bottom - edge { -0.4 * nvy } else { nvy })
+        poke(base, D_X, bound(nx, edge, hi(right - edge, edge), g.cx))
+        poke(base, D_Y, bound(ny, edge, hi(bottom - edge, edge), g.cy))
+        poke(base, D_AGE, age)
+        if age > 0.5 && (dist < BODY_R * 0.6 || age > 4.0) {
+            poke(base, D_R, 0.0)
+            set_state(S_WOBBLE, bound(state(S_WOBBLE) + r * 0.25, 0.0, 0.16, 0.0))
+        } else {
+            away += r * r
+        }
+    }
+    let mass = hi(1.0 - 3.0 * away / (BODY_R * BODY_R), 0.45)
+    set_state(S_MASS, state(S_MASS) + (mass - state(S_MASS)) * lo(dt * 8.0, 1.0))
+}
+
+priv fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let t = hi(k - mag(a - b), 0.0) / k
+    lo(a, b) - t * t * k * 0.25
+}
+
+/// Cell range that covers `[from, to]` (in units) on an axis of `n` cells.
+priv fn cells(from: f32, to: f32, s: f32, n: u64) -> (u64, u64) {
+    let top = n.to_f32()
+    (bound(from * s, 0.0, top, 0.0).to_u64(), bound(to * s + 1.0, 0.0, top, 0.0).to_u64())
+}
+
+/// Joins a tapered capsule from `(ax, ay, ra)` to `(bx, by, rb)` into the distance field.
+priv fn capsule(g: Grid, ax: f32, ay: f32, ra: f32, bx: f32, by: f32, rb: f32, k: f32) needs { std.Unsafe } {
+    let pad = hi(ra, rb) + k
+    let (x0, x1) = cells(lo(ax, bx) - pad, hi(ax, bx) + pad, g.s, g.w)
+    let (y0, y1) = cells(lo(ay, by) - pad, hi(ay, by) + pad, g.s, g.h)
+    let ux = bx - ax
+    let uy = by - ay
+    let inv = 1.0 / hi(ux * ux + uy * uy, 0.000001)
+    let step = 1.0 / g.s
+    // Only the root of the arm welds softly into the body. A wide weld between tube parts bulges.
+    let weld: f32 = if k > 0.1 { 0.06 } else { 0.012 }
+    for y in y0..y1 {
+        let qy = (y.to_f32() + 0.5) * step - ay
+        for x in x0..x1 {
+            let qx = (x.to_f32() + 0.5) * step - ax
+            let t = bound((qx * ux + qy * uy) * inv, 0.0, 1.0, 0.0)
+            let ex = qx - ux * t
+            let ey = qy - uy * t
+            let rr = mix(ra, rb, t)
+            let d = root(ex * ex + ey * ey) - rr
+            let i = y * g.w + x
+            poke(DIST, i, smooth_min(peek(DIST, i), d, k))
+            // Height of a round tube, joined with a smooth maximum.
+            let z = root(-d * (2.0 * rr + d))
+            if z > 0.0 { poke(HEIGHT, i, -smooth_min(-peek(HEIGHT, i), -z, weld)) }
+        }
+    }
+}
+
+/// The teardrop body. Below the center it is a circle. Above it, the half width is
+/// `r * (1 - q)^1.5 * (1 + 1.5 q)`, which gives the concave neck and the fine tip.
+priv fn body(g: Grid) needs { std.Unsafe } {
+    let breathe = std.f32.sin(state(S_BREATH))
+    let mass = root(state(S_MASS))
+    let r = BODY_R * mass * (1.0 + 0.022 * breathe)
+    let tall = r * TIP * (1.0 - 0.035 * breathe)
+    let wobble = state(S_WOBBLE)
+    let t = state(S_WOBBLE_T)
+    let sway = wobble * std.f32.sin(t * 19.0)
+    let wide = 1.0 + sway
+    let high = 1.0 - sway * 0.8
+    // The body leans a little toward the arm.
+    let lean_x = (state(S_TIP_X) - g.cx) * 0.10
+    let lean_y = (state(S_TIP_Y) - g.cy) * 0.10
+    let step = 1.0 / g.s
+    for y in 0..g.h {
+        let py = ((y.to_f32() + 0.5) * step - g.cy - lean_y) / high
+        let q = -py / tall
+        let cap = 1.0 - q
+        let half = if q > 0.0 && q < 1.0 { r * cap * root(cap) * (1.0 + 1.5 * q) } else { 0.0 }
+        let slope = if q > 0.0 && q < 1.0 { 3.75 * r * q * root(cap) / tall } else { 0.0 }
+        let shrink = 1.0 / root(1.0 + slope * slope)
+        for x in 0..g.w {
+            let px = ((x.to_f32() + 0.5) * step - g.cx - lean_x) / wide
+            let d = if py >= 0.0 {
+                root(px * px + py * py) - r
+            } else if q < 1.0 {
+                (mag(px) - half) * shrink
+            } else {
+                let up = py + tall
+                root(px * px + up * up)
+            }
+            poke(DIST, y * g.w + x, lo(d, 1.0))
+            // The body is a solid of revolution: a sphere below, round slices above.
+            let z = if py >= 0.0 {
+                root(r * r - px * px - py * py)
+            } else {
+                root(half * half - px * px)
+            }
+            poke(HEIGHT, y * g.w + x, z)
+        }
+    }
+}
+
+/// One box blur pass of radius `n` along lines of `len` cells.
+priv fn box_blur(from: u64, to: u64, lines: u64, len: u64, line_step: u64, cell_step: u64, n: u64) needs { std.Unsafe } {
+    let scale = 1.0 / (2 * n + 1).to_f32()
+    for l in 0..lines {
+        let base = l * line_step
+        let sum: f32 = 0.0
+        for i in 0..std.num.min(n, len) { sum += peek(from, base + i * cell_step) }
+        for i in 0..len {
+            if i + n < len { sum += peek(from, base + (i + n) * cell_step) }
+            if i > n { sum -= peek(from, base + (i - n - 1) * cell_step) }
+            poke(to, base + i * cell_step, sum * scale)
+        }
+    }
+}
+
+/// Gives the joints between solids a minimum thickness, then blurs the heights a little.
+/// Only the cells around the blood are touched.
+priv fn raise(g: Grid) needs { std.Unsafe } {
+    let skin: f32 = 0.07
+    let x0 = g.w
+    let x1: u64 = 0
+    let y0 = g.h
+    let y1: u64 = 0
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let i = y * g.w + x
+            let d = peek(DIST, i)
+            if d < 0.0 {
+                let inside = lo(-d, skin)
+                poke(HEIGHT, i, hi(peek(HEIGHT, i), root(inside * (2.0 * skin - inside))))
+                x0 = std.num.min(x0, x)
+                x1 = std.num.max(x1, x + 1)
+                y0 = std.num.min(y0, y)
+                y1 = std.num.max(y1, y + 1)
+            }
+        }
+    }
+    if x1 == 0 { return }
+    let n = std.num.max((g.s * 0.012 + 0.5).to_u64(), 1)
+    let pad = 2 * n + 1
+    let left = if x0 > pad { x0 - pad } else { 0 }
+    let above = if y0 > pad { y0 - pad } else { 0 }
+    let wide = std.num.min(x1 + pad, g.w) - left
+    let high = std.num.min(y1 + pad, g.h) - above
+    let at = (above * g.w + left) * 4
+    for pass in 0..2 {
+        box_blur(HEIGHT + at, BLUR + at, high, wide, g.w, 1, n)
+        box_blur(BLUR + at, HEIGHT + at, wide, high, 1, g.w, n)
+    }
+}
+
+/// Lights the dome and writes the brightness bytes, with the liquid level applied.
+priv fn shade(g: Grid) needs { std.Unsafe } {
+    let level = state(S_LEVEL)
+    let full = level > 0.995
+    let top = g.cy - BODY_R * TIP
+    let surface = g.cy + BODY_R - level * BODY_R * (1.0 + TIP)
+    let wave = state(S_WAVE)
+    let swell = 0.014 * lo(lo(level, 1.0 - level) * 8.0, 1.0) * (1.0 + 6.0 * state(S_WOBBLE))
+    let step = 1.0 / g.s
+    let half_s = 0.5 * g.s
+    for x in 0..g.w {
+        let u = (x.to_f32() + 0.5) * step
+        let line = surface + swell * (std.f32.sin(u * 17.0 + wave) + 0.5 * std.f32.sin(u * 31.0 - 2.0 * wave))
+        for y in 0..g.h {
+            let i = y * g.w + x
+            let d = peek(DIST, i)
+            let cover = bound(0.5 - d * g.s, 0.0, 1.0, 0.0)
+            let value: f32 = 0.0
+            if cover > 0.0 {
+                let left: f32 = if x > 0 { peek(HEIGHT, i - 1) } else { 0.0 }
+                let right: f32 = if x + 1 < g.w { peek(HEIGHT, i + 1) } else { 0.0 }
+                let above: f32 = if y > 0 { peek(HEIGHT, i - g.w) } else { 0.0 }
+                let below: f32 = if y + 1 < g.h { peek(HEIGHT, i + g.w) } else { 0.0 }
+                let nx = (left - right) * half_s
+                let ny = (above - below) * half_s
+                let inv = 1.0 / root(nx * nx + ny * ny + 1.0)
+                // Light from the upper left, toward the viewer.
+                let facing = (-0.62 * nx - 0.52 * ny + 0.59) * inv
+                let diffuse = hi(facing, 0.0)
+                // Half vector between the light and the viewer.
+                let gloss = hi((-0.348 * nx - 0.292 * ny + 0.892) * inv, 0.0)
+                let g8 = gloss * gloss * gloss * gloss * gloss * gloss * gloss * gloss
+                let spark = g8 * g8 * g8 * g8 * g8 * g8 * g8 * g8 * g8 * g8 * g8
+                let rim = hi((0.75 * nx + 0.6 * ny) * inv - 0.25, 0.0)
+                let lit = 0.09 + 0.47 * diffuse * diffuse + 0.30 * rim + 0.85 * spark
+                let v = (y.to_f32() + 0.5) * step
+                let under = if full { 1.0 } else if level < 0.005 || v < top - 0.02 && level < 0.9 { 0.0 } else { bound((v - line) * g.s + 0.5, 0.0, 1.0, 0.0) }
+                let edge = bound(1.0 + d * g.s / hi(g.s * 0.016, 1.3), 0.0, 1.0, 0.0)
+                let empty = 0.035 + 0.38 * edge + 0.55 * spark * spark
+                let meniscus = if full || level < 0.005 { 0.0 } else { hi(1.0 - mag(v - line - 0.008) * 70.0, 0.0) }
+                value = (mix(empty, lit, under) + 0.45 * meniscus) * cover
+            }
+            std.ffi.MutPtr.from_raw<u8>(PIXELS + i).write(bound(value * 255.0, 0.0, 255.0, 0.0).to_u8())
+        }
+    }
+}
+
+@export("fluid_step")
+pub fn fluid_step(dt_ms: f32, px: f32, py: f32, pull: f32, level: f32) {
+    provide { std.Unsafe } {
+        let w = state(S_W).to_u64()
+        let h = state(S_H).to_u64()
+        if w == 0 || h == 0 { return }
+        let g = grid(w, h)
+        let dt = bound(dt_ms, 0.0, 100.0, 0.0) * 0.001
+        let at_x = bound(px, 0.0, 1.0, 0.5)
+        let at_y = bound(py, 0.0, 1.0, 0.5)
+        let want_pull = bound(pull, 0.0, 1.0, 0.0)
+        let want_level = bound(level, 0.0, 1.0, 0.0)
+        // The first step takes the level as it is: no fill animation from empty.
+        if state(S_LEVEL_SET) == 0.0 {
+            set_state(S_LEVEL, want_level)
+            set_state(S_LEVEL_SET, 1.0)
+        }
+        let slices = (dt / 0.008).to_u64() + 1
+        let part = dt / slices.to_f32()
+        for k in 0..slices { advance(g, part, at_x, at_y, want_pull, want_level) }
+
+        body(g)
+        let pulled = state(S_PULL)
+        let tx = state(S_TIP_X)
+        let ty = state(S_TIP_Y)
+        let mx = state(S_MID_X)
+        let my = state(S_MID_Y)
+        let stretch = root((tx - g.cx) * (tx - g.cx) + (ty - g.cy) * (ty - g.cy))
+        if stretch > 0.04 {
+            let thin = 1.0 - 0.45 * lo(stretch / 0.7, 1.0)
+            let neck = 0.070 * thin
+            capsule(g, g.cx, g.cy, 0.17 * lo(stretch * 4.0, 1.0), mx, my, neck, 0.11)
+            capsule(g, mx, my, neck, tx, ty, 0.045 + 0.018 * pulled, 0.08)
+            capsule(g, tx, ty, 0.050 + 0.030 * pulled, tx, ty, 0.050 + 0.030 * pulled, 0.06)
+        }
+        for k in 0..DROP_COUNT {
+            let base = DROPS + k * D_SIZE * 4
+            let r = peek(base, D_R)
+            if r <= 0.0 { continue }
+            let x = peek(base, D_X)
+            let y = peek(base, D_Y)
+            // Droplets that fly out stretch along their path. Those that return are round.
+            let vx = peek(base, D_VX)
+            let vy = peek(base, D_VY)
+            let tail: f32 = if vx * (x - g.cx) + vy * (y - g.cy) > 0.0 { 0.035 } else { 0.0 }
+            let bx = x - bound(vx * tail, -0.09, 0.09, 0.0)
+            let by = y - bound(vy * tail, -0.09, 0.09, 0.0)
+            capsule(g, x, y, r, bx, by, r * 0.35, 0.09)
+        }
+        raise(g)
+        shade(g)
+    }
+}
+
+@export("fluid_ptr")
+pub fn fluid_ptr() -> u32 { PIXELS.to_u32() }

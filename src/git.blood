@@ -1,0 +1,83 @@
+/// Git on the host. It works only in the clean clone of Factory, which the agent never touches.
+/// Hooks are off for each command.
+namespace factory
+
+priv fn git_args(cfg: Config, args: [str]) -> Vec<str> {
+    let a: Vec<str> = [
+        "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "protocol.ext.allow=never",
+        "-c", "credential.helper=", "-c", "credential.https://github.com.helper=!'${cfg.gh.replace("'", "'\\''")}' auth git-credential",
+    ]
+    for x in args { a.push(x.clone()) }
+    a
+}
+
+/// The folder of the clean clone.
+pub fn clone_dir(cfg: Config, job: str) -> str { "${cfg.job_dir(job)}/repo" }
+
+/// Runs git in the clean clone.
+pub fn git(cfg: Config, job: str, args: [str]) -> Ran needs { Rig } fails { Halt } {
+    run(Run { argv: git_args(cfg, args), cwd: clone_dir(cfg, job), job: job.clone(), timeout_ms: 300_000 })?
+}
+
+/// Runs git in the clean clone and gives its output. A failure ends the job with `what`.
+pub fn git_or_fail(cfg: Config, job: str, args: [str], what: str) -> str needs { Rig } fails { Halt } {
+    let r = git(cfg, job, args)?
+    if !r.ok() { fail Halt.Failed { why: "$what: ${last_part(r.trouble(), 400)}" } }
+    r.text().trim()
+}
+
+pub fn remote_url(repo: str) -> str { "https://github.com/$repo.git" }
+
+/// Makes a new clean clone of one branch and gives its commit.
+pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str) -> str needs { Rig } fails { Halt } {
+    let dir = clone_dir(cfg, job)
+    std.sys.Fs.remove_tree(dir) catch {
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove the old clone." }
+    }
+    let args = git_args(cfg, ["clone", "--depth=50", "--no-tags", "--single-branch", "--no-recurse-submodules", "--branch=$branch", "--", remote_url(repo), dir])
+    let r = run_shown(Run { argv: args, job: job.clone(), timeout_ms: 900_000, merge: true }, "clone", "bash", "Gets the code", "git clone ${remote_url(repo)}")?
+    if !r.ok() { fail Halt.Failed { why: "Factory cannot clone $repo: ${last_part(r.trouble(), 400)}" } }
+    git_or_fail(cfg, job, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
+}
+
+/// Lower case words from `title`, joined with `-`, for a branch name.
+pub fn slug_of(title: str) -> str {
+    let out = ""
+    for i in 0..title.len() {
+        let c = std.text.ascii_lower(title.byte(i))
+        if std.text.is_ascii_alnum(c) {
+            out.push_byte(c)
+        } else if out != "" && !out.ends_with("-") {
+            out.push("-")
+        }
+        if out.len() >= 40 { break }
+    }
+    while out.ends_with("-") { out = out[..out.len() - 1].clone() }
+    if out == "" { "change" } else { out }
+}
+
+/// True for a branch name that is safe to use in a ref.
+pub fn is_branch_name(s: str) -> bool {
+    if s == "" || s.len() > 200 || s.starts_with("-") || s.starts_with("/") || s.ends_with("/") || s.ends_with(".lock") { return false }
+    if s.contains("..") || s.contains("//") || s.contains("@{") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= ' ' || c == 127 || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' { return false }
+    }
+    true
+}
+
+/// A branch name that the remote does not have.
+pub fn free_branch(cfg: Config, job: str, wanted: str) -> str needs { Rig } fails { Halt } {
+    let list = git_or_fail(cfg, job, ["ls-remote", "--heads", "origin", "refs/heads/$wanted*"], "Factory cannot read the branches")?
+    let name = wanted.clone()
+    for n in 2..100 {
+        let taken = false
+        for line in list.lines() {
+            if line.ends_with("refs/heads/$name") { taken = true }
+        }
+        if !taken { break }
+        name = "$wanted-$n"
+    }
+    name
+}

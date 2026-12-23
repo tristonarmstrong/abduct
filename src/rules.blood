@@ -1,0 +1,61 @@
+/// The diff rules: a change that breaks one of them needs a decision from the user.
+namespace factory
+
+/// More changed lines than this need a decision.
+pub const MAX_LINES: u64 = 800
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Rule { ExistingTest, GithubFolder, TooLarge }
+
+/// One broken rule. `path` is empty for `TooLarge`.
+@derive(std.Eq, std.Show)
+pub struct Flag {
+    pub rule: Rule
+    pub path: str = ""
+}
+
+/// The text that stands for this flag when the job remembers what the user approved.
+pub fn Flag.key(f: Flag) -> str {
+    match f.rule {
+        .ExistingTest => "test:${f.path}"
+        .GithubFolder => "github:${f.path}"
+        .TooLarge => "size"
+    }
+}
+
+priv const TEST_DIRS: [str; 8] = ["test", "tests", "__tests__", "spec", "specs", "e2e", "testdata", "__snapshots__"]
+priv const NAME_MARKS: [str; 9] = [".test.", ".spec.", "_test.", "_tests.", "_spec.", "-test.", "-spec.", "Test.", "Tests."]
+
+/// True if `path` looks like a test file in one of the usual layouts.
+pub fn is_test_path(path: str) -> bool {
+    let parts = path.split("/")
+    let last = parts.len() - 1
+    for i in 0..last {
+        if is_any(parts[i].ascii_lower_str(), TEST_DIRS) { return true }
+    }
+    let name = parts[last].clone()
+    for m in NAME_MARKS {
+        if name.contains(m) { return true }
+    }
+    name.starts_with("test_") || name == "conftest.py"
+}
+
+/// The rules that `files` breaks.
+pub fn broken_rules(files: [FilePatch]) -> Vec<Flag> {
+    let out: Vec<Flag> = []
+    for f in files {
+        if f.path.ascii_lower_str().starts_with(".github/") {
+            out.push(Flag { rule: .GithubFolder, path: f.path.clone() })
+        } else if !(f.change is .Added) && is_test_path(f.path) {
+            out.push(Flag { rule: .ExistingTest, path: f.path.clone() })
+        }
+    }
+    let t = Totals.of(files)
+    if t.added + t.removed > MAX_LINES { out.push(Flag { rule: .TooLarge }) }
+    out
+}
+
+/// The flags in `flags` that the user did not approve before.
+pub fn not_approved(flags: [Flag], approved: [str]) -> Vec<Flag> {
+    [f.clone() for f in flags if !is_any(f.key(), approved)]
+}

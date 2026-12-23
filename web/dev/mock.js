@@ -1,0 +1,366 @@
+// Mock factory. Serves web/ and plays the contract in docs/design.md with scripted jobs.
+//   bun web/dev/mock.js [port]        default 4777
+//   http://127.0.0.1:4777/?scene=live one scene, see `scenes` below
+//   SPEED=4 bun web/dev/mock.js       four times faster
+import { join, normalize } from "node:path";
+
+const port = Number(process.argv[2] || process.env.PORT || 4777);
+const speed = Number(process.env.SPEED || 1);
+const web = join(import.meta.dir, "..");
+const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
+
+let seq = 0, jobNo = 11, cardNo = 0, callNo = 0, run = 0;
+let jobs = [], inbox = [], logs = {}, patches = {}, ready = {};
+const clients = new Set();
+const waits = new Map(); // card id -> resolve
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms / speed));
+const enc = new TextEncoder();
+const frame = (e) => enc.encode(`event: e\ndata: ${JSON.stringify(e)}\n\n`);
+const savedTypes = new Set(["stage", "say", "tool", "tool_end", "edit", "check", "note", "card", "answered"]);
+
+function emit(job, type, fields = {}, at = Date.now()) {
+  const e = { seq: ++seq, job: job ? job.id : null, at, type, ...fields };
+  if (job && savedTypes.has(type)) logs[job.id].push(e);
+  for (const c of clients) { try { c.enqueue(frame(e)); } catch { clients.delete(c); } }
+  return e;
+}
+const push = (j, change = {}) => { Object.assign(j, change); emit(j, "job", { value: { ...j } }); };
+
+// ---- sample work
+
+const sampleJobs = [
+  ["issue", "acme/orders", 42, "CSV export drops the last row when the file has no trailing newline"],
+  ["issue", "acme/orders", 57, "Totals show NaN for an empty cart"],
+  ["pr", "acme/website", 318, "Add keyboard navigation to the menu"],
+  ["issue", "tinker/kiln", 9, "Crash on start when the config file is empty"],
+];
+const PATCH = `diff --git a/src/export/csv.ts b/src/export/csv.ts
+index 3b1c9ee..a41f0d2 100644
+--- a/src/export/csv.ts
++++ b/src/export/csv.ts
+@@ -18,14 +18,19 @@ export function parseRows(text: string): Row[] {
+   const rows: Row[] = [];
+   let start = 0;
+   for (let i = 0; i < text.length; i++) {
+     if (text[i] !== "\\n") continue;
+-    rows.push(parseRow(text.slice(start, i)));
++    rows.push(parseRow(trimReturn(text.slice(start, i))));
+     start = i + 1;
+   }
+-  return rows;
++  // The last row has no newline after it.
++  if (start < text.length) {
++    rows.push(parseRow(trimReturn(text.slice(start))));
++  }
++  return rows;
+ }
+ 
+-function parseRow(line: string): Row {
++const trimReturn = (line: string) => line.endsWith("\\r") ? line.slice(0, -1) : line;
++
++function parseRow(line: string): Row {
+   return line.split(",").map(unquote);
+ }
+`;
+const PATCH2 = `diff --git a/test/csv.last-row.test.ts b/test/csv.last-row.test.ts
+new file mode 100644
+index 0000000..77c1b0e
+--- /dev/null
++++ b/test/csv.last-row.test.ts
+@@ -0,0 +1,16 @@
++import { expect, test } from "bun:test";
++import { parseRows } from "../src/export/csv";
++
++test("keeps the last row with no newline at the end", () => {
++  expect(parseRows("a,b\\n1,2")).toEqual([["a", "b"], ["1", "2"]]);
++});
++
++test("adds no empty row when the file ends with a newline", () => {
++  expect(parseRows("a,b\\n1,2\\n")).toEqual([["a", "b"], ["1", "2"]]);
++});
++
++test("reads windows line ends", () => {
++  expect(parseRows("a,b\\r\\n1,2")).toEqual([["a", "b"], ["1", "2"]]);
++});
++
++// The bug was in parseRows. The writer was correct.
+`;
+const cardKinds = {
+  question: { title: "Which date format should the export use?", body: "The issue asks for \"a normal date\". The code has two formats now.",
+    evidence: "src/export/csv.ts:41    format(row.date, \"yyyy-MM-dd\")\nsrc/export/pdf.ts:88    format(row.date, \"dd/MM/yyyy\")",
+    options: [["ISO 8601, like 2026-12-22", true], ["day first, like 22/12/2026"], ["keep both"]] },
+  key: { title: "Factory needs a DeepSeek key.", body: "The key stays on this computer, in ~/.config/factory/key.", evidence: "",
+    options: [["save the key", true]], input: { label: "deepseek key", placeholder: "sk-…", secret: true } },
+  diff: { title: "This change edits an existing test. Is that right?", body: "The old test expects the wrong result. The agent changed one line.",
+    evidence: "--- a/test/csv.test.ts\n+++ b/test/csv.test.ts\n@@ -12,3 +12,3 @@\n test(\"counts rows\", () => {\n-  expect(parseRows(sample).length).toBe(2);\n+  expect(parseRows(sample).length).toBe(3);\n });",
+    options: [["yes, keep the change", true], ["no, restore the test"], ["stop the job"]] },
+  access: { title: "You cannot push to acme/orders. Use a fork?", body: "gh is signed in as sam. That account can read this repository only.", evidence: "gh: HTTP 403: Resource not accessible",
+    options: [["make a fork", true], ["stop the job"]] },
+  budget: { title: "This job used 1.00 USD. Continue?", body: "The fix works. One lint error is left.", evidence: "",
+    options: [["continue, 1.00 USD more", true], ["open the PR as it is"], ["stop the job"]] },
+  trouble: { title: "The tests failed 3 times. What next?", body: "The same test fails each time. It needs a database that is not in the box.",
+    evidence: "FAIL test/db.test.ts\n  connect ECONNREFUSED 127.0.0.1:5432\n    at TCPConnectWrap.afterConnect (node:net:1555:16)\n\n 1 failed, 212 passed",
+    options: [["open the PR, name the failed test", true], ["try again with the larger model"], ["stop the job"]] },
+};
+function makeCard(job, kind) {
+  const k = cardKinds[kind];
+  return { id: "c" + ++cardNo, job: job ? job.id : null, kind, title: k.title, body: k.body, evidence: k.evidence,
+    options: k.options.map(([label, rec], i) => ({ id: "abcd"[i], label, recommended: !!rec })), input: k.input || null, created_at: Date.now() };
+}
+function openCard(job, kind) {
+  const card = makeCard(job, kind);
+  inbox.push(card);
+  if (job) push(job, { status: "waiting", now: "Waits for your answer" });
+  emit(job, "card", { value: card });
+  return card;
+}
+const ask = (job, kind) => { const c = openCard(job, kind); return new Promise((r) => waits.set(c.id, r)); };
+
+function addJob(i, over = {}) {
+  const [kind, repo, number, title] = sampleJobs[i % sampleJobs.length];
+  return newJob(kind, repo, number, title, over);
+}
+function newJob(kind, repo, number, title, over = {}) {
+  const j = { id: "j" + ++jobNo, kind, repo, number, title, url: `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${number}`,
+    status: "queued", stage: "read", now: "Waits in the queue", turns: 0, cost_usd: 0, model: "deepseek-flash",
+    files: 0, added: 0, removed: 0, created_at: Date.now(), started_at: null, ended_at: null, pr_url: null, error: null, ...over };
+  jobs.push(j); logs[j.id] = []; patches[j.id] = "";
+  return j;
+}
+
+// ---- one job, step by step. `quick` writes the log with no delay, for finished scenes.
+
+async function play(j, { ends = "done", card = "question", until = null, quick = false } = {}) {
+  const mine = run;
+  let clock = Date.now() - (quick ? 340000 : 0);
+  const live = () => mine === run && (j.status === "working" || j.status === "waiting" || j.status === "queued");
+  const wait = async (ms) => { clock += ms; if (!quick) { await sleep(ms); if (!live()) throw "gone"; } };
+  const ev = (type, f) => (quick && !savedTypes.has(type)) ? null : emit(j, type, f, quick ? clock : Date.now());
+  const now = (s, more = {}) => push(j, { status: "working", now: s, ...more });
+  const stop = (name) => { if (until === name) throw "until"; };
+  const type = async (channel, text) => {
+    for (const w of text.match(/\S+\s*/g)) { ev("delta", { channel, text: w }); await wait(18 + Math.random() * 45); }
+    if (channel === "say") ev("say", { text });
+  };
+  const turn = () => push(j, { turns: j.turns + 1, cost_usd: +(j.cost_usd + 0.004 + Math.random() * 0.005).toFixed(4) });
+  const tool = async (name, title, arg, out = "", { ok = true, ms = 900 } = {}) => {
+    const call = "t" + ++callNo;
+    turn(); now(title); ev("tool", { call, name, title, arg });
+    const lines = out.split("\n");
+    for (const l of lines) { if (out) ev("tool_out", { call, text: l + "\n" }); await wait(ms / lines.length); }
+    ev("tool_end", { call, ok, ms, tail: out.slice(-2000) });
+    await wait(220);
+    return call;
+  };
+  const check = async (name, command, status, ms, tail) => {
+    ev("check", { name, command, status: "run", ms: 0, tail: "" });
+    await wait(ms);
+    ev("check", { name, command, status, ms, tail });
+    await wait(260);
+  };
+  const tests = (fail) => Array.from({ length: 34 }, (_, i) => `✓ test/${["csv", "cart", "invoice", "dates", "menu"][i % 5]}.test.ts > case ${i + 1} [${(Math.random() * 9).toFixed(2)}ms]`).join("\n")
+    + (fail ? "\n✗ test/csv.last-row.test.ts > keeps the last row [1.20ms]\n  expected 2 rows, got 1\n\n 34 pass\n 1 fail" : "\n\n 37 pass\n 0 fail\nRan 37 tests across 6 files. [412.00ms]");
+
+  try {
+    push(j, { status: "working", started_at: clock, stage: "read", now: "Reads the issue" });
+    ev("stage", { stage: "read", status: "start", note: "" });
+    await wait(900); ev("note", { text: "The issue is open. No other PR fixes it. You can push to this repository." });
+    await wait(500); ev("stage", { stage: "read", status: "pass", note: "4 comments, 1 link" }); stop("read");
+
+    push(j, { stage: "setup", now: "Clones the repository" });
+    ev("stage", { stage: "setup", status: "start", note: "" });
+    await tool("bash", "Clones the repository", `git clone https://github.com/${j.repo}`, "Cloning into 'repo'...\nremote: Enumerating objects: 4182, done.\nReceiving objects: 100% (4182/4182), 1.92 MiB, done.");
+    await tool("bash", "Installs the dependencies", "bun install --frozen-lockfile", "bun install v1.3.2\n\n+ typescript@5.9.2\n+ eslint@9.31.0\n+ date-fns@4.1.0\n\n214 packages installed [1.84s]", { ms: 1700 });
+    ev("note", { text: "The network is off now. The checks ran once on the clean code: test pass, lint fail." });
+    await wait(400); ev("stage", { stage: "setup", status: "pass", note: "bun, 214 packages" }); stop("setup");
+
+    push(j, { stage: "work", now: "Thinks about the problem" });
+    ev("stage", { stage: "work", status: "start", note: "" });
+    await type("think", "The issue says the last row is lost when the file has no newline at the end. So the parser probably splits on newlines and only pushes a row when it sees one. I need to find where rows are read, then write a test that shows the bug before I change anything.");
+    await type("say", "I will find where the rows are read. Then I will write a test that shows the bug.");
+    await tool("bash", "Searches for the CSV code", "grep -rn \"parseRows\\|toCsv\" src", "src/export/csv.ts:17:export function parseRows(text: string): Row[] {\nsrc/export/csv.ts:39:export function toCsv(rows: Row[]): string {\nsrc/import/upload.ts:22:  const rows = parseRows(await file.text());");
+    await tool("read", "Reads csv.ts", "src/export/csv.ts:1-60", "import type { Row } from \"../types\";\n\nexport function parseRows(text: string): Row[] {\n  const rows: Row[] = [];\n  let start = 0;", { ms: 60 });
+    await tool("read", "Reads upload.ts", "src/import/upload.ts", "export async function upload(file: File) {", { ms: 40 });
+    stop("work-early");
+    let call = "t" + ++callNo; turn(); now("Writes a test for the last row");
+    ev("tool", { call, name: "edit", title: "Writes a test for the last row", arg: "test/csv.last-row.test.ts" });
+    ev("edit", { call, path: "test/csv.last-row.test.ts", added: 16, removed: 0, patch: PATCH2 });
+    ev("tool_end", { call, ok: true, ms: 12, tail: "" });
+    patches[j.id] = PATCH2; push(j, { files: 1, added: 16, removed: 0 }); await wait(700);
+    await tool("bash", "Runs the new test", "bun test test/csv.last-row.test.ts", tests(true), { ok: false, ms: 2600 });
+    await type("say", "The test fails, so the bug is real. The loop pushes a row only when it finds a newline.");
+    if (card) {
+      const a = quick ? (() => { const c = makeCard(j, card); ev("card", { value: c }); clock += 9000; ev("answered", { card: c.id, choice: "a", text: "" }); return null; })() : await ask(j, card);
+      if (!quick && !live()) throw "gone";
+      if (a && /stop/.test(a.label || "")) { push(j, { status: "stopped", now: "You stopped the job", ended_at: Date.now() }); return; }
+      now("Continues with your answer"); await wait(500);
+    }
+    call = "t" + ++callNo; turn(); now("Fixes the loop in csv.ts");
+    ev("tool", { call, name: "edit", title: "Fixes the loop in csv.ts", arg: "src/export/csv.ts" });
+    ev("edit", { call, path: "src/export/csv.ts", added: 9, removed: 3, patch: PATCH });
+    ev("tool_end", { call, ok: true, ms: 9, tail: "" });
+    patches[j.id] = PATCH + PATCH2; push(j, { files: 2, added: 25, removed: 3 }); await wait(700);
+    stop("work");
+    await tool("bash", "Runs all the tests", "bun test", tests(false), { ms: 3200 });
+    ev("stage", { stage: "work", status: "pass", note: "2 files" });
+
+    push(j, { stage: "check", now: "Runs the checks in a clean box" });
+    ev("stage", { stage: "check", status: "start", note: "" });
+    if (ends === "failed") {
+      await check("test", "bun run test", "fail", 1500, "FAIL test/db.test.ts\n  connect ECONNREFUSED 127.0.0.1:5432\n\n 1 failed, 36 passed");
+      ev("stage", { stage: "check", status: "fail", note: "round 3 of 3" });
+      push(j, { status: "failed", now: "The checks did not pass", ended_at: quick ? clock : Date.now(), error: "The tests need a database that is not in the box." });
+      return;
+    }
+    await check("typecheck", "bun run typecheck", "pass", 1300, "");
+    await check("test", "bun run test", "pass", 1900, " 37 pass\n 0 fail");
+    await check("lint", "bun run lint", "known", 900, "src/legacy/menu.js\n  12:3  error  'x' is never used  no-unused-vars\n\n1 problem");
+    ev("note", { text: "lint fails on the clean code too. The PR will say so." });
+    ev("stage", { stage: "check", status: "pass", note: "2 pass, 1 known" });
+
+    push(j, { stage: "review", now: "A second reader checks the change" });
+    ev("stage", { stage: "review", status: "start", note: "" });
+    await type("say", "ok. The change does what the issue asks. It adds no other behaviour.");
+    ev("stage", { stage: "review", status: "pass", note: "no problems" });
+
+    push(j, { stage: "ship", now: "Opens the pull request" });
+    ev("stage", { stage: "ship", status: "start", note: "" });
+    await tool("bash", "Pushes the branch", `git push origin factory/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      factory/42-csv-last-row", { ms: 1100 });
+    ev("stage", { stage: "ship", status: "pass", note: "" });
+    push(j, { status: "done", now: "The draft pull request is open", ended_at: quick ? clock : Date.now(), pr_url: `https://github.com/${j.repo}/pull/${j.number + 71}` });
+  } catch (x) { if (x !== "gone" && x !== "until") throw x; }
+}
+
+let busy = false;
+async function pump() {
+  if (busy) return; busy = true;
+  const mine = run;
+  try {
+    for (;;) {
+      const j = jobs.find((x) => x.status === "queued");
+      if (!j || mine !== run) break;
+      const n = jobs.indexOf(j);
+      await play(j, { ends: n % 4 === 3 ? "failed" : "done", card: n % 2 ? null : "question" });
+      if (mine === run) await sleep(1200);
+    }
+  } finally { if (mine === run) busy = false; }
+}
+
+function flood(j, n) {
+  push(j, { status: "working", started_at: Date.now(), stage: "work", now: "Reads a very large log" });
+  emit(j, "stage", { stage: "work", status: "start", note: "" });
+  let i = 0; const mine = run;
+  const go = () => {
+    if (mine !== run) return;
+    for (let k = 0; k < 50 && i < n; k++, i++) {
+      const call = "f" + (i / 5 | 0);
+      if (i % 5 === 0) emit(j, "tool", { call, name: "bash", title: `Step ${i / 5 + 1}`, arg: `sed -n ${i}p big.log` });
+      else if (i % 5 < 3) emit(j, "tool_out", { call, text: `line ${i} of the log\n`.repeat(4) });
+      else if (i % 5 === 3) emit(j, "tool_end", { call, ok: true, ms: 4, tail: `line ${i}\n` });
+      else emit(j, "delta", { channel: "think", text: `word ${i} ` });
+    }
+    if (i < n) setTimeout(go, 16); else { emit(j, "note", { text: `end of ${n} events` }); push(j, { now: "Read the whole log" }); }
+  };
+  setTimeout(go, 1500);
+}
+
+function reset() {
+  run++; busy = false; jobs = []; inbox = []; logs = {}; patches = {}; waits.clear(); jobNo = 11;
+  ready = { model: true, gh: true, podman: true, box: true };
+}
+const past = async () => {
+  await play(addJob(3, { created_at: Date.now() - 9e6 }), { quick: true });
+  await play(addJob(1, { created_at: Date.now() - 8e6 }), { quick: true, ends: "failed", card: null });
+};
+const cardScene = (kind) => async () => {
+  await past(); const j = addJob(0); await play(j, { quick: true, until: "work-early" }); addJob(2);
+  openCard(kind === "key" ? null : j, kind); if (kind === "key") ready.model = false;
+};
+const scenes = {
+  empty: async () => {},
+  idle: past,
+  busy: async () => { await past(); const j = addJob(0); addJob(2); addJob(1); await play(j, { quick: true, until: "work" }); },
+  live: async () => { const j = addJob(0); addJob(2); pump(); return j; },
+  still: async () => { const j = addJob(0); await play(j, { quick: true, until: "work" }); return j; },
+  done: async () => { const j = addJob(0); await play(j, { quick: true }); return j; },
+  failed: async () => { const j = addJob(0); await play(j, { quick: true, ends: "failed" }); return j; },
+  waiting: async () => { await cardScene("question")(); return jobs[2]; },
+  many: async () => { await cardScene("diff")(); openCard(null, "key"); openCard(jobs[2], "budget"); },
+  broken: async () => { ready.podman = false; },
+  flood: async () => { const j = addJob(0); flood(j, 5000); return j; },
+  // The stream breaks every 4 seconds.
+  drop: async () => { const j = addJob(0); pump(); const mine = run; const t = setInterval(() => { if (mine !== run) return clearInterval(t); for (const c of clients) try { c.close(); } catch {} clients.clear(); }, 4000); return j; },
+};
+for (const k in cardKinds) scenes[k] = cardScene(k);
+
+// ---- http
+
+const json = (v, status = 200) => Response.json(v, { status });
+reset(); await scenes.idle();
+
+Bun.serve({
+  hostname: "127.0.0.1", port, idleTimeout: 0,
+  async fetch(req) {
+    const url = new URL(req.url), path = url.pathname;
+    if (path === "/" && url.searchParams.has("scene")) {
+      const s = scenes[url.searchParams.get("scene")];
+      if (!s) return new Response("scenes: " + Object.keys(scenes).join(" "), { status: 404 });
+      reset(); const j = await s();
+      return new Response(null, { status: 302, headers: { Location: j ? "/#" + j.id : "/" } });
+    }
+    if (path === "/api/state") return json({ seq, ready, jobs, inbox });
+    if (path === "/api/events") {
+      let me, beat;
+      return new Response(new ReadableStream({
+        start(c) { me = c; clients.add(c); c.enqueue(enc.encode(": hi\n\n")); beat = setInterval(() => { try { c.enqueue(enc.encode(": beat\n\n")); } catch { clearInterval(beat); } }, 15000); },
+        cancel() { clients.delete(me); clearInterval(beat); },
+      }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
+    }
+    const m = path.match(/^\/api\/jobs\/([^/]+)(\/diff)?$/);
+    if (m) {
+      const j = jobs.find((x) => x.id === m[1]);
+      if (!j) return json({ error: "No such job." }, 404);
+      return m[2] ? new Response(patches[j.id], { headers: { "Content-Type": "text/plain; charset=utf-8" } }) : json({ job: j, events: logs[j.id] });
+    }
+    if (req.method === "POST") {
+      if (req.headers.get("X-Factory") !== "1") return json({ error: "Missing header." }, 403);
+      const b = await req.json();
+      if (path === "/api/drop") {
+        const g = String(b.url).match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d+)/);
+        if (!g) return json({ error: "This is not a GitHub issue or pull request." }, 400);
+        await sleep(500);
+        if (g[3] === "404") return json({ error: "GitHub has no issue with this number." }, 400);
+        const known = sampleJobs.find((s) => s[1] === g[1] && s[2] === +g[3]);
+        const j = newJob(g[2] === "pull" ? "pr" : "issue", g[1], +g[3], known ? known[3] : "Make the export button work on small screens");
+        push(j); pump();
+        return json({ job: j });
+      }
+      if (path === "/api/answer") {
+        const i = inbox.findIndex((c) => c.id === b.card);
+        if (i < 0) return json({ error: "This card is closed." }, 400);
+        const [card] = inbox.splice(i, 1), j = jobs.find((x) => x.id === card.job) || null;
+        const opt = card.options.find((o) => o.id === b.choice);
+        emit(j, "answered", { card: card.id, choice: b.choice, text: card.input?.secret ? "" : b.text || "" });
+        if (card.kind === "key") ready.model = true;
+        const w = waits.get(card.id); waits.delete(card.id);
+        if (w) w({ label: opt?.label, text: b.text });
+        else if (j) push(j, { status: "working", now: "Continues with your answer" });
+        return json({ ok: true });
+      }
+      if (path === "/api/stop") {
+        const j = jobs.find((x) => x.id === b.job);
+        if (!j) return json({ error: "No such job." }, 404);
+        for (const c of inbox.filter((c) => c.job === j.id)) { emit(j, "answered", { card: c.id, choice: "stop", text: "" }); waits.get(c.id)?.({ label: "stop" }); waits.delete(c.id); }
+        inbox = inbox.filter((c) => c.job !== j.id);
+        push(j, { status: "stopped", now: "You stopped the job", ended_at: Date.now() });
+        setTimeout(pump, 500);
+        return json({ ok: true });
+      }
+    }
+    const file = Bun.file(join(web, normalize(path === "/" ? "/index.html" : path)));
+    if (!(await file.exists())) return new Response("not found", { status: 404 });
+    return new Response(file, { headers: { "Content-Security-Policy": CSP, "Cache-Control": "no-store" } });
+  },
+});
+console.log(`mock factory: http://127.0.0.1:${port}/  scenes: ${Object.keys(scenes).join(" ")}`);

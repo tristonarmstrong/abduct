@@ -1,0 +1,13 @@
+namespace factory
+
+test "a UI path cannot leave the UI folder" {
+    assert file_name("/app.js") == "app.js" && file_name("/fonts/a.woff2") == "fonts/a.woff2"
+    for p in ["/", "/../key", "/a/../../b", "/%2e%2e/b", "//etc/passwd", "/.git/config", "/a/.x", "/dev/mock.js", "/a\\b", "/./dev/mock.js"] {
+        assert file_name(p) == ""
+    }
+}
+
+test "the session cookie is found and compared" {
+    assert cookie_value("a=1; factory=xyz; b=2", "factory") == "xyz" && cookie_value("xfactory=1", "factory") == ""
+    assert same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("", "") && !same_secret("a", "ab")
+}

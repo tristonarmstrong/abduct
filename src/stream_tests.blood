@@ -1,0 +1,54 @@
+namespace factory
+
+test "text, reasoning, usage and the end are read" {
+    let r = Reply {}
+    let d = r.feed(b": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"Hm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n")
+    assert d == [Delta { channel: .Think, text: "Hm" }, Delta { channel: .Say, text: "Hi" }]
+    let _ = r.feed(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"prompt_cache_hit_tokens\":4,\"prompt_cache_miss_tokens\":6,\"completion_tokens\":2}}\r\n\r\ndata: [DONE]\n\n\n")
+    let _ = r.feed([STATUS_MARK])
+    let _ = r.feed(b"200\n")
+    assert r.reasoning == "Hm" && r.content == "Hi" && r.finish == "stop"
+    assert r.usage == Usage { hit: 4, miss: 6, out: 2 }
+    assert r.done && r.status == 200 && r.other == ""
+}
+
+test "a frame that is split in each position gives the same answer" {
+    let all: str = "data: {\"choices\":[{\"delta\":{\"content\":\"h\u{e9}llo\"}}]}\n\ndata: [DONE]\n"
+    let bytes = std.bytes.of_str(all)
+    for cut in 0..bytes.len() {
+        let r = Reply {}
+        let _ = r.feed(bytes[..cut])
+        let _ = r.feed(bytes[cut..])
+        assert r.content == "h\u{e9}llo" && r.done
+    }
+}
+
+test "parts of two tool calls are joined by index" {
+    let r = Reply {}
+    let _ = r.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"\"}}]}}]}\n")
+    let _ = r.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"comm\"}},{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n")
+    let _ = r.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"and\\\":\\\"ls\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n")
+    assert r.calls == [Call { id: "a", name: "bash", args: "{\"command\":\"ls\"}" }, Call { id: "b", name: "read", args: "{}" }]
+    assert r.finish == "tool_calls"
+}
+
+test "an error body and bad JSON do not stop the parser" {
+    let r = Reply {}
+    let _ = r.feed(b"{\"error\":{\"message\":\"no balance\"}}\ndata: {oops\ndata: 3\ndata: {\"choices\":[{}]}\n")
+    let _ = r.feed([STATUS_MARK])
+    let _ = r.feed(b"402")
+    let _ = r.finish_feed()
+    assert r.status == 402 && r.other.contains("no balance") && !r.done
+}
+
+test "a very large call index is ignored" {
+    let r = Reply {}
+    let _ = r.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":4000000000,\"id\":\"a\"}]}}]}\n")
+    assert r.calls.is_empty()
+}
+
+test "the cost uses the price of the model" {
+    let u = Usage { hit: 1000000, miss: 1000000, out: 1000000 }
+    assert (u.cost(FLASH) - 1.506) < 0.0001 && u.cost(FLASH) > 1.505
+    assert (u.cost(PRO) - 5.324) < 0.0001 && u.cost(PRO) > 5.323
+}

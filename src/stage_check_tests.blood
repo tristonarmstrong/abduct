@@ -1,0 +1,15 @@
+namespace factory
+
+test "a review answer is read, also with text around it" {
+    assert read_review("{\"ok\":true,\"problems\":[]}") == .Some([])
+    assert read_review("```json\n{\"ok\": false, \"problems\": [\"a\\nb\", 3]}\n```") == .Some(["a b"])
+    assert read_review("looks fine") is .None && read_review("{}") is .None
+}
+
+test "the PR text says what failed and closes the issue" {
+    let job = Job { id: "j1", kind: "issue", repo: "a/b", number: 4, title: "t", url: "", created_at: 0 }
+    let rec = Rec { job, summary: "Cause and fix by @bob.", checks: [Step { name: "test", command: "npm run test" }, Step { name: "lint", command: "npm run lint" }], known: ["lint"] }
+    let body = pr_text(rec)
+    assert body.contains("- `npm run test`: passes") && body.contains("- `npm run lint`: fails, and it failed before this change too")
+    assert body.contains("Fixes #4") && !body.contains("@bob")
+}

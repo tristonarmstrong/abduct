@@ -1,0 +1,106 @@
+/// Stage `setup`: a clean clone, a container with the dependencies, and a baseline of the checks.
+namespace factory
+
+/// Files that tools make and that never belong to a change.
+priv const PREPARE: str = """
+    cd /work || exit 1
+    git remote remove origin 2>/dev/null
+    printf '%s\\n' __pycache__/ '*.pyc' .pytest_cache/ .mypy_cache/ .ruff_cache/ '*.egg-info/' node_modules/ .DS_Store >> .git/info/exclude
+    """
+
+/// Puts changed files back and ignores new files, so that only the work of the agent is in the patch.
+priv const SETTLE: str = """
+    cd /work || exit 1
+    git ls-files --others --exclude-standard --directory | sed 's/[][*?\\\\!# ]/\\\\&/g; s#^#/#' >> .git/info/exclude
+    git checkout --quiet -- .
+    """
+
+priv const INSTALL_SECONDS: u64 = 1200
+priv const CHECK_SECONDS: u64 = 900
+
+/// Reads the top folder of the clean clone. It does not follow symlinks.
+priv fn read_tree(dir: str) -> Tree needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    Tree {
+        names: [e.name.clone() for e in entries],
+        package_json: read_repo_file("$dir/package.json"),
+        composer_json: read_repo_file("$dir/composer.json"),
+        makefile: read_repo_file("$dir/Makefile"),
+    }
+}
+
+/// Runs a script of Factory in a container. A failure ends the job.
+priv fn must(r: Run, what: str) needs { Rig } fails { Halt } {
+    let ran = run(r)?
+    if !ran.ok() { fail Halt.Failed { why: "$what: ${last_part(ran.trouble(), 400)}" } }
+}
+
+/// The result of one check.
+pub struct CheckRun {
+    pub step: Step
+    pub ok: bool
+    pub output: str
+}
+
+/// Runs the checks in a container and shows each result. `known` checks do not block.
+pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { Rig } fails { Halt } {
+    let out: Vec<CheckRun> = []
+    let id = s.id()
+    for step in s.rec.checks.clone() {
+        s.now(if base { "Runs ${step.name} before the change" } else { "Runs ${step.name}" })
+        tell_check(id, step, "run", 0, "")
+        let r = run(command_in_box(id, name, step.command, CHECK_SECONDS))?
+        let text = if is_time_over(r.code) { "${r.text()}\n(time limit)" } else { r.text() }
+        let status = if r.ok() { "pass" } else if base || is_any(step.name, s.rec.known) || is_any(step.name, s.rec.accepted) { "known" } else { "fail" }
+        tell_check(id, step, status, r.ms, text)
+        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text })
+    }
+    out
+}
+
+pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let cfg = s.cfg.clone()
+    s.alive = false
+    s.h = History {}
+    s.rec.check_fails = 0
+    s.rec.reviews = 0
+    s.rec.quiet_turns = 0
+    s.rec.commit = ""
+    clean_job(cfg, id)?
+    std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove old messages." } }
+    ensure_box_image(cfg, id)?
+    s.now("Gets the code")
+    s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch)?
+    let plan = Plan.of(read_tree(clone_dir(cfg, id)))
+    s.rec.installs = plan.installs.clone()
+    s.rec.checks = plan.checks.clone()
+
+    let first = setup_box(cfg, id)
+    start_box(cfg, id, first, BOX_IMAGE, .Setup)?
+    must(Run { argv: ["podman", "cp", "${clone_dir(cfg, id)}/.", "$first:$WORKDIR"], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot copy the code to the box")?
+    must(in_box(id, first, PREPARE, []), "Factory cannot prepare the box")?
+    let number: u64 = 0
+    for step in s.rec.installs.clone() {
+        number += 1
+        s.now("Installs the dependencies")
+        let r = run_shown(command_in_box(id, first, step.command, INSTALL_SECONDS), "install-$number", "bash", "Installs the dependencies with ${step.name}", step.command)?
+        if !r.ok() { tell_note(id, "The dependencies did not install completely. The work continues.") }
+    }
+    must(in_box(id, first, SETTLE, []), "Factory cannot prepare the box")?
+    // The work continues in a copy that has no network. The check stage uses the same copy later.
+    must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot save the box")?
+    remove_box(id, first)?
+    start_box(cfg, id, s.box(), base_image(cfg, id), .Off)?
+
+    let checks = run_checks(mut s, s.box(), true)?
+    s.rec.known = [c.step.name.clone() for c in checks if !c.ok]
+    must(in_box(id, s.box(), SETTLE, []), "Factory cannot prepare the box")?
+    s.alive = true
+    s.h = History.load(s.messages_file())
+    s.h.add(system_message(SYSTEM))?
+    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known)))?
+    let count = s.rec.checks.len()
+    s.pass(if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" })
+    s.enter(WORK, "Reads the code")
+}

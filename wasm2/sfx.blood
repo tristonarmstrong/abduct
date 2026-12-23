@@ -1,0 +1,539 @@
+/// The alien's voice and the sounds of his UFO. Each cue is a sum of layers in a mono buffer:
+/// formant voices, bubbles, FM tones and filtered noise. `finish` adds a few early reflections
+/// (the small room), removes DC and sets the peak. The two loops are exactly periodic.
+namespace klectrfx
+
+const RATE: f32 = 48000.0
+
+/// A voice-like syllable. The pitch goes `f0` -> `f1` -> `f2`, with `f1` at `mid` (0..1). The
+/// mouth goes from formants (`a1`, `a2`) to (`b1`, `b2`). `trem` cuts the syllable into pulses.
+struct Voice {
+    at: f32
+    dur: f32
+    f0: f32
+    f1: f32
+    f2: f32
+    mid: f32
+    a1: f32
+    a2: f32
+    b1: f32
+    b2: f32
+    gain: f32
+    attack: f32
+    release: f32
+    vib_hz: f32
+    vib: f32
+    trem_hz: f32
+    trem: f32
+}
+
+/// A bubble: a sine whose pitch goes from `f0` to `f1` while it dies away.
+@derive(Copy)
+struct Bub {
+    at: f32
+    f0: f32
+    f1: f32
+    attack: f32
+    decay: f32
+    gain: f32
+}
+
+/// Band-passed noise. The center goes `c0` -> `c1` -> `c2`. `wob` moves the center at `wob_hz`.
+@derive(Copy)
+struct Air {
+    at: f32
+    dur: f32
+    c0: f32
+    c1: f32
+    c2: f32
+    q: f32
+    attack: f32
+    release: f32
+    gain: f32
+    wob_hz: f32
+    wob: f32
+}
+
+/// Two-operator FM with a slowly moving index.
+@derive(Copy)
+struct Fm {
+    at: f32
+    dur: f32
+    f0: f32
+    f1: f32
+    ratio: f32
+    i0: f32
+    i1: f32
+    attack: f32
+    release: f32
+    gain: f32
+    vib_hz: f32
+    vib: f32
+}
+
+/// The same syllable, shaped for the common case.
+priv fn say(at: f32, dur: f32, f0: f32, f1: f32, f2: f32, a1: f32, a2: f32, b1: f32, b2: f32, gain: f32) -> Voice {
+    Voice { at, dur, f0, f1, f2, mid: 0.5, a1, a2, b1, b2, gain, attack: 0.022, release: 0.05, vib_hz: 11.0, vib: 0.012, trem_hz: 0.0, trem: 0.0 }
+}
+
+priv fn add(i: u64, v: f32) needs { std.Unsafe } {
+    poke(SFX_MONO, i, peek(SFX_MONO, i) + v)
+}
+
+priv fn frames_at(seconds: f32) -> u64 { bound(seconds * RATE, 0.0, 196608.0, 0.0).to_u64() }
+
+priv fn resonance(f: f32, center: f32, width: f32) -> f32 {
+    let x = (f - center) / width
+    1.0 / (1.0 + x * x)
+}
+
+/// Raised attack and release over a layer of length `dur`.
+priv fn gate(t: f32, dur: f32, attack: f32, release: f32) -> f32 {
+    smooth(t / attack) * smooth((dur - t) / release)
+}
+
+/// Additive formant synthesis: every harmonic below 5 kHz gets the gain of the mouth shape.
+priv fn voice(n: u64, p: f32, c: Voice) needs { std.Unsafe } {
+    let start = frames_at(c.at)
+    let count = frames_at(c.dur)
+    let phase: f32 = 0.0
+    for j in 0..count {
+        let i = start + j
+        if i >= n { break }
+        let t = j.to_f32() / RATE
+        let u = t / c.dur
+        let base = if u < c.mid {
+            glide(c.f0, c.f1, smooth(u / c.mid))
+        } else {
+            glide(c.f1, c.f2, smooth((u - c.mid) / (1.0 - c.mid)))
+        }
+        let hz = base * p * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
+        phase += TAU * hz / RATE
+        if phase > TAU { phase -= TAU }
+        let m = smooth((u - 0.2) / 0.6)
+        // A small creature: the formants are a little higher than in a human mouth.
+        let form1 = 1.12 * mix(c.a1, c.b1, m)
+        let form2 = 1.12 * mix(c.a2, c.b2, m)
+        let env = gate(t, c.dur, c.attack, c.release)
+        let pulse = 1.0 - c.trem * (0.5 + 0.5 * std.f32.cos(TAU * c.trem_hz * t))
+        let twice = 2.0 * std.f32.cos(phase)
+        let before: f32 = 0.0
+        let now = sine(phase)
+        let sum: f32 = 0.0
+        let power: f32 = 0.3
+        for k in 1..24 {
+            let f = hz * k.to_f32()
+            if f > 5200.0 { break }
+            let a = (resonance(f, form1, 130.0) + 0.55 * resonance(f, form2, 200.0) + 0.10 * resonance(f, 3400.0, 420.0) + 0.05) / (0.4 + 0.6 * k.to_f32())
+            sum += a * now
+            power += a * a
+            let next = twice * now - before
+            before = now
+            now = next
+        }
+        // Keep the loudness even while harmonics cross the formants.
+        add(i, c.gain * env * pulse * sum / root(power))
+    }
+}
+
+priv fn bub(n: u64, p: f32, c: Bub) needs { std.Unsafe } {
+    let start = frames_at(c.at)
+    let phase: f32 = 0.0
+    for i in start..n {
+        let t = (i - start).to_f32() / RATE
+        let env = if t < c.attack { smooth(t / c.attack) } else { std.f32.exp(-(t - c.attack) / c.decay) }
+        if t > c.attack && env < 0.001 { break }
+        phase += TAU * p * glide(c.f0, c.f1, lo(t / (3.0 * c.decay), 1.0)) / RATE
+        if phase > TAU { phase -= TAU }
+        add(i, c.gain * env * sine(phase))
+    }
+}
+
+priv fn air(n: u64, p: f32, mut seed: u32, c: Air) needs { std.Unsafe } {
+    let start = frames_at(c.at)
+    let count = frames_at(c.dur)
+    let low: f32 = 0.0
+    let band: f32 = 0.0
+    let damp = 1.0 / c.q
+    let soft: f32 = 0.0
+    for j in 0..count {
+        let i = start + j
+        if i >= n { break }
+        let t = j.to_f32() / RATE
+        let u = t / c.dur
+        let center = if u < 0.5 { glide(c.c0, c.c1, smooth(u * 2.0)) } else { glide(c.c1, c.c2, smooth(u * 2.0 - 1.0)) }
+        let hz = bound(p * center * (1.0 + c.wob * sine(TAU * c.wob_hz * t)), 20.0, 6000.0, 500.0)
+        let k = 2.0 * sine(3.1415927 * hz / RATE)
+        let white = rng_unit(mut seed) * 2.0 - 1.0
+        low += k * band
+        let high = white - low - damp * band
+        band += k * high
+        // A second slope above the band keeps the noise soft.
+        soft += lo(1.4 * k, 0.9) * (band - soft)
+        add(i, c.gain * gate(t, c.dur, c.attack, c.release) * soft * root(damp))
+    }
+}
+
+priv fn fm(n: u64, p: f32, c: Fm) needs { std.Unsafe } {
+    let start = frames_at(c.at)
+    let count = frames_at(c.dur)
+    let carrier: f32 = 0.0
+    let modulator: f32 = 0.0
+    for j in 0..count {
+        let i = start + j
+        if i >= n { break }
+        let t = j.to_f32() / RATE
+        let u = t / c.dur
+        let hz = p * glide(c.f0, c.f1, smooth(u)) * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
+        carrier += TAU * hz / RATE
+        if carrier > TAU { carrier -= TAU }
+        modulator += TAU * hz * c.ratio / RATE
+        while modulator > TAU { modulator -= TAU }
+        let index = mix(c.i0, c.i1, smooth(u))
+        add(i, c.gain * gate(t, c.dur, c.attack, c.release) * sine(carrier + index * sine(modulator)))
+    }
+}
+
+/// A short high glint on top of a sound.
+priv fn glint(n: u64, p: f32, at: f32, f: f32, gain: f32) needs { std.Unsafe } {
+    bub(n, p, Bub { at, f0: f, f1: 1.25 * f, attack: 0.003, decay: 0.022, gain })
+}
+
+/// The eight little voice sounds: curious, happy, surprised, grumpy, giggle, hum, question, yawn.
+priv fn chirp(n: u64, p: f32, mut seed: u32, which: u32) needs { std.Unsafe } {
+    match which {
+        0 => voice(n, p, say(0.0, 0.20, 340.0, 330.0, 560.0, 370.0, 900.0, 560.0, 1500.0, 1.0)),
+        1 => {
+            voice(n, p, say(0.0, 0.09, 430.0, 560.0, 590.0, 600.0, 1800.0, 380.0, 2300.0, 0.8))
+            voice(n, p, say(0.095, 0.13, 560.0, 760.0, 700.0, 450.0, 2200.0, 360.0, 2500.0, 1.0))
+        }
+        2 => {
+            bub(n, p, Bub { at: 0.0, f0: 240.0, f1: 700.0, attack: 0.003, decay: 0.014, gain: 0.45 })
+            voice(n, p, Voice { at: 0.012, dur: 0.17, f0: 420.0, f1: 820.0, f2: 700.0, mid: 0.35, a1: 420.0, a2: 900.0, b1: 800.0, b2: 1350.0, gain: 1.0, attack: 0.012, release: 0.06, vib_hz: 0.0, vib: 0.0, trem_hz: 0.0, trem: 0.0 })
+        }
+        3 => {
+            voice(n, p, Voice { at: 0.0, dur: 0.26, f0: 215.0, f1: 185.0, f2: 150.0, mid: 0.4, a1: 300.0, a2: 750.0, b1: 520.0, b2: 950.0, gain: 1.0, attack: 0.03, release: 0.08, vib_hz: 0.0, vib: 0.0, trem_hz: 34.0, trem: 0.55 })
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.2, c0: 420.0, c1: 320.0, c2: 260.0, q: 1.2, attack: 0.02, release: 0.08, gain: 0.25, wob_hz: 0.0, wob: 0.0 })
+        }
+        4 => {
+            for k in 0..4 {
+                let step = k.to_f32()
+                let f = 640.0 - 55.0 * step
+                voice(n, p, Voice { at: 0.068 * step, dur: 0.062, f0: f * 0.88, f1: f * 1.1, f2: f * 0.96, mid: 0.5, a1: 700.0, a2: 1900.0, b1: 420.0, b2: 2300.0, gain: 1.0 - 0.14 * step, attack: 0.012, release: 0.022, vib_hz: 0.0, vib: 0.0, trem_hz: 0.0, trem: 0.0 })
+            }
+        }
+        5 => voice(n, p, Voice { at: 0.0, dur: 0.29, f0: 300.0, f1: 355.0, f2: 315.0, mid: 0.5, a1: 290.0, a2: 750.0, b1: 310.0, b2: 900.0, gain: 1.0, attack: 0.05, release: 0.09, vib_hz: 9.0, vib: 0.028, trem_hz: 0.0, trem: 0.0 }),
+        6 => {
+            voice(n, p, say(0.0, 0.09, 390.0, 380.0, 370.0, 320.0, 800.0, 520.0, 1100.0, 0.7))
+            voice(n, p, say(0.105, 0.17, 430.0, 450.0, 720.0, 520.0, 1800.0, 340.0, 2500.0, 1.0))
+        }
+        _ => {
+            voice(n, p, Voice { at: 0.0, dur: 0.30, f0: 320.0, f1: 500.0, f2: 210.0, mid: 0.4, a1: 380.0, a2: 900.0, b1: 780.0, b2: 1250.0, gain: 1.0, attack: 0.07, release: 0.11, vib_hz: 6.0, vib: 0.02, trem_hz: 0.0, trem: 0.0 })
+            air(n, p, mut seed, Air { at: 0.02, dur: 0.27, c0: 700.0, c1: 1500.0, c2: 600.0, q: 1.0, attack: 0.09, release: 0.12, gain: 0.3, wob_hz: 0.0, wob: 0.0 })
+        }
+    }
+}
+
+priv fn one_shot(kind: u32, n: u64, p: f32, mut seed: u32, variant: u32) needs { std.Unsafe } {
+    match kind {
+        // tick: a tiny wet touch.
+        0 => {
+            bub(n, p, Bub { at: 0.0, f0: 900.0, f1: 1700.0, attack: 0.0015, decay: 0.0030, gain: 1.0 })
+            bub(n, p, Bub { at: 0.0, f0: 320.0, f1: 240.0, attack: 0.001, decay: 0.0035, gain: 0.5 })
+        }
+        // take: suction that rises, then a soft plop and a small "mm!".
+        1 => {
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.54, c0: 260.0, c1: 850.0, c2: 2900.0, q: 3.0, attack: 0.36, release: 0.06, gain: 0.9, wob_hz: 13.0, wob: 0.12 })
+            fm(n, p, Fm { at: 0.02, dur: 0.50, f0: 130.0, f1: 620.0, ratio: 1.5, i0: 0.4, i1: 1.8, attack: 0.30, release: 0.05, gain: 0.30, vib_hz: 14.0, vib: 0.03 })
+            bub(n, p, Bub { at: 0.52, f0: 300.0, f1: 95.0, attack: 0.004, decay: 0.040, gain: 1.5 })
+            bub(n, p, Bub { at: 0.555, f0: 380.0, f1: 1000.0, attack: 0.004, decay: 0.020, gain: 0.7 })
+            glint(n, p, 0.60, 1500.0, 0.10)
+        }
+        // pop: one bubble.
+        2 => {
+            bub(n, p, Bub { at: 0.0, f0: 380.0, f1: 1150.0, attack: 0.004, decay: 0.012, gain: 1.0 })
+            bub(n, p, Bub { at: 0.0, f0: 190.0, f1: 150.0, attack: 0.002, decay: 0.009, gain: 0.35 })
+        }
+        // pass: a chime of two bubbles.
+        3 => {
+            bub(n, p, Bub { at: 0.0, f0: 610.0, f1: 660.0, attack: 0.004, decay: 0.045, gain: 0.8 })
+            bub(n, p, Bub { at: 0.0, f0: 300.0, f1: 660.0, attack: 0.003, decay: 0.012, gain: 0.35 })
+            bub(n, p, Bub { at: 0.085, f0: 915.0, f1: 990.0, attack: 0.004, decay: 0.038, gain: 1.0 })
+            bub(n, p, Bub { at: 0.085, f0: 450.0, f1: 990.0, attack: 0.003, decay: 0.012, gain: 0.35 })
+            bub(n, p, Bub { at: 0.085, f0: 1830.0, f1: 1980.0, attack: 0.004, decay: 0.025, gain: 0.12 })
+        }
+        // call: "oo-ip?"
+        4 => {
+            voice(n, p, Voice { at: 0.0, dur: 0.27, f0: 300.0, f1: 390.0, f2: 360.0, mid: 0.6, a1: 350.0, a2: 750.0, b1: 420.0, b2: 1000.0, gain: 0.85, attack: 0.04, release: 0.07, vib_hz: 9.0, vib: 0.018, trem_hz: 0.0, trem: 0.0 })
+            voice(n, p, Voice { at: 0.33, dur: 0.21, f0: 420.0, f1: 500.0, f2: 800.0, mid: 0.4, a1: 420.0, a2: 1900.0, b1: 330.0, b2: 2500.0, gain: 1.0, attack: 0.018, release: 0.035, vib_hz: 0.0, vib: 0.0, trem_hz: 0.0, trem: 0.0 })
+            bub(n, p, Bub { at: 0.545, f0: 520.0, f1: 1100.0, attack: 0.003, decay: 0.012, gain: 0.3 })
+        }
+        // done: three happy chirps over a warm low swell.
+        5 => {
+            voice(n, p, say(0.02, 0.14, 392.0, 494.0, 520.0, 420.0, 900.0, 650.0, 1700.0, 0.75))
+            voice(n, p, say(0.20, 0.14, 494.0, 620.0, 640.0, 500.0, 1500.0, 400.0, 2300.0, 0.85))
+            voice(n, p, Voice { at: 0.40, dur: 0.34, f0: 600.0, f1: 800.0, f2: 740.0, mid: 0.35, a1: 700.0, a2: 1700.0, b1: 360.0, b2: 2400.0, gain: 1.0, attack: 0.025, release: 0.16, vib_hz: 9.0, vib: 0.03, trem_hz: 0.0, trem: 0.0 })
+            fm(n, p, Fm { at: 0.05, dur: 1.12, f0: 98.0, f1: 98.0, ratio: 2.0, i0: 0.2, i1: 1.1, attack: 0.35, release: 0.55, gain: 0.34, vib_hz: 4.0, vib: 0.004 })
+            fm(n, p, Fm { at: 0.20, dur: 0.97, f0: 147.0, f1: 147.5, ratio: 1.0, i0: 0.8, i1: 0.3, attack: 0.40, release: 0.50, gain: 0.24, vib_hz: 5.0, vib: 0.005 })
+            fm(n, p, Fm { at: 0.40, dur: 0.77, f0: 246.9, f1: 247.0, ratio: 1.0, i0: 0.5, i1: 0.1, attack: 0.30, release: 0.40, gain: 0.14, vib_hz: 5.0, vib: 0.006 })
+            glint(n, p, 0.70, 1568.0, 0.10)
+            glint(n, p, 0.80, 2093.0, 0.07)
+        }
+        // fail: "wuh-oh".
+        6 => {
+            voice(n, p, Voice { at: 0.0, dur: 0.17, f0: 330.0, f1: 345.0, f2: 310.0, mid: 0.5, a1: 300.0, a2: 650.0, b1: 640.0, b2: 1150.0, gain: 0.9, attack: 0.035, release: 0.04, vib_hz: 0.0, vib: 0.0, trem_hz: 0.0, trem: 0.0 })
+            voice(n, p, Voice { at: 0.21, dur: 0.29, f0: 250.0, f1: 215.0, f2: 150.0, mid: 0.4, a1: 530.0, a2: 1000.0, b1: 350.0, b2: 750.0, gain: 1.0, attack: 0.03, release: 0.14, vib_hz: 7.0, vib: 0.025, trem_hz: 0.0, trem: 0.0 })
+        }
+        // press: a soft push into gel.
+        7 => {
+            bub(n, p, Bub { at: 0.0, f0: 210.0, f1: 105.0, attack: 0.002, decay: 0.010, gain: 1.0 })
+            bub(n, p, Bub { at: 0.004, f0: 460.0, f1: 820.0, attack: 0.002, decay: 0.006, gain: 0.3 })
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.030, c0: 1800.0, c1: 1100.0, c2: 700.0, q: 1.4, attack: 0.001, release: 0.02, gain: 0.35, wob_hz: 0.0, wob: 0.0 })
+        }
+        8 => chirp(n, p, mut seed, variant % 8),
+        // whoosh: the UFO flies by.
+        9 => {
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.50, c0: 350.0, c1: 1500.0, c2: 420.0, q: 2.0, attack: 0.22, release: 0.24, gain: 1.2, wob_hz: 11.0, wob: 0.22 })
+            fm(n, p, Fm { at: 0.0, dur: 0.50, f0: 390.0, f1: 250.0, ratio: 0.5, i0: 0.7, i1: 1.3, attack: 0.22, release: 0.24, gain: 0.45, vib_hz: 10.0, vib: 0.07 })
+        }
+        // blub: goo that moves.
+        10 => {
+            bub(n, p, Bub { at: 0.0, f0: 130.0, f1: 330.0, attack: 0.008, decay: 0.026, gain: 1.0 })
+            bub(n, p, Bub { at: 0.045, f0: 210.0, f1: 520.0, attack: 0.006, decay: 0.014, gain: 0.5 })
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.09, c0: 500.0, c1: 350.0, c2: 260.0, q: 2.0, attack: 0.01, release: 0.05, gain: 0.18, wob_hz: 0.0, wob: 0.0 })
+        }
+        // sleep: a breath in and a longer breath out with a small hum.
+        _ => {
+            air(n, p, mut seed, Air { at: 0.0, dur: 0.58, c0: 420.0, c1: 720.0, c2: 850.0, q: 1.1, attack: 0.34, release: 0.20, gain: 0.55, wob_hz: 0.0, wob: 0.0 })
+            air(n, p, mut seed, Air { at: 0.66, dur: 0.72, c0: 640.0, c1: 430.0, c2: 260.0, q: 1.1, attack: 0.18, release: 0.45, gain: 0.8, wob_hz: 0.0, wob: 0.0 })
+            voice(n, p, Voice { at: 0.70, dur: 0.62, f0: 215.0, f1: 195.0, f2: 170.0, mid: 0.4, a1: 280.0, a2: 700.0, b1: 260.0, b2: 620.0, gain: 0.22, attack: 0.2, release: 0.35, vib_hz: 5.0, vib: 0.012, trem_hz: 0.0, trem: 0.0 })
+        }
+    }
+}
+
+// ---- Loops ----
+// Every partial does a whole number of periods in the loop, so the wrap has no seam.
+
+/// Phase of an oscillator with `cycles` whole periods in `n` frames, exact at frame `i`.
+priv fn turn(i: u64, cycles: u64, n: u64) -> f32 {
+    TAU * ((i * cycles) % n).to_f32() / n.to_f32()
+}
+
+priv fn partial(n: u64, cycles: u64, index: f32, ratio: u64, breathe: u64, depth: f32, gain: f32) needs { std.Unsafe } {
+    for i in 0..n {
+        let lfo = sine(turn(i, breathe, n))
+        let car = turn(i, cycles, n)
+        let md = turn(i, cycles * ratio, n)
+        add(i, gain * (1.0 - depth + depth * lfo) * sine(car + index * (0.7 + 0.3 * lfo) * sine(md)))
+    }
+}
+
+/// Periodic noise: the generator restarts each period, and one period warms the filter up.
+priv fn loop_air(n: u64, first: u32, hz: f32, q: f32, breathe: u64, gain: f32) needs { std.Unsafe } {
+    let low: f32 = 0.0
+    let band: f32 = 0.0
+    let damp = 1.0 / q
+    let soft: f32 = 0.0
+    for pass in 0..2 {
+        let seed = first
+        for i in 0..n {
+            let lfo = sine(turn(i, breathe, n))
+            let k = 2.0 * sine(3.1415927 * hz * (1.0 + 0.3 * lfo) / RATE)
+            let white = rng_unit(mut seed) * 2.0 - 1.0
+            low += k * band
+            let high = white - low - damp * band
+            band += k * high
+            soft += lo(1.4 * k, 0.9) * (band - soft)
+            if pass == 1 { add(i, gain * (0.7 + 0.3 * lfo) * soft * root(damp)) }
+        }
+    }
+}
+
+/// A bubble inside a loop: it wraps around the end.
+priv fn loop_bub(n: u64, at: f32, f0: f32, f1: f32, decay: f32, gain: f32) needs { std.Unsafe } {
+    let start = frames_at(at)
+    let phase: f32 = 0.0
+    let count = frames_at(8.0 * decay)
+    for j in 0..count {
+        let t = j.to_f32() / RATE
+        let env = smooth(t / 0.008) * std.f32.exp(-t / decay) * smooth((8.0 * decay - t) / decay)
+        phase += TAU * glide(f0, f1, lo(t / (3.0 * decay), 1.0)) / RATE
+        if phase > TAU { phase -= TAU }
+        add((start + j) % n, gain * env * sine(phase))
+    }
+}
+
+/// Cycles of `hz` that fit the loop.
+priv fn whole(hz: f32, n: u64) -> u64 { (hz * n.to_f32() / RATE + 0.5).to_u64() }
+
+priv fn looped(kind: u32, n: u64, p: f32, mut seed: u32) needs { std.Unsafe } {
+    if kind == 12 {
+        // beam: a soft shimmering pull with little bubbles that rise in it.
+        partial(n, whole(196.0 * p, n), 1.2, 2, 3, 0.22, 0.55)
+        partial(n, whole(294.0 * p, n), 0.9, 1, 5, 0.35, 0.30)
+        partial(n, whole(392.0 * p, n) + 7, 0.6, 1, 14, 0.45, 0.18)
+        partial(n, whole(587.0 * p, n), 0.4, 1, 9, 0.5, 0.07)
+        loop_air(n, seed, 1100.0 * p, 2.5, 4, 0.30)
+        for k in 0..14 {
+            let at = k.to_f32() * 0.1428 + 0.05 * rng_unit(mut seed)
+            let f = (320.0 + 420.0 * rng_unit(mut seed)) * p
+            loop_bub(n, at, f, 2.1 * f, 0.018, 0.10 + 0.10 * rng_unit(mut seed))
+        }
+    } else {
+        // hum: a low warm drone whose two voices beat slowly.
+        partial(n, whole(110.0 * p, n), 0.8, 1, 1, 0.15, 0.70)
+        partial(n, whole(110.0 * p, n) + 3, 0.5, 2, 2, 0.20, 0.35)
+        partial(n, whole(165.0 * p, n), 0.6, 1, 3, 0.35, 0.22)
+        partial(n, whole(330.0 * p, n) + 2, 0.9, 1, 7, 0.60, 0.05)
+        loop_air(n, seed, 420.0 * p, 1.4, 2, 0.07)
+    }
+}
+
+/// Cue length in frames. 0 for an unknown kind.
+priv fn cue_frames(kind: u32, variant: u32) -> u64 {
+    match kind {
+        0 => 960,
+        1 => 33600,
+        2 => 3360,
+        3 => 10560,
+        4 => 31200,
+        5 => 57600,
+        6 => 24000,
+        7 => 2160,
+        8 => match variant % 8 {
+            0 => 11040,
+            1 => 12000,
+            2 => 9600,
+            3 => 13440,
+            4 => 13920,
+            5 => 14400,
+            6 => 14400,
+            _ => 14400,
+        },
+        9 => 24000,
+        10 => 5760,
+        11 => 67200,
+        12 => 96000,
+        13 => 192000,
+        _ => 0,
+    }
+}
+
+priv fn cue_peak(kind: u32) -> f32 {
+    match kind {
+        0 => 0.12,
+        1 => 0.42,
+        2 => 0.12,
+        3 => 0.30,
+        4 => 0.40,
+        5 => 0.43,
+        6 => 0.36,
+        7 => 0.22,
+        8 => 0.34,
+        9 => 0.30,
+        10 => 0.24,
+        11 => 0.14,
+        12 => 0.20,
+        _ => 0.08,
+    }
+}
+
+priv fn variant_pitch(variant: u32) -> f32 {
+    match variant % 8 {
+        0 => 1.0,
+        1 => 0.955,
+        2 => 1.045,
+        3 => 0.925,
+        4 => 1.075,
+        5 => 0.975,
+        6 => 1.025,
+        _ => 1.10,
+    }
+}
+
+/// Lowpass and DC block, then the room, then offset removal and the peak.
+priv fn finish(kind: u32, n: u64, peak: f32, cyclic: bool) needs { std.Unsafe } {
+    if !cyclic {
+        let soft: f32 = 0.0
+        let prev_in: f32 = 0.0
+        let prev_out: f32 = 0.0
+        for i in 0..n {
+            soft += 0.7 * (peek(SFX_MONO, i) - soft)
+            prev_out = soft - prev_in + 0.996 * prev_out
+            prev_in = soft
+            poke(SFX_MONO, i, prev_out * fade(i, n))
+        }
+    }
+    // Early reflections. In a loop they wrap around, so they keep the period.
+    let wet: f32 = if kind == 0 || kind == 7 { 0.5 } else { 1.0 }
+    for i in 0..n {
+        let dry = peek(SFX_MONO, i)
+        let l = dry + wet * (0.22 * echo(i, 331, n, cyclic) - 0.13 * echo(i, 887, n, cyclic) + 0.09 * echo(i, 1553, n, cyclic))
+        let r = dry + wet * (0.20 * echo(i, 449, n, cyclic) - 0.14 * echo(i, 1109, n, cyclic) + 0.08 * echo(i, 1867, n, cyclic))
+        // The UFO passes from left to right.
+        let side: f32 = if kind == 9 { i.to_f32() / n.to_f32() - 0.5 } else { 0.0 }
+        poke(SFX_OUT, i * 2, l * (1.0 - 0.9 * side))
+        poke(SFX_OUT, i * 2 + 1, r * (1.0 + 0.9 * side))
+    }
+    let top: f32 = 0.000001
+    for ch in 0..2 {
+        let sum: f32 = 0.0
+        let weight: f32 = 0.0
+        for i in 0..n {
+            let w: f32 = if cyclic { 1.0 } else { fade(i, n) }
+            if !cyclic { poke(SFX_OUT, i * 2 + ch, peek(SFX_OUT, i * 2 + ch) * w) }
+            sum += peek(SFX_OUT, i * 2 + ch)
+            weight += w
+        }
+        let offset = sum / hi(weight, 1.0)
+        for i in 0..n {
+            let w: f32 = if cyclic { 1.0 } else { fade(i, n) }
+            let y = peek(SFX_OUT, i * 2 + ch) - offset * w
+            poke(SFX_OUT, i * 2 + ch, y)
+            top = hi(top, mag(y))
+        }
+    }
+    let scale = peak / top
+    for i in 0..n * 2 { poke(SFX_OUT, i, bound(peek(SFX_OUT, i) * scale, -peak, peak, 0.0)) }
+}
+
+priv fn echo(i: u64, delay: u64, n: u64, cyclic: bool) -> f32 needs { std.Unsafe } {
+    if i >= delay {
+        peek(SFX_MONO, i - delay)
+    } else if cyclic {
+        peek(SFX_MONO, i + n - delay)
+    } else {
+        0.0
+    }
+}
+
+/// Zero at both ends.
+priv fn fade(i: u64, n: u64) -> f32 {
+    let head = smooth(i.to_f32() / 32.0)
+    let tail = smooth((n - 1 - i).to_f32() / hi(n.to_f32() * 0.12, 96.0))
+    head * tail
+}
+
+/// Renders cue `kind` as interleaved stereo f32 at 48 kHz at `sfx_ptr()`. Returns the frames.
+@export("sfx_render")
+pub fn sfx_render(kind: u32, variant: u32) -> u32 {
+    let n = cue_frames(kind, variant)
+    if n == 0 { return 0 }
+    let cyclic = kind == 12 || kind == 13
+    provide { std.Unsafe } {
+        for i in 0..n { poke(SFX_MONO, i, 0.0) }
+        let seed: u32 = 0x9E3779B9 ^ (kind * 7919 + variant % 8 * 104729 + 1)
+        // The chirp variants differ by themselves. Later groups of eight shift their pitch.
+        let p = if kind == 8 { variant_pitch(variant / 8) } else { variant_pitch(variant) }
+        if cyclic {
+            looped(kind, n, p, mut seed)
+        } else {
+            one_shot(kind, n, p, mut seed, variant)
+        }
+        finish(kind, n, cue_peak(kind), cyclic)
+    }
+    n.to_u32()
+}
+
+@export("sfx_ptr")
+pub fn sfx_ptr() -> u32 { SFX_OUT.to_u32() }

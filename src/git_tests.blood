@@ -1,0 +1,14 @@
+namespace factory
+
+test "a branch name comes from the title" {
+    assert slug_of("Fix: the  parser `crashes`!") == "fix-the-parser-crashes"
+    assert slug_of("日本") == "change"
+    assert slug_of("aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeee").len() <= 40
+}
+
+test "strange branch names are refused" {
+    assert is_branch_name("feature/x-1")
+    for s in ["", "-x", "a..b", "a b", "a:b", "a/", "a@{1}", "a\nb"] {
+        assert !is_branch_name(s)
+    }
+}

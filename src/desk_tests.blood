@@ -1,0 +1,65 @@
+namespace factory
+
+priv const LINK: Link = Link { kind: .Issue, repo: "a/b", number: 4 }
+
+fn test_config() -> Config {
+    Config { home: "/d/f", config_dir: "/c/f", port: 4666, model_url: "", gh: "gh", web: "", box_dir: "", open_ui: false }
+}
+
+test "a dropped link becomes one job, and the worker gets it one time" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let first = Desk.add(LINK)
+        assert first.contains("\"id\":\"j1\"") && first.contains("\"started_at\":null")
+        assert Desk.add(LINK) == first
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        assert rec.job.status == WORKING
+        assert Desk.take() is .None
+    }
+}
+
+test "a card waits for an answer and then the job continues first" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let _ = Desk.add(LINK)
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        let card = Card { kind: "question", title: "Which?", options: [Choice { id: "a", label: "A" }] }
+        Desk.open_card(mut rec, card, FOR_ASK)
+        assert rec.job.status == WAITING
+        let .Some(open) = rec.card else { fail NotFound {} }
+        assert Desk.reply(open.id, "z", "").is_err()
+        assert Desk.reply("c99", "a", "").is_err()
+        assert Desk.reply(open.id, "a", "").is_ok()
+        assert Desk.reply(open.id, "a", "").is_err()
+        let .Some(next) = Desk.take() else { fail NotFound {} }
+        assert next.job.id == "j1" && next.asked == FOR_ASK
+        let .Some(answer) = next.answer else { fail NotFound {} }
+        assert answer.choice == "a"
+    }
+}
+
+test "a missing key opens a card and the key never goes to the state" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        assert Desk.state_json().contains("\"kind\":\"key\"") && Desk.state_json().contains("\"model\":false")
+        assert Desk.reply("c1", "text", "bad key").is_err()
+        assert Desk.reply("c1", "text", "sk-1234567890").is_ok()
+        assert Desk.key() == "sk-1234567890"
+        assert Desk.state_json().contains("\"inbox\":[]") && Desk.state_json().contains("\"model\":true")
+        assert !Desk.state_json().contains("sk-1234")
+    }
+}
+
+test "stop ends a queued job at once and tells the worker about a job that works" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let _ = Desk.add(LINK)
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        assert Desk.stop("j2") && Desk.take_trash() == ["j2"]
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        assert Desk.halted("j1") is .None
+        assert Desk.stop("j1")
+        assert Desk.halted("j1") is .Some(.Stopped)
+        rec.job.status = STOPPED
+        Desk.save(rec)
+        assert Desk.halted("j1") is .None
+        assert Desk.open_jobs().is_empty() && !Desk.stop("j9")
+    }
+}

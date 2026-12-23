@@ -1,0 +1,169 @@
+/// The tools of the agent. The model writes the arguments, so each one is checked.
+namespace factory
+
+/// A call with good arguments.
+@derive(std.Eq, std.Show)
+pub enum Tool {
+    Bash { command: str, seconds: u64 }
+    Read { path: str, start: u64, end: u64 }
+    Edit { path: str, old: str, new: str }
+    Ask { question: str, options: Vec<str>, recommended: u64, why: str }
+    Done { title: str, summary: str }
+}
+
+/// Bad arguments. `message` goes back to the model.
+pub struct BadCall { message: str }
+
+pub const MAX_RESULT: u64 = 12_000
+priv const DEFAULT_SECONDS: u64 = 120
+priv const MAX_SECONDS: u64 = 600
+priv const DEFAULT_LINES: u64 = 400
+
+priv fn need(v: std.json.Value, key: str) -> str fails { BadCall } {
+    let .Some(field) = v.get_view(key) else { fail BadCall { message: "The argument $key is missing." } }
+    let .Some(text) = field.as_str() else { fail BadCall { message: "The argument $key must be a string." } }
+    text
+}
+
+/// A number, also when the model wrote it as text.
+priv fn number_at(v: std.json.Value, key: str, default: u64) -> u64 {
+    let .Some(field) = v.get_view(key) else { return default }
+    if field.as_u64() is .Some(n) { return n }
+    if field.as_str() is .Some(s) { return std.num.parse_u64(s.trim()) ?? default }
+    default
+}
+
+/// The path from /work. A path that leaves /work fails.
+pub fn repo_path(path: str) -> str fails { BadCall } {
+    let p = path.trim()
+    if p.starts_with("/work/") { p = p[6..].clone() }
+    while p.starts_with("./") { p = p[2..].clone() }
+    if !is_safe_path(p) { fail BadCall { message: "The path must be a file in /work, and not in .git." } }
+    p
+}
+
+pub fn Tool.of(call: Call) -> Tool fails { BadCall } {
+    let v = std.json.Value.parse(if call.args.trim() == "" { "{}" } else { call.args }) catch {
+        std.json.Bad { .. } => fail BadCall { message: "The arguments are not valid JSON. Send the call again with valid JSON." }
+    }
+    if !v.is_object() { fail BadCall { message: "The arguments must be a JSON object." } }
+    match call.name {
+        "bash" => {
+            let command = need(v, "command")?
+            if command.trim() == "" { fail BadCall { message: "The command is empty." } }
+            if command.contains("\0") { fail BadCall { message: "The command has a NUL character." } }
+            .Bash { command, seconds: std.num.clamp(number_at(v, "timeout_s", DEFAULT_SECONDS), 1, MAX_SECONDS) }
+        }
+        "read" => {
+            let start = std.num.max(number_at(v, "start", 1), 1)
+            .Read { path: repo_path(need(v, "path")?)?, start, end: std.num.max(number_at(v, "end", std.num.min(start, 100_000_000) + DEFAULT_LINES - 1), start) }
+        }
+        "edit" => .Edit { path: repo_path(need(v, "path")?)?, old: need(v, "old")?, new: need(v, "new")? }
+        "ask" => ask_of(v)?
+        "done" => {
+            let title = one_line(need(v, "title")?)
+            if title == "" { fail BadCall { message: "The title is empty." } }
+            .Done { title: first_part(title, 100), summary: first_part(need(v, "summary")?.trim(), 3000) }
+        }
+        _ => fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read, edit, ask or done." }
+    }
+}
+
+pub fn one_line(s: str) -> str {
+    let out = s.replace("\r", " ").replace("\n", " ").trim()
+    while out.contains("  ") { out = out.replace("  ", " ") }
+    out
+}
+
+priv fn ask_of(v: std.json.Value) -> Tool fails { BadCall } {
+    let options: Vec<str> = []
+    if v.get_view("options") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(o) = list.at_view(i) else { continue }
+            if o.as_str() is .Some(s) && s.trim() != "" { options.push(first_part(one_line(s), 200)) }
+        }
+    }
+    if options.len() < 2 || options.len() > 4 { fail BadCall { message: "options must have 2 to 4 strings." } }
+    let wanted = one_line(str_at(v, "recommended"))
+    let recommended: u64 = 0
+    for i in 0..options.len() {
+        if options[i] == wanted { recommended = i }
+    }
+    .Ask { question: first_part(one_line(need(v, "question")?), 300), options, recommended, why: first_part(str_at(v, "why"), 1500) }
+}
+
+priv const LOOKS: [str; 11] = ["rg", "grep", "ls", "cat", "find", "sed", "head", "tail", "tree", "wc", "pwd"]
+
+/// One short sentence for the user about a command.
+pub fn title_of(command: str) -> str {
+    let c = command.trim()
+    if c.starts_with("cd ") && c.contains("&& ") { c = c[(c.find("&& ") ?? 0) + 3..].clone() }
+    let word = c.split(" ")[0].clone()
+    if is_any(word, LOOKS) {
+        "Looks through the code"
+    } else if word == "git" {
+        "Looks at the history"
+    } else if c.contains("test") {
+        "Runs the tests"
+    } else if c.contains("lint") {
+        "Runs the linter"
+    } else if c.contains("build") || word == "make" {
+        "Builds the project"
+    } else {
+        "Runs a command"
+    }
+}
+
+// Work in the box
+
+priv const READ_FILE: str = """
+    cd /work || exit 1
+    if [ -d "$$1" ]; then echo "This is a folder:"; ls -Ap -- "$$1"; exit 0; fi
+    [ -f "$$1" ] || { echo "There is no file $$1"; exit 1; }
+    awk -v s="$$2" -v e="$$3" 'NR >= s && NR <= e { printf "%d\\t%s\\n", NR, $$0 } END { if (NR > e) printf "... the file has %d lines\\n", NR }' < "$$1"
+    """
+
+priv const GET_FILE: str = """
+    cd /work && [ -f "$$1" ] && cat -- "$$1"
+    """
+
+priv const PUT_FILE: str = """
+    cd /work && mkdir -p -- "$$(dirname -- "$$1")" && cat > "$$1"
+    """
+
+priv const MAX_FILE: u64 = 2_000_000
+
+/// Does the edit and gives the diff.
+pub fn edit_file(job: str, name: str, path: str, old: str, new: str) -> LineDiff needs { Rig } fails { Halt, BadCall } {
+    let got = run(Run { keep: MAX_FILE, ..in_box(job, name, GET_FILE, [path.clone()]) })?
+    if got.cut { fail BadCall { message: "The file is too large for edit. Use bash." } }
+    let before = if got.ok() { got.text() } else { "" }
+    let after = if old == "" {
+        if before != "" { fail BadCall { message: "The file exists. Give the text to replace in old." } }
+        new.clone()
+    } else {
+        if !got.ok() { fail BadCall { message: "There is no file $path." } }
+        if !std.bytes.is_valid_utf8(got.out.view_of()) { fail BadCall { message: "The file is not UTF-8 text. Use bash." } }
+        replace_once(before, old, new)?
+    }
+    let put = run(Run { stdin: std.bytes.of_str(after), ..in_box(job, name, PUT_FILE, [path.clone()]) })?
+    if !put.ok() { fail BadCall { message: "The file cannot be written: ${put.trouble()}" } }
+    LineDiff.of(before, after)
+}
+
+/// Replaces `old`, which must be in `text` exactly one time.
+pub fn replace_once(text: str, old: str, new: str) -> str fails { BadCall } {
+    let at = text.find(old) catch {
+        NotFound { .. } => fail BadCall { message: "old is not in the file. Read the file and copy the text exactly, with its spaces." }
+    }
+    if (try text.find_from(old, at + 1)).is_ok() { fail BadCall { message: "old is in the file more than one time. Add more lines to make it unique." } }
+    let out = text[..at].clone()
+    out.push(new)
+    out.push(text[at + old.len()..])
+    out
+}
+
+/// Reads lines of a file, with line numbers.
+pub fn read_file(job: str, name: str, path: str, start: u64, end: u64) -> Ran needs { Rig } fails { Halt } {
+    run(Run { merge: true, keep: 200_000, ..in_box(job, name, READ_FILE, [path.clone(), "$start", "$end"]) })?
+}

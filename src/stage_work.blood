@@ -1,0 +1,177 @@
+/// Stage `work`: the agent loop. One model answer, then its tool calls, until it calls `done`.
+namespace factory
+
+priv const MAX_QUIET: u64 = 2
+priv const SAME_REMIND: u64 = 3
+priv const SAME_STOP: u64 = 5
+
+pub fn stage_work(mut s: Shift) needs { Rig } fails { Halt } {
+    if !s.wake_box()? { return }
+    while s.rec.job.stage == WORK {
+        let from = std.sys.Clock.now()
+        check_halt(s.rec.job.id)?
+        if s.h.pending.is_empty() {
+            before_turn(mut s)?
+            turn(mut s)?
+        } else {
+            let call = s.h.pending[0].clone()
+            do_call(mut s, call)?
+        }
+        s.rec.work_ms += (std.sys.Clock.now() - from) / 1_000_000
+        s.save()
+    }
+}
+
+/// Reads the answers to cards about the loop, and opens such a card if a limit is reached.
+priv fn before_turn(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_BALANCE)
+    if take_answer(mut s.rec, FOR_BUDGET) is .Some(_) {
+        s.rec.max_turns = s.rec.job.turns + LIMIT_TURNS
+        s.rec.max_cost = s.rec.job.cost_usd + LIMIT_COST
+        s.rec.max_ms = s.rec.work_ms + LIMIT_MS
+    }
+    if take_answer(mut s.rec, FOR_STUCK) is .Some(a) {
+        s.rec.quiet_turns = 0
+        s.h.add(user_message(if a.text != "" { "The user says: ${a.text}" } else { "Continue. Try a different way to solve the problem. Call done when the work is complete." }))?
+    }
+    let limit = if s.rec.job.turns >= s.rec.max_turns {
+        "${s.rec.job.turns} steps"
+    } else if s.rec.job.cost_usd >= s.rec.max_cost {
+        "${std.text.fmt_f64_fixed(s.rec.job.cost_usd, 2)} USD"
+    } else if s.rec.work_ms >= s.rec.max_ms {
+        "${s.rec.work_ms / 60_000} minutes"
+    } else {
+        ""
+    }
+    if limit != "" {
+        ask_user(mut s.rec, Card {
+            kind: "budget", title: "The job used $limit. Continue?", body: "The job reached its limit. It can continue with the same limit again.",
+            options: [option("more", "Continue"), option("stop", "Stop the job")],
+        }, FOR_BUDGET)?
+    }
+    if s.h.same >= SAME_STOP { ask_stuck(mut s, "The agent does the same step again and again.")? }
+    if s.h.model_spoke_last {
+        s.rec.quiet_turns += 1
+        if s.rec.quiet_turns > MAX_QUIET { ask_stuck(mut s, "The agent stopped, but it did not say that the work is complete.")? }
+        s.h.add(user_message("You did not call a tool. Continue the work with the tools. Call done when the work is complete, or ask when you need a decision."))?
+    }
+}
+
+priv fn ask_stuck(mut s: Shift, body: str) needs { Rig } fails { Halt } {
+    ask_user(mut s.rec, Card {
+        kind: "trouble", title: "The agent is stuck", body: body.clone(), evidence: "",
+        options: [option("again", "Let it try again"), option("stop", "Stop the job")],
+        input: .Some(Input { label: "Advice for the agent", placeholder: "Optional" }),
+    }, FOR_STUCK)?
+}
+
+priv fn turn(mut s: Shift) needs { Rig } fails { Halt } {
+    s.now("Thinks")
+    let model = if s.rec.check_fails >= 2 { PRO } else { FLASH }
+    let r = ask_model(mut s.rec, model, s.h.lines, TOOLS)?
+    s.rec.job.turns += 1
+    if r.content.trim() != "" { tell_say(s.rec.job.id, r.content.trim()) }
+    if !r.calls.is_empty() { s.rec.quiet_turns = 0 }
+    s.h.add(assistant_message(r))?
+}
+
+priv fn do_call(mut s: Shift, call: Call) needs { Rig } fails { Halt } {
+    let tool = Tool.of(call) catch {
+        BadCall { message } => {
+            tell_tool(s.rec.job.id, call.id, call.name, "Makes a call that is not valid", first_part(call.args, 300))
+            tell_end(s.rec.job.id, call.id, false, 0, message)
+            s.finish_call(call, "Error: $message")?
+            return
+        }
+    }
+    match tool {
+        .Bash { command, seconds } => do_bash(mut s, call, command, seconds)?
+        .Read { path, start, end } => do_read(mut s, call, path, start, end)?
+        .Edit { path, old, new } => do_edit(mut s, call, path, old, new)?
+        .Ask { question, options, recommended, why } => do_ask(mut s, call, question, options, recommended, why)?
+        .Done { title, summary } => {
+            s.rec.title = title.clone()
+            s.rec.summary = summary.clone()
+            s.pass("")
+            s.enter(CHECK, "Checks the change")
+        }
+    }
+}
+
+/// Gives a result to the model, with a reminder if it repeats itself.
+pub fn Shift.finish_call(mut s: Shift, call: Call, text: str) needs { std.sys.Fs } fails { Halt } {
+    let out = head_and_tail(text, MAX_RESULT)
+    if s.h.same >= SAME_REMIND { out.push("\n(You made this same call ${s.h.same} times. Do something different.)") }
+    s.h.answer(call, out)?
+}
+
+priv fn do_bash(mut s: Shift, call: Call, command: str, seconds: u64) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let title = title_of(command)
+    s.now(title)
+    tell_tool(id, call.id, "bash", title, command)
+    let r = run_output(command_in_box(id, s.box(), command, seconds), call.id)?
+    let output = std.text.from_utf8_lossy(r.out.view_of())
+    tell_end(id, call.id, r.ok(), r.ms, output)
+    let status = if r.timed_out || is_time_over(r.code) { "The command did not end in $seconds seconds. It was stopped." } else { "exit code ${r.code}" }
+    refresh_patch(mut s)?
+    s.finish_call(call, "$status\n$output")?
+}
+
+priv fn do_read(mut s: Shift, call: Call, path: str, start: u64, end: u64) needs { Rig } fails { Halt } {
+    let id = s.id()
+    s.now("Reads $path")
+    tell_tool(id, call.id, "read", "Reads $path", path)
+    let r = read_file(id, s.box(), path, start, end)?
+    tell_end(id, call.id, r.ok(), r.ms, r.text())
+    s.finish_call(call, if r.text() == "" { "(no lines)" } else { r.text() })?
+}
+
+priv fn do_edit(mut s: Shift, call: Call, path: str, old: str, new: str) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let title = if old == "" { "Writes $path" } else { "Changes $path" }
+    s.now(title)
+    tell_tool(id, call.id, "edit", title, path)
+    let from = std.sys.Clock.now()
+    let d = try { edit_file(id, s.box(), path, old, new)? } catch {
+        BadCall { message } => {
+            tell_end(id, call.id, false, (std.sys.Clock.now() - from) / 1_000_000, message)
+            s.finish_call(call, "Error: $message")?
+            return
+        }
+        _ => ?
+    }
+    tell_edit(id, call.id, path, d)
+    tell_end(id, call.id, true, (std.sys.Clock.now() - from) / 1_000_000, "")
+    refresh_patch(mut s)?
+    s.finish_call(call, "The file $path is changed: ${d.added} new lines, ${d.removed} removed lines.")?
+}
+
+/// Updates the patch and the counts that the user sees. A patch that is not valid is a problem only
+/// in the check stage.
+priv fn refresh_patch(mut s: Shift) needs { Rig } fails { Halt } {
+    try {
+        let _ = s.take_patch()?
+    } catch {
+        BadPatch { .. } => ()
+        _ => ?
+    }
+}
+
+priv const LETTERS: [str; 4] = ["a", "b", "c", "d"]
+
+priv fn do_ask(mut s: Shift, call: Call, question: str, options: Vec<str>, recommended: u64, why: str) needs { Rig } fails { Halt } {
+    if take_answer(mut s.rec, FOR_ASK) is .Some(a) {
+        let text = "The user wrote: ${a.text}"
+        for i in 0..options.len() {
+            if LETTERS[i] == a.choice { text = "The user chose: ${options[i]}" }
+        }
+        tell_end(s.rec.job.id, call.id, true, 0, text)
+        s.finish_call(call, text)?
+        return
+    }
+    tell_tool(s.rec.job.id, call.id, "ask", "Asks you a question", question)
+    let list: Vec<Choice> = []
+    for i in 0..options.len() { list.push(Choice { id: LETTERS[i].clone(), label: options[i].clone(), recommended: i == recommended }) }
+    ask_user(mut s.rec, Card { kind: "question", title: question.clone(), body: why.clone(), options: list }, FOR_ASK)?
+}

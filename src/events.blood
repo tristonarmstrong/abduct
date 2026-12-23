@@ -1,0 +1,129 @@
+/// The events of a job. Each function writes one type from the contract.
+namespace factory
+
+@derive(std.Json)
+priv struct StageBody { stage: str, status: str, note: str }
+
+@derive(std.Json)
+priv struct TextBody { text: str }
+
+@derive(std.Json)
+priv struct DeltaBody { channel: str, text: str }
+
+@derive(std.Json)
+priv struct ToolBody { call: str, name: str, title: str, arg: str }
+
+@derive(std.Json)
+priv struct OutBody { call: str, text: str }
+
+@derive(std.Json)
+priv struct EndBody { call: str, ok: bool, ms: u64, tail: str }
+
+@derive(std.Json)
+priv struct EditBody { call: str, path: str, added: u64, removed: u64, patch: str }
+
+@derive(std.Json)
+priv struct CheckBody { name: str, command: str, status: str, ms: u64, tail: str }
+
+priv const TAIL: u64 = 2048
+priv const MAX_EVENT_PATCH: u64 = 16_000
+
+pub fn tell_stage(job: str, stage: str, status: str, note: str) needs { Desk } {
+    Desk.emit(job, "stage", std.json.encode(StageBody { stage: stage.clone(), status: status.clone(), note: note.clone() }), true)
+}
+
+pub fn tell_note(job: str, text: str) needs { Desk } {
+    Desk.emit(job, "note", std.json.encode(TextBody { text: text.clone() }), true)
+}
+
+pub fn tell_say(job: str, text: str) needs { Desk } {
+    Desk.emit(job, "say", std.json.encode(TextBody { text: text.clone() }), true)
+}
+
+pub fn tell_delta(job: str, channel: Channel, text: str) needs { Desk } {
+    Desk.emit(job, "delta", std.json.encode(DeltaBody { channel: channel.name(), text: text.clone() }), false)
+}
+
+pub fn tell_tool(job: str, call: str, name: str, title: str, arg: str) needs { Desk } {
+    Desk.emit(job, "tool", std.json.encode(ToolBody { call: call.clone(), name: name.clone(), title: title.clone(), arg: first_part(arg, 4000) }), true)
+}
+
+pub fn tell_end(job: str, call: str, ok: bool, ms: u64, output: str) needs { Desk } {
+    Desk.emit(job, "tool_end", std.json.encode(EndBody { call: call.clone(), ok, ms, tail: last_part(output, TAIL) }), true)
+}
+
+pub fn tell_edit(job: str, call: str, path: str, d: LineDiff) needs { Desk } {
+    Desk.emit(job, "edit", std.json.encode(EditBody { call: call.clone(), path: path.clone(), added: d.added, removed: d.removed, patch: first_part(d.text, MAX_EVENT_PATCH) }), true)
+}
+
+pub fn tell_check(job: str, step: Step, status: str, ms: u64, output: str) needs { Desk } {
+    Desk.emit(job, "check", std.json.encode(CheckBody { name: step.name.clone(), command: step.command.clone(), status: status.clone(), ms, tail: last_part(output, TAIL) }), true)
+}
+
+/// Collects small parts of text, and sends them together. A part never ends inside a character.
+pub struct Batch {
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv sent: u64 = 0
+    priv at: u64 = 0
+}
+
+priv const BATCH_NS: u64 = 80_000_000
+priv const BATCH_BYTES: u64 = 8_000
+/// One command cannot fill the event stream.
+priv const MAX_LIVE: u64 = 400_000
+
+pub fn Batch.push(mut b: Batch, part: [u8]) {
+    if b.sent < MAX_LIVE { b.buffer.push_bytes(part) }
+}
+
+/// The text to send now, or "".
+pub fn Batch.take(mut b: Batch, now: u64, all: bool) -> str {
+    if b.buffer.len() == 0 { return "" }
+    if !all && now - b.at < BATCH_NS && b.buffer.len() < BATCH_BYTES { return "" }
+    let bytes = std.mem.replace(mut b.buffer, std.bytes.Bytes.new())
+    let v = bytes.view_of()
+    let end = if all { v.len() } else { whole_text(v) }
+    b.buffer.push_bytes(v[end..])
+    b.at = now
+    b.sent += end
+    std.text.from_utf8_lossy(v[..end])
+}
+
+/// The length of `v` without a character that is not complete at its end.
+priv fn whole_text(v: [u8]) -> u64 {
+    let n = v.len()
+    let back: u64 = 1
+    while back <= 3 && back <= n {
+        let c = v[n - back]
+        if c >= 192 {
+            let need: u64 = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 }
+            return if need > back { n - back } else { n }
+        }
+        if c < 128 { return n }
+        back += 1
+    }
+    n
+}
+
+pub fn tell_output(job: str, call: str, text: str) needs { Desk } {
+    if text != "" { Desk.emit(job, "tool_out", std.json.encode(OutBody { call: call.clone(), text: text.clone() }), false) }
+}
+
+/// Runs `r` and shows it to the user as one tool: its start, its output and its end.
+pub fn run_shown(r: Run, call: str, name: str, title: str, arg: str) -> Ran needs { Rig } fails { Halt } {
+    tell_tool(r.job, call, name, title, arg)
+    let ran = run_output(r, call)?
+    tell_end(r.job, call, ran.ok(), ran.ms, if ran.ok() { ran.text() } else { ran.trouble() })
+    ran
+}
+
+/// Runs `r` and sends its output while it arrives.
+pub fn run_output(r: Run, call: str) -> Ran needs { Rig } fails { Halt } {
+    let batch = Batch {}
+    let ran = run_live(r, { part =>
+        batch.push(part)
+        tell_output(r.job, call, batch.take(std.sys.Clock.now(), false))
+    })?
+    tell_output(r.job, call, batch.take(std.sys.Clock.now(), true))
+    ran
+}

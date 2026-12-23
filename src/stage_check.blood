@@ -1,0 +1,167 @@
+/// Stage `check`: the change must pass in a new container that the agent never used, and it must
+/// follow the diff rules. Stage `review`: a model with a new context reads the diff.
+namespace factory
+
+priv const MAX_ROUNDS: u64 = 3
+priv const APPLY: str = "cd /work && { git update-index -q --refresh; git apply --index --whitespace=nowarn -; }"
+
+pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
+    if take_answer(mut s.rec, FOR_DIFF) is .Some(a) {
+        answer_diff(mut s, a)?
+        return
+    }
+    if take_answer(mut s.rec, FOR_CHECKS) is .Some(a) {
+        if a.choice == "ship" {
+            for c in s.get("failed.txt").lines() { s.rec.accepted.push(c.clone()) }
+        } else {
+            if !s.wake_box()? { return }
+            let advice = if a.text == "" { "" } else { "The user says: ${a.text}\n" }
+            s.back_to_work("", "$advice${s.get("check.txt")}")?
+            return
+        }
+    }
+    if !s.wake_box()? { return }
+    let files = try { s.take_patch()? } catch {
+        BadPatch { message } => {
+            s.back_to_work("The patch is not valid", "Error: Factory cannot use your change, because $message.")?
+            return
+        }
+        _ => ?
+    }
+    if files.is_empty() {
+        s.back_to_work("There is no change", "Error: you changed no files. If the issue needs no change, use ask and explain why.")?
+        return
+    }
+    if !check_clean(mut s)? { return }
+    let flags = not_approved(broken_rules(files), s.rec.approved)
+    if !flags.is_empty() { ask_diff(mut s, flags)? }
+    to_review(mut s)
+}
+
+priv fn to_review(mut s: Shift) needs { Desk } {
+    s.pass(if s.rec.checks.is_empty() { "There are no checks" } else { "The checks pass" })
+    s.enter(REVIEW, "Reviews the change")
+}
+
+/// Runs the checks on the base plus the patch. False if the work goes back to the agent.
+priv fn check_clean(mut s: Shift) -> bool needs { Rig } fails { Halt } {
+    let id = s.id()
+    let name = check_box(s.cfg, id)
+    start_box(s.cfg, id, name, base_image(s.cfg, id), .Off)?
+    let applied = run(Run { stdin: s.patch(), timeout_ms: 120_000, ..in_box(id, name, APPLY, []) })?
+    if !applied.ok() {
+        remove_box(id, name)?
+        s.back_to_work("The patch does not apply", "Error: your change does not apply to a clean copy: ${applied.trouble()}")?
+        return false
+    }
+    let runs = run_checks(mut s, name, false)?
+    remove_box(id, name)?
+    let report = ""
+    let failed: Vec<str> = []
+    for r in runs {
+        if r.ok || is_any(r.step.name, s.rec.known) || is_any(r.step.name, s.rec.accepted) { continue }
+        failed.push(r.step.name.clone())
+        report.push("Check failed: ${r.step.command}\n${head_and_tail(r.output, 5000)}\n\n")
+    }
+    if failed.is_empty() { return true }
+    s.rec.check_fails += 1
+    report = "Factory ran the checks on a clean copy with your change. Some checks fail. Find the cause, solve it, and call done again.\n\n$report"
+    let names = std.text.join(failed, ", ")
+    if s.rec.check_fails % MAX_ROUNDS != 0 {
+        s.back_to_work("Failed: $names", report)?
+        return false
+    }
+    s.put("check.txt", report)?
+    s.put("failed.txt", std.text.join(failed, "\n"))?
+    ask_user(mut s.rec, Card {
+        kind: "trouble", title: "The checks still fail after ${s.rec.check_fails} tries", body: "Failed: $names.", evidence: last_part(report, 4000),
+        options: [option("again", "Let it try again"), Choice { id: "ship", label: "Open the draft PR with these failures" }, option("stop", "Stop the job")],
+        input: .Some(Input { label: "Advice for the agent", placeholder: "Optional" }),
+    }, FOR_CHECKS)?
+    false
+}
+
+// The diff rules
+
+priv fn ask_diff(mut s: Shift, flags: [Flag]) needs { Rig } fails { Halt } {
+    let tests: Vec<str> = [f.path.clone() for f in flags if f.rule is .ExistingTest]
+    let github: Vec<str> = [f.path.clone() for f in flags if f.rule is .GithubFolder]
+    let large = flags.any({ f => f.rule is .TooLarge })
+    let body = ""
+    if !tests.is_empty() { body.push("The change edits or deletes tests that already exist: ${std.text.join(tests, ", ")}. ") }
+    if !github.is_empty() { body.push("The change edits files that control GitHub: ${std.text.join(github, ", ")}. ") }
+    if large { body.push("The change has ${s.rec.job.added + s.rec.job.removed} lines. That is more than $MAX_LINES.") }
+    let title = if !tests.is_empty() { "Is it correct to change these tests?" } else if !github.is_empty() { "Is it correct to change the GitHub files?" } else { "Is it correct that this change is so large?" }
+    let shown = tests.clone()
+    for p in github { shown.push(p.clone()) }
+    let evidence = if shown.is_empty() { "" } else { first_part(patch_of_files(s.patch(), shown), 12_000) }
+    let back = Choice { id: "back", label: "No, do it without this change", recommended: !shown.is_empty() }
+    let allow = Choice { id: "allow", label: "Yes, keep it", recommended: shown.is_empty() }
+    s.put("flags.txt", std.text.join([f.key() for f in flags], "\n"))?
+    ask_user(mut s.rec, Card { kind: "diff", title, body: body.trim(), evidence, options: [allow, back, option("stop", "Stop the job")] }, FOR_DIFF)?
+}
+
+priv fn answer_diff(mut s: Shift, a: Answer) needs { Rig } fails { Halt } {
+    let keys = s.get("flags.txt").lines()
+    if a.choice == "allow" {
+        for k in keys { s.rec.approved.push(k.clone()) }
+        to_review(mut s)
+        return
+    }
+    if !s.wake_box()? { return }
+    let out = "The user does not permit a part of your change. Solve the issue without it:\n"
+    for k in keys {
+        if k.starts_with("test:") { out.push("- Put the test file ${k[5..]} back as it was (git checkout HEAD -- file). Put new tests in a new file.\n") }
+        if k.starts_with("github:") { out.push("- Put the file ${k[7..]} back as it was.\n") }
+        if k == "size" { out.push("- Make the change smaller.\n") }
+    }
+    s.back_to_work("You did not approve a part of the change", out)?
+}
+
+// Review
+
+/// Reads the answer of the reviewer. `.None` if it is not valid.
+pub fn read_review(text: str) -> Option<Vec<str>> {
+    let from = text.find("{") catch { NotFound { .. } => return .None }
+    let to = text.rfind("}") catch { NotFound { .. } => return .None }
+    if to < from { return .None }
+    let v = std.json.Value.parse(text[from..to + 1].clone()) catch { std.json.Bad { .. } => return .None }
+    let .Some(ok) = v.get_view("ok") else { return .None }
+    if (ok.as_bool() ?? false) == true { return .Some([]) }
+    let out: Vec<str> = []
+    if v.get_view("problems") is .Some(list) {
+        for i in 0..std.num.min(list.len(), 10) {
+            if list.at_view(i) is .Some(p) && p.as_str() is .Some(t) && t.trim() != "" { out.push(first_part(one_line(t), 500)) }
+        }
+    }
+    .Some(out)
+}
+
+pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_BALANCE)
+    let patch = std.text.from_utf8_lossy(s.patch())
+    let lines = [system_message(REVIEWER), user_message(review_message(s.get("task.md"), patch))]
+    let problems: Option<Vec<str>> = .None
+    for _ in 0..2 {
+        let r = ask_model(mut s.rec, s.rec.job.model.clone(), lines, "")?
+        s.save()
+        problems = read_review(r.content)
+        if problems is .Some(_) { break }
+    }
+    let .Some(found) = problems else {
+        s.rec.review_notes = ["The automatic review gave no clear answer."]
+        s.pass("The review gave no clear answer")
+        s.enter(SHIP, "Opens the pull request")
+        return
+    }
+    if !found.is_empty() && s.rec.reviews == 0 {
+        s.rec.reviews = 1
+        let list = std.text.join(found, "\n- ")
+        tell_note(s.rec.job.id, "The review found problems:\n- $list")
+        s.back_to_work("The review found problems", "The checks pass, but a reviewer found problems. The reviewer sees only the issue and the diff, so it can be wrong. Solve the problems that are real, and call done again.\n- $list")?
+        return
+    }
+    s.rec.review_notes = found.clone()
+    s.pass(if found.is_empty() { "The review found no problems" } else { "The review still has remarks. The PR shows them." })
+    s.enter(SHIP, "Opens the pull request")
+}

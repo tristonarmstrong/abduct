@@ -1,0 +1,116 @@
+/// The link that the user drops.
+namespace factory
+
+/// What a GitHub link points to.
+@derive(Copy, std.Eq, std.Show)
+pub enum LinkKind { Issue, Pr }
+
+pub fn LinkKind.name(k: LinkKind) -> str {
+    match k {
+        .Issue => "issue"
+        .Pr => "pr"
+    }
+}
+
+/// A checked GitHub link. Every part is safe to use as one argument of a command.
+@derive(std.Eq, std.Show)
+pub struct Link {
+    pub kind: LinkKind
+    pub repo: str
+    pub number: u64
+}
+
+/// The one URL that `l` stands for.
+pub fn Link.url(l: Link) -> str {
+    let path = match l.kind {
+        .Issue => "issues"
+        .Pr => "pull"
+    }
+    "https://github.com/${l.repo}/$path/${l.number}"
+}
+
+/// Why a dropped text is not a link that Factory can use. `message` is for the user.
+pub struct BadLink {
+    pub message: str
+}
+
+priv const HOST: str = "https://github.com/"
+
+/// The tabs of a pull request page.
+priv const PR_TABS: [str; 4] = ["files", "commits", "checks", "changes"]
+
+/// True if `s` is one of `options`.
+pub fn is_any(s: str, options: [str]) -> bool {
+    for o in options {
+        if o == s { return true }
+    }
+    false
+}
+
+priv fn is_name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+}
+
+/// One owner or repository name: letters, digits, `-`, `_` and `.`, but not first `-` or `.`.
+pub fn is_repo_part(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 { return false }
+    let first = s.byte(0)
+    if first == '-' || first == '.' { return false }
+    for i in 0..s.len() {
+        if !is_name_byte(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// `owner/name`, with both parts valid.
+pub fn is_repo(s: str) -> bool {
+    let parts = s.split("/")
+    parts.len() == 2 && is_repo_part(parts[0]) && is_repo_part(parts[1])
+}
+
+/// Reads a link such as `https://github.com/owner/name/issues/42`. A query, a fragment and the tabs
+/// of a PR page (`/files`, `/commits`, `/checks`, `/changes`) are dropped. All other forms fail.
+pub fn Link.parse(text: str) -> Link fails { BadLink } {
+    let raw = text.trim()
+    if !raw.starts_with(HOST) {
+        fail BadLink { message: "This is not a GitHub link. Drop a link that starts with https://github.com/." }
+    }
+    let end = raw.len()
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c <= ' ' || c >= 127 || c == '%' || c == '\\' || c == '@' {
+            if i < end { fail BadLink { message: "The link has a character that is not permitted." } }
+        }
+        if (c == '?' || c == '#') && i < end { end = i }
+    }
+    let path = raw[HOST.len()..end].clone()
+    let parts = path.split("/")
+    if parts.len() == 5 && parts[4] == "" { parts.truncate(4) }
+    if parts.len() == 5 && parts[2] == "pull" && is_any(parts[4], PR_TABS) { parts.truncate(4) }
+    if parts.len() != 4 {
+        fail BadLink { message: "Drop a link to one issue or one pull request." }
+    }
+    if !is_repo_part(parts[0]) || !is_repo_part(parts[1]) {
+        fail BadLink { message: "The repository name in the link is not valid." }
+    }
+    let kind: LinkKind = if parts[2] == "issues" {
+        .Issue
+    } else if parts[2] == "pull" {
+        .Pr
+    } else {
+        fail BadLink { message: "Drop a link to an issue or a pull request." }
+    }
+    Link { kind, repo: "${parts[0]}/${parts[1]}", number: parse_number(parts[3])? }
+}
+
+priv fn parse_number(s: str) -> u64 fails { BadLink } {
+    let bad = BadLink { message: "The link has no valid issue or pull request number." }
+    if s.len() == 0 || s.len() > 9 || s.byte(0) == '0' { fail bad }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { fail bad }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
+}

@@ -1,0 +1,40 @@
+namespace factory
+
+priv fn refused(text: str) -> bool {
+    (try Link.parse(text)).is_err()
+}
+
+test "an issue link gives the repository and the number" {
+    let l = Link.parse("https://github.com/blood-lang/blood/issues/42")?
+    assert l == Link { kind: .Issue, repo: "blood-lang/blood", number: 42 }
+    assert l.url() == "https://github.com/blood-lang/blood/issues/42"
+}
+
+test "a pull request link drops the tab, the query and the fragment" {
+    assert Link.parse(" https://github.com/a/b.c/pull/7/files?w=1#x\n")? == Link { kind: .Pr, repo: "a/b.c", number: 7 }
+    assert Link.parse("https://github.com/a/b/issues/7#issuecomment-1")?.number == 7
+    assert Link.parse("https://github.com/a/b/issues/7/")?.number == 7
+}
+
+test "other links fail" {
+    assert refused("")
+    assert refused("http://github.com/a/b/issues/1")
+    assert refused("https://github.com.evil.io/a/b/issues/1")
+    assert refused("https://user@github.com/a/b/issues/1")
+    assert refused("https://github.com/a/b")
+    assert refused("https://github.com/a/b/tree/main")
+    assert refused("https://github.com/a/b/issues/")
+    assert refused("https://github.com/a/b/issues/0")
+    assert refused("https://github.com/a/b/issues/1x")
+    assert refused("https://github.com/a/b/issues/-1")
+    assert refused("https://github.com/a/b/issues/1/files")
+}
+
+test "names that could change a command or a path fail" {
+    assert refused("https://github.com/-a/b/issues/1")
+    assert refused("https://github.com/a/../issues/1")
+    assert refused("https://github.com/a/$(id)/issues/1")
+    assert refused("https://github.com/a/b%2f..%2fc/issues/1")
+    assert refused("https://github.com/a/b c/issues/1")
+    assert refused("https://github.com/a/b;id/issues/1")
+}

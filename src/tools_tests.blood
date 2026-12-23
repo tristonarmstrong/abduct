@@ -1,0 +1,50 @@
+namespace factory
+
+priv fn tool(name: str, args: str) -> Tool fails { BadCall } { Tool.of(Call { id: "x", name: name.clone(), args: args.clone() })? }
+
+priv fn call_problem(name: str, args: str) -> str {
+    try {
+        let _ = tool(name, args)?
+        ""
+    } catch {
+        BadCall { message } => message
+    }
+}
+
+test "good calls are read, with limits for the time" {
+    assert tool("bash", "{\"command\":\"ls\"}")? == .Bash { command: "ls", seconds: 120 }
+    assert tool("bash", "{\"command\":\"ls\",\"timeout_s\":\"9999\"}")? == .Bash { command: "ls", seconds: 600 }
+    assert tool("read", "{\"path\":\"/work/a.py\",\"start\":5}")? == .Read { path: "a.py", start: 5, end: 404 }
+    assert tool("done", "{\"title\":\"Fix\\n it\",\"summary\":\"s\"}")? == .Done { title: "Fix it", summary: "s" }
+}
+
+test "bad calls give a message for the model" {
+    assert call_problem("bash", "{\"command\":").contains("not valid JSON")
+    assert call_problem("bash", "[]").contains("object")
+    assert call_problem("bash", "{}").contains("command is missing")
+    assert call_problem("bash", "{\"command\":3}").contains("must be a string")
+    assert call_problem("rm", "{}").contains("no tool")
+    assert call_problem("read", "{\"path\":\"../x\"}").contains("in /work")
+    assert call_problem("edit", "{\"path\":\".git/config\",\"old\":\"\",\"new\":\"x\"}").contains("in /work")
+}
+
+test "ask needs 2 to 4 options and finds the recommended one" {
+    let t = tool("ask", "{\"question\":\"Which?\",\"options\":[\"A\",\"B\"],\"recommended\":\"B\",\"why\":\"w\"}")?
+    assert t == .Ask { question: "Which?", options: ["A", "B"], recommended: 1, why: "w" }
+    assert call_problem("ask", "{\"question\":\"Which?\",\"options\":[\"A\"]}").contains("2 to 4")
+}
+
+test "an edit needs text that is in the file one time" {
+    assert replace_once("a b c", "b", "x")? == "a x c"
+    assert (try replace_once("a b b", "b", "x")).is_err()
+    assert (try replace_once("aaa", "aa", "x")).is_err()
+    assert (try replace_once("a", "b", "x")).is_err()
+}
+
+test "a command gets a short title" {
+    assert title_of("cd x && npm test") == "Runs the tests" && title_of("rg test") == "Looks through the code"
+}
+
+test "the tool list is valid JSON" {
+    assert std.json.Value.parse(TOOLS)?.len() == 5
+}
