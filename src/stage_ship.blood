@@ -27,7 +27,7 @@ pub fn pr_text(r: Rec) -> str {
         for n in r.review_notes { out.push("- ${quiet(n)}\n") }
     }
     if r.job.kind == "issue" { out.push("\nFixes #${r.job.number}\n") }
-    out.push("\nMade by Abduct. A person must review it before the merge.\n")
+    out.push("\n👽 Made by Abduct. A person must review it before the merge.\n")
     out
 }
 
