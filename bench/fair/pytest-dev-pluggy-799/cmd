@@ -1,0 +1,1 @@
+python3 -m pytest -q -rA -p no:cacheprovider testing/test_fair.py
