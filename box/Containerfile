@@ -126,7 +126,11 @@ if (require.main === module) {
     else if (flag === "--only") o.only = v;
     else if (flag === "--click") steps.push((p) => p.locator(v).first().click());
     else if (flag === "--press") steps.push((p) => p.keyboard.press(v));
-    else if (flag === "--wait") steps.push((p) => p.locator(v).first().waitFor());
+    else if (flag === "--wait") steps.push((p) => p.locator(v).first().waitFor().catch((e) => {
+      // The old code often does not have what the change adds. The picture must show that page, not say that the view is new.
+      if (!process.env.SHOT_OLD || e.name !== "TimeoutError") throw e;
+      console.log(`${name}: the old code does not show ${v}`);
+    }));
     else if (flag === "--fill") { const i = v.lastIndexOf("="); steps.push((p) => p.locator(v.slice(0, i)).first().fill(v.slice(i + 1))); }
     else bad(`There is no option ${flag}.`);
   }

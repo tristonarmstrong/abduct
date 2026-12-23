@@ -212,10 +212,11 @@ priv fn do_shots_call(mut s: Shift, mut h: History, name: str, call: Call, left_
 /// The folder of the module `shot`, for scripts that need more than the command.
 priv const SHOT_ENV: str = "export NODE_PATH=/opt/shot/node_modules"
 
-/// Runs the script of the agent and shows it to the user.
+/// Runs the script of the agent and shows it to the user. With the old code, `shot` takes the picture
+/// also if the thing that it waits for does not come.
 priv fn run_script(s: Shift, name: str, when: str, seconds: u64) -> Ran needs { Rig } fails { Halt } {
     let script = s.get("shots.sh")
-    run_shown(command_in_box(s.id(), name, "$SHOT_ENV\n$script", seconds), "shots-${std.sys.Clock.now()}", "bash", "Takes the pictures $when the change", script)?
+    run_shown(command_in_box(s.id(), name, "$SHOT_ENV\n${if when == "before" { "export SHOT_OLD=1\n" } else { "" }}$script", seconds), "shots-${std.sys.Clock.now()}", "bash", "Takes the pictures $when the change", script)?
 }
 
 priv enum Picture {

@@ -1050,6 +1050,11 @@ shot http://localhost:8000/terms.html terms
 VIEWS = [{"name": "home", "caption": "Start page | @bob"}, {"name": "thanks", "caption": "Dialog on a phone"}, {"name": "about", "caption": "About us"}, {"name": "terms", "caption": "Terms"}]
 
 
+# The script waits for a text that only the change adds. The old page still gets its picture.
+TODAY = call("edit", path="site/index.html", old="4.50 EUR", new="4.50 EUR today")
+WAITS = SCRIPT.replace("/ home", "/ home --wait 'text=today'")
+
+
 def finish(script=SCRIPT, views=VIEWS):
     return say(call("finish", visible=True, script=script, views=views))
 
@@ -1076,19 +1081,19 @@ def test_shots(t):
 
     def shots(n, body):
         if n == 0:
-            return say(call("bash", title="Tries the script", command=SCRIPT + "touch site/junk.txt; env; ls /sys/class/net; git diff HEAD --stat"))
+            return say(call("bash", title="Tries the script", command=WAITS + "touch site/junk.txt; env; ls /sys/class/net; git diff HEAD --stat"))
         if n == 1:
             seen["try"] = last(body)
             return finish("echo no server\nshot http://localhost:8000/ home")
         seen["again"] = last(body)
-        return finish()
-    app = t.app(script(say(RED, ABOUT), say(DONE)), files=SITE)
+        return finish(WAITS)
+    app = t.app(script(say(RED, ABOUT, TODAY), say(DONE)), files=SITE)
     app.model.shots = shots
     job = app.drop()
     app.until(job, "done", 180)
     first = app.model.shot()[0]
     assert "+    " not in first["messages"][0]["content"] and "<diff>" in last(first) and "border-radius" in last(first) and "Correct the sum" not in last(first), last(first)
-    assert 'home: ok, "Shop"' in seen["try"] and "日本茶" in seen["try"] and "2 files changed" in seen["try"] and KEY not in seen["try"], seen["try"]
+    assert 'home: ok, "Shop"' in seen["try"] and "日本茶" in seen["try"] and "3 files changed" in seen["try"] and KEY not in seen["try"], seen["try"]
     assert "no good picture: home, thanks, about, terms" in seen["again"] and "ERR_CONNECTION_REFUSED" in seen["again"], seen["again"]
 
     [pr] = app.writes()
@@ -1101,7 +1106,7 @@ def test_shots(t):
         pictures[name] = [pixels(open(f"{app.dir}/gh/assets/{c.split('/')[-1].rstrip(')')}.png", "rb").read()) for c in shots_row(body, name)]
         assert pictures[name][0] != pictures[name][1], name
     assert pictures["Start page"][0][0] == (2560, 1600) and pictures["Dialog on a phone"][1][0] == (780, 1600), pictures["Start page"][0][0]
-    assert sorted(app.pushed()[1]) == ["site/about.html", "site/style.css"]
+    assert sorted(app.pushed()[1]) == ["site/about.html", "site/index.html", "site/style.css"]
 
     [event] = app.seen("shots")
     assert [(v["caption"], v["fresh"], v["same"]) for v in event["views"]] == [("Start page | @bob", False, False), ("Dialog on a phone", False, False), ("About us", True, False), ("Terms", False, True)], event

@@ -120,7 +120,7 @@ pub const SHOOTER: str = """
 
     Rules:
     - Abduct runs the script two times, alone, in /work of a new clean copy: one time with the change and one time with the old code. It has 2 minutes each time. The files that you wrote are not there, so the script must make each file that it needs, for example with a heredoc.
-    - The script must do the same for both copies. Do not use git in it and do not change the code of the repository with it. If the old code does not have a view, shot takes no picture, and that is correct.
+    - The script must do the same for both copies. Do not use git in it and do not change the code of the repository with it. If the old code does not have a view, shot takes no picture, and that is correct. If the old code has the view, it must get a picture too: click only on things that both copies have. The option --wait can name a new thing. With the old code, shot then takes the picture without it. In a file for node, do not wait for a new thing.
     - shot waits up to 40 seconds for the server, so the script needs no sleep. Do not use "set -e".
     - Take 1 to 3 views, 6 at most: only views that show the change, in the state where the change is visible. Example data must look normal.
     - The caption says in 2 to 6 simple words what the view is, for example "Cart with an open dialog".
