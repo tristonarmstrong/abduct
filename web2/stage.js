@@ -42,7 +42,7 @@ let over = null, crossed = false, ledge = null, ledgeY = 0, ledgeOn = 0;
 // `where`: {alien, ufo, bed, ledge}, elements on the page. `jump` puts all there at once.
 export function setPlaces(where, jump) { Object.assign(nodes, where); ledge = where.ledge || null; stale = true; if (jump) jumpNext = true; wake(); }
 let jumpNext = true, bigger = 1;
-export function moved() { stale = true; wake(); }
+export function moved() { stale = true; wake(true); }
 
 function measure() {
   stale = false;
@@ -70,8 +70,10 @@ export function setPods(list) {
     if (p.node !== w.node) { p.node = w.node; } p.want = w; keep.add(w.id);
   }
   for (const p of pods.values()) if (!keep.has(p.id)) p.want = null;
-  stale = true; need = 40; wake();
+  const now = list.map((w) => w.id + w.state + w.level).join(); if (now !== podKey) { podKey = now; need = 40; }
+  stale = true; wake(true);
 }
+let podKey = "";
 const coming = new Set();
 // The UFO will bring this job, so its pod waits for it.
 export const isComing = (id) => coming.has(id);
@@ -85,7 +87,7 @@ function arrive(id, fromY) {
 }
 export function stir(id, force = .4, x = .2 + Math.random() * .6, y = .5 + Math.random() * .3, sound = true) {
   const p = pods.get(id); if (!p) return;
-  goo.poke(p.slot, x, y, force); p.flash = Math.max(p.flash || 0, force); if (sound && force > .3) play(BLUB, { x: p.place.x, loud: force }); wake();
+  goo.poke(p.slot, x, y, force); p.flash = Math.max(p.flash || 0, force); if (sound && force > .3) play(BLUB, { x: p.place.x, loud: force }); wake(true);
 }
 
 // ---- the UFO's work
@@ -159,6 +161,7 @@ export function visit(id, good) {
   });
 }
 export function peek(id) { const p = pods.get(id); if (!p) return; const until = clock + 2.6; ufo.nose = () => { if (clock > until) ufo.nose = null; const a = p.place.at; return [a.x, a.y - a.h]; }; alien.see(p.place.x, p.place.y - p.place.h / 2, 1.3); wake(); }
+export const podY = (id) => { const p = pods.get(id); return p ? p.place.at.y - p.place.at.h * .5 : H / 2; };
 export function cheer() { alien.cheer(); dust.burst(alien.x / H, (alien.y - alien.h * .5) / H, 220, 1); play(CHIRP, { x: alien.x, variant: 12, loud: .8 }); wake(); }
 export function party(x, y, n = 80, f = .6) { dust.burst(x / H, y / H, n, f); }
 
@@ -189,11 +192,18 @@ function hover() {
   if (a !== overAlien) { overAlien = a; if (a) alien.aL.v += .8, alien.aR.v -= .8; }
 }
 
+// The UFO parks above this pod while its pull request waits for the checks. null: it goes home.
+let parked = null;
+export function park(id) {
+  if (id === parked) return; parked = id;
+  wake(true);
+}
+
 // ---- mood and sleep
 
 let mood = "idle", sleepMs = 240000, restless = performance.now();
 try { sleepMs = Number(sessionStorage.getItem("factory-sleep-ms")) || sleepMs; } catch {}
-export function setMood(m) { if (m !== mood) { mood = m; restless = performance.now(); } wakeUpIf(m !== "idle"); need = 40; wake(); }
+export function setMood(m) { wakeUpIf(m !== "idle"); if (m === mood) return; mood = m; restless = performance.now(); need = 40; wake(); }
 function wakeUp() { restless = performance.now(); if (alien.mood === "sleep") alien.jolt(1); }
 function wakeUpIf(yes) { if (yes) restless = performance.now(); }
 function moods() {
@@ -224,29 +234,57 @@ export const stats = () => ({ level, gap: +gap.toFixed(2), work: +work.toFixed(2
 
 // ---- the loop
 
-// While nothing happens the loop rests on a timer, so the browser rests too. Input ends the rest at once.
-let nap = 0;
-export function wake() { if (nap) { clearTimeout(nap); nap = 0; } if (!raf && paint && !document.hidden) raf = requestAnimationFrame(loop); }
-function next(step) { if (step) nap = setTimeout(() => { nap = 0; raf = requestAnimationFrame(loop); }, step - 9); else raf = requestAnimationFrame(loop); }
+// Each frame costs about the same, whatever it shows, so the number of frames is the cost. The scene says how fast it moves,
+// and gets as many frames as it needs. Between frames the loop rests on a timer, so the browser rests too. Input ends the rest at once.
+const QUIET = 20000;
+let nap = 0, napEnds = 0, smooth = false, slowly = false;
+export function wake(soft) {
+  if (nap) { if (soft && napEnds - performance.now() < 45) return; clearTimeout(nap); nap = 0; }
+  if (!raf && paint && !document.hidden) raf = requestAnimationFrame(loop);
+}
+function next(step) { if (step) { napEnds = performance.now() + step; nap = setTimeout(() => { nap = 0; raf = requestAnimationFrame(loop); }, step - 9); } else raf = requestAnimationFrame(loop); }
+// Work on the page that can wait for the next frame of the scene. One frame for both costs half of two frames.
+const later = [];
+export function withFrame(f) { if (!paint || calm()) return requestAnimationFrame(f); later.push(f); wake(true); }
 let need = 0;
+const moving = (s, v) => Math.abs(s.v) > v;
+// The time to the next frame in ms. 0 is the next one.
+function pace(now) {
+  if (now - touched < 600 || ufo.drag || ufo.busy || ufo.item || shown < .97 || alien.hop >= 0 || alien.giggle > 0) return 0;
+  if (ufo.speed > (parked != null ? .03 : .07)) return 0;
+  for (const k in spots) { const p = spots[k]; if (moving(p.ox, 12) || moving(p.oy, 12) || moving(p.oh, 12)) return 0; }
+  for (const p of pods.values()) if (moving(p.size, .05) || moving(p.fall, 8) || moving(p.place.ox, 12) || moving(p.place.oy, 12) || moving(p.place.oh, 12)) return 0;
+  const near_ = now - touched < 3000;
+  if (alien.lively) return near_ ? 33 : 50;
+  if (alien.mood === "sleep") return 900;
+  if (!slowly) return near_ ? 33 : mood === "work" || mood === "ask" ? 50 : 66;
+  let busy = mood === "work" || mood === "ask"; for (const p of pods.values()) if (p.flash > .06) busy = true;
+  return busy ? 66 : parked != null ? 130 : 500;
+}
 function loop(now) {
-  raf = 0;
-  if (document.hidden) { last = 0; return; }
-  const c = calm(), idle = now - touched > 20000 && !ufo.busy && !ufo.drag && (mood === "idle" || mood === "done" || mood === "failed" || mood === "work" && now - touched > 60000), step = idle ? (alien.mood === "sleep" ? 1000 / 12 : 1000 / 24) : 0;
-  const ms = last ? now - last : 16; last = now;
-  if (!step && ms < 250 && seen && !c) judge(ms);
+  if (document.hidden) { raf = 0; last = 0; return; }        // `raf` stays set while the frame runs, so nothing starts a second loop
+  const c = calm(), ms = last ? now - last : 16; last = now;
+  if (smooth && ms < 250 && seen && !c) judge(ms);
+  for (const f of later.splice(0)) f();
   const t0 = performance.now();
-  frame(clamp(ms / 1000, .001, .1), c);
+  // The user is not here, or looks at another window: everything drifts more slowly, with fewer frames.
+  slowly = now - touched > QUIET || now - touched > 3000 && !document.hasFocus();
+  frame(clamp(ms / 1000, .001, 1), c);
   work += (performance.now() - t0 - work) * .05; frames++;
   // With less motion, the scene is a picture: it is drawn when something changes, and while a change settles.
-  if (c) { need = need > 0 ? need - 1 : 0; if (need > 0 || ufo.busy || ufo.drag) next(0); else last = 0; }
-  else next(step);
+  raf = 0;
+  if (c) { need = need > 0 ? need - 1 : 0; smooth = false; if (need > 0 || ufo.busy || ufo.drag) next(0); else last = 0; }
+  else { const step = pace(now); smooth = !step; next(step); }
 }
+// The wasm module takes 100 ms at most in one step.
+function steps(dt, f) { for (let ms = dt * 1000; ms > .5; ms -= 100) f(Math.min(ms, 100)); }
 
 const cols = { green: [.050, .088, .064], violet: [.064, .050, .082] };
-let lift = 0, askGlow = 0, beamGlow = 0, shown = 0;
+let tempo = 1, lift = 0, askGlow = 0, beamGlow = 0, shown = 0;
 function frame(dt, c) {
   if (innerWidth !== W || innerHeight !== H) { W = innerWidth; H = innerHeight; sow(); stale = true; jumpNext = true; }
+  // With nobody here, all that only drifts does so at a third of its speed. Then a few frames each second are enough.
+  tempo = near(tempo, slowly ? .34 : 1, dt, .8);
   clock += dt; pointer.still += dt; pointer.vx *= Math.exp(-dt / .12); pointer.vy *= Math.exp(-dt / .12);
   if (stale || scrollY !== spots.alien.scroll) measure();
   for (const k in spots) c ? 0 : spots[k].step(dt);
@@ -256,17 +294,17 @@ function frame(dt, c) {
   const A = spots.alien.at; alien.x = A.x; alien.y = A.y; alien.h = A.h; alien.fade = shown;
   ufo.home = homeOf(); ufo.fade = shown;
   const bed = nodes.bed ? spots.bed.at : { x: ufo.home.x, y: ufo.home.y };
-  const u = ufo.step(dt, { pointer: pointer.here ? pointer : null, bed, wants: overUfo && pointer.still > .25 }, c);
+  const under = parked != null && pods.get(parked); ufo.park = under && under.want && !under.lost && !under.waits ? () => under.place.at : null;
+  const u = ufo.step(dt, { pointer: pointer.here ? pointer : null, bed, wants: overUfo && pointer.still > .25, slow: slowly, tempo }, c);
   // The words step back when the UFO flies over them.
   const r = ufo.w * .5, cross = !!over && ufo.x + r > over.left && ufo.x - r < over.right && ufo.y + r * .6 > over.top && ufo.y - r * .6 < over.bottom;
   if (cross !== crossed) { crossed = cross; document.body.toggleAttribute("data-over", cross); }
   const near_ = Math.hypot(ufo.x - A.x, ufo.y - (A.y - A.h * .6));
   if (ufo.speed > .3 && near_ < A.h * 2 && alien.mood !== "sleep" && alien.lookUntil < alien.t) alien.see(ufo.x, ufo.y, .25);
-  const pose = alien.step(dt, { pointer: pointer.here ? pointer : null, spot: [ufo.x, ufo.y + ufo.w * .2, A.h * .5, u.power * (.10 + .55 * ufo.beam) * clamp(1.6 - near_ / (A.h * 1.1))] }, c);
+  const pose = alien.step(dt, { slow: slowly, ufo: [ufo.x, ufo.y], pointer: pointer.here ? pointer : null, spot: [ufo.x, ufo.y + ufo.w * .2, A.h * .5, u.power * (.10 + .55 * (ufo.scan ? 0 : ufo.beam)) * clamp(1.6 - near_ / (A.h * 1.1))] }, c);
 
   // ---- dust
-  const inHands = ufo.beam > .02 && !c;
-  if (!c) dust.step(dt * 1000, pointer.here ? pointer.x / H : -9, pointer.here ? pointer.y / H : -9, pointer.vx / H, pointer.vy / H, u.mouth[0] / H, u.mouth[1] / H, ufo.beam);
+  if (!c) steps(dt * (ufo.busy ? 1 : tempo), (ms) => dust.step(ms, pointer.here ? pointer.x / H : -9, pointer.here ? pointer.y / H : -9, pointer.vx / H, pointer.vy / H, u.mouth[0] / H, u.mouth[1] / H, ufo.scan ? 0 : ufo.beam));
 
   // ---- paint
   paint.begin(W, H, ratio());
@@ -289,13 +327,13 @@ function frame(dt, c) {
 
   for (const p of [...pods.values()]) drawPod(p, dt, c);
   if (u.beam) {
-    if (nodes.ledge && Math.abs(u.beam.ty - ledgeY) < 30) paint.glow(u.beam.tx, u.beam.ty, u.beam.foot * 1.25, u.beam.foot * .22, [.20 * ufo.beam, .5 * ufo.beam, .7 * ufo.beam, 0], 1.6);
+    if (!ufo.scan && nodes.ledge && Math.abs(u.beam.ty - ledgeY) < 30) paint.glow(u.beam.tx, u.beam.ty, u.beam.foot * 1.25, u.beam.foot * .22, [.20 * ufo.beam, .5 * ufo.beam, .7 * ufo.beam, 0], 1.6);
     paint.beam(u.beam);
   }
   if (ufo.item && ufo.item.fade > .01) paint.item(ufo.item);
   paint.ufo(u);
   paint.end(); if (!seen) { seen = true; document.documentElement.setAttribute("data-stage", paint.kind); }
-  engine(ufo.beam, ufo.speed, ufo.x, !ufo.asleep && !c && shown > .5);
+  engine(ufo.scan ? ufo.beam * .4 : ufo.beam, ufo.speed, ufo.x, !slowly && !ufo.asleep && !c && shown > .5);
 }
 let drift = 0, near_dust = .9;
 
@@ -313,7 +351,7 @@ function drawPod(p, dt, c) {
   const fade = (v, to, s) => (c ? to : near(v, to, dt, s));
   p.alarm = fade(p.alarm, st === "failed" ? 1 : 0, .5); p.need = fade(p.need, st === "waiting" ? 1 : 0, .4); p.dim = fade(p.dim, st === "stopped" ? .45 : st === "queued" ? .7 : st === "failed" ? .85 : 1, .4); p.flash = (p.flash || 0) * Math.exp(-dt / .35); p.t += dt * (1 + p.heat);
   if (c && !p.set) { p.set = p.level; for (let i = 0; i < 90; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); } else if (c && p.set !== p.level) { p.set = p.level; for (let i = 0; i < 60; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); }
-  if (!c) goo.step(p.slot, dt * 1000, p.lx, p.ly, p.on * .95, p.level, p.heat);
+  if (!c) steps(st === "working" || st === "waiting" ? dt : dt * tempo, (ms) => goo.step(p.slot, ms, p.lx, p.ly, p.on * .95, p.level, p.heat));
   p.balls.set(goo.balls(p.slot));
   const sq = clamp(p.fall.v * .00018, -.12, .12), beat = st === "waiting" && !c ? .5 + .5 * Math.sin(clock * 4.4) : 0;
   const x = a.x, y = a.y + Math.min(0, p.fall.x), light = (.10 + .10 * p.heat + .22 * p.flash + .16 * beat) * z * p.dim, col = p.alarm > .5 ? [.9, .3, .28] : p.need > .5 ? [.75, .6, 1] : [.45, .9, .6];

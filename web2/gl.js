@@ -256,10 +256,20 @@ export async function makePainter(canvas, images) {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, name === "item" ? texItem : texCast);
     return P[name].u;
   }
+  // Each call to the GPU process costs time, so send only what changed.
+  function same(l, v) {
+    const o = l[2];
+    if (typeof v === "number") { l[2] = v; return o === v; }
+    if (v.length > 9) return false;
+    if (!o) { l[2] = Array.from(v); return false; }
+    let i = v.length; while (i-- && o[i] === v[i]); if (i < 0) return true;
+    for (i = 0; i < v.length; i++) o[i] = v[i];
+    return false;
+  }
   function set(u, vals) {
     for (const k in vals) {
       const l = u[k]; if (!l) continue;
-      const v = vals[k];
+      const v = vals[k]; if (same(l, v)) continue;
       switch (l[1]) {
         case gl.FLOAT: gl.uniform1f(l[0], v); break;
         case gl.FLOAT_VEC2: gl.uniform2fv(l[0], v); break;

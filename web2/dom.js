@@ -82,7 +82,7 @@ export function plain(text) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
-export const STAGES = ["read", "setup", "work", "check", "review", "ship"];
+export const STAGES = ["read", "setup", "work", "check", "review", "ship", "watch"];
 export const isOver = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
 
 // A patch as rows. Text says + and −, so colour is not the only sign.

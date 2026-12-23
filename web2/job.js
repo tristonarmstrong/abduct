@@ -76,10 +76,13 @@ class Log {
       }
       case "check": {
         this.close(e.at);
-        let it = this.checks.get(e.name);
-        if (!it || e.status === "run") { it = this.add({ k: "check", name: e.name, at: e.at }); this.checks.set(e.name, it); }
+        const ci = e.where === "ci", key = (ci ? "ci " : "box ") + e.name;
+        let it = this.checks.get(key);
+        // CI is asked again and again, so a check that still runs keeps its line.
+        if (it && ci && e.status === "run") return this.touch(it);
+        if (!it || e.status === "run") { it = this.add({ k: "check", ci, name: e.name, at: e.at }); this.checks.set(key, it); }
         Object.assign(it, { command: e.command, status: e.status, ms: e.ms, tail: e.tail, live: e.status === "run" });
-        if (e.status !== "run") this.checks.delete(e.name);
+        if (e.status !== "run") this.checks.delete(key);
         return this.touch(it);
       }
       case "note": this.close(e.at); return this.add({ k: "note", text: e.text, at: e.at });
@@ -101,14 +104,16 @@ const lastLines = (text, count) => {
   return text.slice(i > 0 ? i + 1 : 0, end);
 };
 
-// The height of the goo is the stage. The marks beside the pod use the same numbers.
+// The height of the goo is the stage. The marks beside the pod have equal steps, and the goo rises to its mark:
+// its surface at level l is at .83 - .86 l + .17 l².
+const markAt = (i) => .785 - i * (.61 / (STAGES.length - 1));
 export function levelOf(j) {
   if (j.status === "done") return .97;
-  if (j.status === "queued") return .07;
-  return Math.max(.08, (STAGES.indexOf(j.stage) + .5) / 6);
+  if (j.status === "queued" && !j.pr_url) return .07;
+  return Math.max(.08, (.86 - Math.sqrt(.7396 - .68 * (.83 - markAt(Math.max(0, STAGES.indexOf(j.stage)))))) / .34);
 }
-const markAt = (i) => { const l = (i + .5) / 6; return (.83 - .86 * l + .17 * l * l) * 100; };
 
+export const prNo = (j) => ((j.pr_url || "").match(/\/pull\/(\d+)/) || [])[1] || "";
 const brief = (ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s` : ms < 3600000 ? `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}` : span(ms);
 
 // ---- one item
@@ -120,7 +125,8 @@ function icon(name) {
   return s;
 }
 const TOOL_ICON = { bash: "run", read: "read", edit: "edit", ask: "ask", done: "check" };
-const STAGE_SAY = { read: "Read", setup: "Set up", work: "Work", check: "Check", review: "Review", ship: "Ship" };
+const STAGE_SAY = { read: "Read", setup: "Set up", work: "Work", check: "Check", review: "Review", ship: "Ship", watch: "Watch" };
+const FEW = 7;               // a thought with fewer words says nothing
 
 function make(it) {
   const r = (it.r = {});
@@ -129,13 +135,14 @@ function make(it) {
   let node;
   switch (it.k) {
     case "stage": node = h("h2.s-stage", null, STAGE_SAY[it.stage] || it.stage, it.round > 1 && h("small", null, `Round ${it.round}`)); break;
-    case "end": node = h("p.s-end", null, h(it.ok ? "b.chip" : "b.chip.bad", null, it.ok ? "passed" : "failed"), h("span", null, [STAGE_SAY[it.stage] || it.stage, it.note].filter(Boolean).join(". "))); break;
+    // CI did not like it: no alarm, he goes back to work.
+    case "end": node = h("p.s-end", null, h(it.ok ? "b.chip" : it.stage === "watch" ? "b.chip.known" : "b.chip.bad", null, it.ok ? "passed" : it.stage === "watch" ? "back to work" : "failed"), h("span", null, [STAGE_SAY[it.stage] || it.stage, it.note].filter(Boolean).join(". "))); break;
     case "think": node = h("div.s-think", null, head("think", r.title = h("span.title")), r.body = h("p.thought")); break;
     case "say": node = r.body = h("p.s-say"); break;
     case "note": node = h("p.s-note", null, it.text); break;
     case "tool": node = h("div.s-tool", null, head(TOOL_ICON[it.name] || "run", h("span.title", null, it.title), h("code", null, it.arg), r.end = h("span.end")), r.out = h("pre.out", { tabIndex: -1 })); break;
     case "edit": node = h("div.s-edit", null, head("edit", h("span.title", null, it.title || "Edits a file"), h("code", null, it.path), h("span.end", null, h("i.plus", null, `+${it.added}`), " ", h("i.minus", null, `−${it.removed}`))), r.body = h("div.panel.patch")); break;
-    case "check": node = h("div.s-check", null, head("run", h("span.title", null, it.name), h("code", null, it.command), r.end = h("span.end")), r.out = h("pre.out", { tabIndex: -1 })); break;
+    case "check": node = h(it.ci ? "div.s-check.ci" : "div.s-check", null, head(it.ci ? "orbit" : "run", h("span.title", null, it.name), h("code", null, it.ci ? "on GitHub" : it.command), r.end = h("span.end")), r.out = h("pre.out", { tabIndex: -1 })); break;
     case "card": node = h("div.s-card", null, icon("ask"), h("p", null, it.card.title), r.end = h("p.reply")); break;
   }
   it.node = node; it.remake = false;
@@ -149,8 +156,9 @@ function paint(it) {
   if (r.head) r.head.setAttribute("aria-expanded", String(!!(it.open || it.live)));
   switch (it.k) {
     case "think": {
-      const words = it.words && !it.live ? it.words : (it.words = (it.text.match(/\S+/g) || []).length);
+      const words = it.words && !it.live ? it.words : (it.words = it.text.length > 4000 ? Math.round(it.text.length / 5.5) : (it.text.match(/\S+/g) || []).length);
       put(r.title, it.live ? "Thinks" : `Thought, ${plural(words, "word")}`);
+      node.hidden = words < FEW;
       r.body.hidden = !it.live && !it.open;
       if (!r.body.hidden) { put(r.body, it.open ? it.text : it.text.slice(-420)); r.body.toggleAttribute("data-cut", !it.open && it.text.length > 420); }
       break;
@@ -179,8 +187,8 @@ function paint(it) {
     }
     case "check": {
       node.dataset.status = it.status;
-      const word = { run: "", pass: "passed", fail: "failed", known: "known" }[it.status] || "";
-      if (r.word !== word) { r.word = word; r.end.replaceChildren(word && h("span", null, span(it.ms)), word && h({ pass: "b.chip", known: "b.chip.known" }[it.status] || "b.chip.bad", { title: it.status === "known" ? "This check fails on the clean code too" : null }, word)); }
+      const word = { run: it.ci ? "runs" : "", pass: "passed", fail: "failed", known: "known" }[it.status] || "";
+      if (r.word !== word) { r.word = word; r.end.replaceChildren(word && it.ms > 0 ? h("span", null, span(it.ms)) : "", word && h({ pass: "b.chip", known: "b.chip.known", run: "b.chip.run" }[it.status] || "b.chip.bad", { title: it.status === "known" ? "This check fails on the clean code too" : null }, word)); }
       const show = it.open || (it.status === "fail" && !it.touched);
       r.out.hidden = !show || !it.tail;
       if (!r.out.hidden) put(r.out, it.open ? plain(it.tail) : lastLines(plain(it.tail), PEEK));
@@ -193,9 +201,9 @@ function paint(it) {
 // ---- the page
 
 export class JobView {
-  constructor(root) {
-    this.root = root; this.spots = {}; this.id = null; this.log = new Log(); this.a = this.b = 0;
-    this.follow = true; this.raf = 0; this.lastY = 0; this.early = [];
+  constructor(root, frame = requestAnimationFrame) {
+    this.root = root; this.onFrame = frame; this.spots = {}; this.id = null; this.log = new Log(); this.a = this.b = 0;
+    this.follow = true; this.raf = 0; this.lastY = 0; this.early = []; this.drawn = 0;
     addEventListener("scroll", () => this.scrolled(), { passive: true });
     addEventListener("wheel", (e) => { if (e.deltaY < 0) this.letGo(); }, { passive: true });
     addEventListener("keydown", (e) => { if (/^(PageUp|Home|ArrowUp)$/.test(e.key) && !/^INPUT$/.test(e.target.tagName)) this.letGo(); });
@@ -243,7 +251,7 @@ export class JobView {
   frame() {
     const s = (this.s = {});
     this.stream = h("div.stream");
-    s.stages = STAGES.map((name, i) => { const li = h("li", null, h("i"), h("span.name", null, STAGE_SAY[name]), h("span.time")); li.style.top = markAt(i) + "%"; return { name, li }; });
+    s.stages = STAGES.map((name, i) => { const li = h("li", null, h("i"), h("span.name", null, STAGE_SAY[name]), h("span.time")); li.style.top = markAt(i) * 100 + "%"; return { name, li }; });
     this.root.replaceChildren(
       h("div.main", null,
         h("div.about", null, s.from = h("p.from"), s.title = h("h1")),
@@ -272,16 +280,19 @@ export class JobView {
     s.from.replaceChildren(outLink(j.url, `${j.repo} #${j.number}`));
     put(s.title, j.title);
     this.root.dataset.status = j.status;
-    const say = { queued: "I start this when the line is free.", done: "The pull request is ready.", failed: "This did not work.", stopped: "You stopped this job." }[j.status] || j.now + (/[.?…]$/.test(j.now) ? "" : ".");
+    const dot = (t) => t + (/[.?…]$/.test(t) ? "" : ".");
+    // After a watch, `now` says how it ended.
+    const say = { queued: j.pr_url ? "CI failed. I repair it when the line is free." : "I start this when the line is free.", done: j.stage === "watch" && j.now ? dot(j.now) : "The pull request is ready.", failed: "This did not work.", stopped: "You stopped this job.", watching: j.now ? "" : "The pull request is open. I watch its checks." }[j.status] || dot(j.now || "");
     if (s.sentence.textContent !== say) {
       put(s.sentence, say);
-      if (!calmMotion.matches && s.sentence.animate) s.sentence.animate([{ opacity: 0, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: "cubic-bezier(.22,1,.36,1)" });
+      if (!calmMotion.matches && s.sentence.animate) s.sentence.animate([{ opacity: 0, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], { duration: 160, easing: "cubic-bezier(.22,1,.36,1)" });
       put(document.getElementById("say-now"), say);
     }
     const key = j.status + j.pr_url + j.error;
     if (s.key !== key) {
       s.key = key;
-      const go = j.status === "done" && j.pr_url && outLink(j.pr_url, "Read the pull request", "a.btn");
+      // The link shows as soon as the pull request is open. While he works on it again, the link is quiet.
+      const big = j.status === "done" || j.status === "watching", go = j.pr_url && outLink(j.pr_url, big ? "Read the pull request" : `Pull request #${prNo(j)}`, big ? "a.btn" : "a.quiet");
       s.more.replaceChildren(...[go, j.status === "failed" && j.error && h("span", null, j.error)].filter(Boolean));
     }
     s.stop.hidden = over;
@@ -294,25 +305,27 @@ export class JobView {
   rail() {
     const j = this.job, at = STAGES.indexOf(j.stage);
     this.s.stages.forEach(({ name, li }, i) => {
-      const st = this.log.stages[name], failed = st && st.status === "fail";
+      const st = this.log.stages[name], failed = st && st.status === "fail" && name !== "watch";
       let state = "later";
       if (j.status === "done" || (st && st.status === "pass" && i !== at) || (i < at && !failed)) state = "past";
+      else if (i === at && j.status === "queued" && j.pr_url) state = "again";
       else if (i === at && j.status !== "queued") state = st && st.status === "pass" ? "past" : j.status === "failed" || failed ? "bad" : j.status === "stopped" ? "cut" : "here";
       else if (failed) state = "bad";
+      else if (st && st.status === "fail") state = "again";
       if (li.dataset.state !== state) { li.dataset.state = state; state === "here" ? li.setAttribute("aria-current", "step") : li.removeAttribute("aria-current"); }
       put(li.lastElementChild, st && (st.ms || st.start) ? brief(st.ms + (st.start && !isOver(j) ? Date.now() - st.start : 0)) : "");
     });
   }
 
   clock() {
-    if (!this.id || !this.s) return;
+    if (!this.id || !this.s || document.hidden) return;
     const j = this.job;
     put(this.s.time, j.started_at ? span((j.ended_at || Date.now()) - j.started_at) : "none");
     if (!isOver(j)) this.rail();
     const now = Date.now();
     for (let i = this.b - 1; i >= Math.max(this.a, this.b - 6); i--) {
       const it = this.log.items[i];
-      if (it && it.live && it.r && it.r.end && it.k !== "card" && now - it.at > 1500) put(it.r.end, span(now - it.at));
+      if (it && it.live && it.r && it.r.end && it.k !== "card" && !it.ci && now - it.at > 1500) put(it.r.end, span(now - it.at));
     }
   }
 
@@ -320,7 +333,17 @@ export class JobView {
     if (!this.id || e.job !== this.id) return;
     if (!this.ready) { this.early.push(e); return; }
     this.log.take(e);
-    if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); });
+    if (e.type === "tool" || e.type === "edit" || e.type === "check") this.beat();
+    // Words come faster than anyone reads them. 10 times each second is smooth, and costs a sixth.
+    if (this.raf) return;
+    const rest = this.drawn + 90 - performance.now(), go = () => { this.raf = -1; this.onFrame(() => { this.raf = 0; this.drawn = performance.now(); this.draw(); }); };
+    if (rest > 4) this.raf = setTimeout(go, rest); else go();
+  }
+
+  // One ring around the dot for each real step. It is on or off: an animation here would draw the page 60 times each second.
+  beat() {
+    const now = performance.now(), dot = this.s.dot; if (now - (this.beatAt || 0) < 700 || document.hidden) return; this.beatAt = now;
+    dot.toggleAttribute("data-beat", true); setTimeout(() => dot.toggleAttribute("data-beat", false), 280);
   }
 
   draw() {

@@ -5,7 +5,7 @@ const needs = ["sfx_render", "sfx_ptr", "goo_init", "goo_step", "goo_poke", "goo
 export const wasm = () => ex;
 export const wasmReady = (async () => {
   try {
-    const res = await fetch("klectr.wasm");
+    const res = await fetch(new URL("klectr.wasm", import.meta.url));
     if (!res.ok) return null;
     const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     if (!(instance.exports.memory instanceof WebAssembly.Memory) || needs.some((n) => typeof instance.exports[n] !== "function")) return null;

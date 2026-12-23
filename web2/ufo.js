@@ -8,7 +8,7 @@ export class Ufo {
   constructor() {
     this.x = -200; this.y = 100; this.vx = this.vy = 0; this.w = 190; this.wide = new Spring(190, 90, 14); this.home = { x: 0, y: 0, w: 190 }; this.fade = 1;
     this.bank = new Spring(0, 90, 11); this.gulp = new Spring(0, 240, 12); this.legs = new Spring(0, 90, 13); this.beam = 0; this.beamT = 0; this.aim = null; this.foot = 60;
-    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.asleep = false; this.nose = null; this.speed = 0;
+    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.drift = this.t; this.park = null; this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.asleep = false; this.nose = null; this.speed = 0;
   }
   get busy() { return !!(this.trip || this.trips.length); }
   send(make) { this.trips.push(make); }
@@ -47,19 +47,25 @@ export class Ufo {
   }
 
   step(dt, env, calm) {
-    const t = (this.t += dt), g0 = this.home; this.wide.to(g0.w).step(dt); if (calm) this.wide.set(g0.w); this.w = this.wide.x;
+    const t = (this.t += dt), d_ = (this.drift += dt * (this.busy ? 1 : env.tempo || 1)), g0 = this.home, size = this.park && !this.busy && !this.drag ? Math.max(Math.min(84, g0.w), g0.w * .74) : g0.w; this.wide.to(size).step(dt); if (calm) this.wide.set(size); this.w = this.wide.x;
     // Trips wait while the user holds a link over the window.
     if (!this.trip && this.trips.length && !this.drag) { this.trip = this.trips.shift()(); this.test = null; }
     if (this.trip && (!this.test || this.test(dt))) { const n = this.trip.next(); if (n.done) { this.trip = null; this.test = null; } else this.test = n.value; }
     if (!this.trip && !this.trips.length && !this.drag) { this.goal = null; if (!this.item) this.beamT = 0; }
 
-    const p = env.pointer, rest = this.asleep && !this.busy && !this.drag;
+    const p = env.pointer, rest = this.asleep && !this.busy && !this.drag, scan = this.park && !rest && !this.busy && !this.drag && !this.item;
     let gx, gy, k = 26, c = 8.4;
     if (this.drag) { gx = this.drag.x; gy = Math.max(this.w * .3, this.drag.y - this.w * .80); k = 60; c = 12; this.shine(() => [this.drag ? this.drag.x : this.x, this.drag ? this.drag.y + 26 : this.y + 200], this.w * .36); this.dragged = true; }
     else if (this.goal) { const g = this.goal(); gx = g.x; gy = g.y; k = 34; c = 10; }
     else if (rest) { gx = env.bed.x; gy = env.bed.y - (this.w / 281) * 90; k = 9; c = 6.4; }
-    else {
-      gx = g0.x + Math.sin(t * .53) * g0.w * .10 + Math.sin(t * .21) * g0.w * .06; gy = g0.y + Math.sin(t * .87) * g0.w * .055 + Math.cos(t * .37) * g0.w * .03;
+    else if (scan) {
+      // It parks above the pod and looks inside with a soft light that goes from side to side.
+      const a = this.park(), sweep = Math.sin(d_ * .8);
+      gx = a.x + Math.sin(d_ * .37) * 3; gy = a.y - a.h - this.w * .34 + Math.sin(d_ * .87) * 3; k = 17; c = 7;
+      const there = Math.hypot(gx - this.x, gy - this.y) < 26;
+      this.aim = () => { const b = this.park ? this.park() : a; return [b.x + sweep * b.w * .27, b.y - 3]; }; this.foot = a.w * .17; this.beamT = there || calm ? .42 : 0;
+    } else {
+      gx = g0.x + Math.sin(d_ * .53) * g0.w * .10 + Math.sin(d_ * .21) * g0.w * .06; gy = g0.y + Math.sin(d_ * .87) * g0.w * .055 + Math.cos(d_ * .37) * g0.w * .03;
       if (this.nose) { const [nx, ny] = this.nose(); gx += clamp(nx - gx, -50, 50); gy += clamp(ny - gy, -24, 24); }
       // A game: it gives way to the pointer, but never far. The user can always catch it.
       if (p && p.still < 3) { const dx = this.x - p.x, dy = this.y - p.y, d = Math.hypot(dx, dy), r = this.w * .85; if (d < r && d > 1 && !env.wants) { const f = (1 - d / r) * this.w * .42; gx += (dx / d) * f; gy += (dy / d) * f * .8; } }
@@ -71,7 +77,7 @@ export class Ufo {
       while (n--) { this.vx += (k * (gx - this.x) - c * this.vx) * h; this.vy += (k * (gy - this.y) - c * this.vy) * h; this.x += this.vx * h; this.y += this.vy * h; }
     }
     this.speed = near(this.speed, clamp(Math.hypot(this.vx, this.vy) / 1100), dt, .08);
-    this.bank.to(calm ? 0 : clamp(this.vx * .00075 + (gx - this.x) * .0006, -.42, .42) + (rest ? 0 : Math.sin(t * .8) * .025));
+    this.bank.to(calm ? 0 : clamp(this.vx * .00075 + (gx - this.x) * .0006, -.42, .42) + (rest ? 0 : Math.sin(d_ * .8) * .025));
     this.legs.to(rest || calm && this.asleep ? 1 : 0); this.gulp.step(dt);
     if (calm) { this.bank.set(0); this.legs.set(this.legs.t); this.gulp.set(0); } else { this.bank.step(dt); this.legs.step(dt); }
     this.power = near(this.power, rest ? .16 : 1 + this.speed * .5, dt, .5); this.alarm = Math.max(0, this.alarm - dt * 1.3);
@@ -81,9 +87,10 @@ export class Ufo {
     this.m = mul(mul(shift(this.x, this.y), turn(this.bank.x)), mul(scale(s * (1 + gu * .5), s * (1 - gu) * (1 - clamp(this.vy * .00012, -.08, .08))), shift(-MID[0], -MID[1])));
     if (this.item) this.carry(this.item, dt, calm);
     const [mx, my] = this.mouth(), aim = this.aim ? this.aim() : [mx, my + 200];
+    this.scan = scan ? this.beam : 0;
     return {
       m: this.m, legsM: mul(this.m, shift(0, -34 * (1 - clamp(this.legs.x, 0, 1.1)))), time: t, power: this.power, alarm: this.alarm, fade: this.fade,
-      beam: this.beam > 0 ? { x: mx, y: my - 6 * s, tx: aim[0], ty: Math.max(aim[1], my + 40), power: this.beam * .95, mouth: this.w * .11, foot: this.foot, time: t } : null, mouth: [mx, my],
+      beam: this.beam > 0 ? { x: mx, y: my - 6 * s, tx: aim[0], ty: Math.max(aim[1], my + (scan ? 14 : 40)), power: this.beam * .95, mouth: this.w * .11, foot: this.foot, time: scan ? d_ * .45 : t } : null, mouth: [mx, my],
     };
   }
 

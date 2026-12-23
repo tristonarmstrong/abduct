@@ -1,32 +1,33 @@
 // Sound. The cues come from klectr.wasm. A small synth stands in if it is not there.
 import { wasm, wasmReady } from "./wasm.js";
+import { Mixer, GAIN, MASTER, LEVEL } from "./mix.js";
 
 export const TICK = 0, TAKE = 1, POP = 2, PASS = 3, CALL = 4, DONE = 5, FAIL = 6, PRESS = 7, CHIRP = 8, WHOOSH = 9, BLUB = 10, SLEEP = 11, BEAM = 12, HUM = 13;
 
-// Least time between two cues of one kind in ms, then the loudness. A busy agent must be pleasant for an hour.
-const GAP = [110, 200, 420, 200, 900, 900, 900, 60, 160, 420, 260, 3000];
-const GAIN = [.16, .55, .17, .42, .62, .6, .46, .34, .42, .22, .26, .13];
-const SOFT = new Set([TICK, POP, BLUB, SLEEP, WHOOSH]);     // nobody needs these when the window is hidden
-
-let ctx = null, out = null, muted = false, lastAny = 0, humT = 0;
-const last = new Array(12).fill(-1e9), cache = new Map(), loops = {};
+let ctx = null, out = null, muted = false, humT = 0, used = 0, resting = false, watch = 0;
+const mixer = new Mixer(), cache = new Map(), loops = {};
 try { muted = localStorage.getItem("factory-muted") === "1"; } catch {}
 
 // Browsers allow sound only after a gesture.
-function wake() {
-  if (muted) return;
+function wake(e, force) {
+  if (muted && !force) return;
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     try { ctx = new AC({ sampleRate: 48000 }); } catch { return; }
-    const soft = ctx.createDynamicsCompressor(), wall = ctx.createDynamicsCompressor();
-    out = ctx.createGain(); out.gain.value = .85;
-    soft.threshold.value = -20; soft.ratio.value = 3; soft.attack.value = .006; soft.release.value = .18;
-    wall.threshold.value = -3; wall.knee.value = 0; wall.ratio.value = 20; wall.attack.value = .001; wall.release.value = .08;
-    out.connect(soft).connect(wall).connect(ctx.destination);
+    out = chain(ctx); used = performance.now(); watch = setInterval(rest, 2000);
   }
-  if (ctx.state === "suspended" && !document.hidden) ctx.resume().catch(() => {});
+  if (ctx.state === "suspended" && !resting && !document.hidden) ctx.resume().catch(() => {});
 }
+// The levels are in mix.js. Here is only a wall against sums that are too loud. It adds 1.7 dB by itself, and the gain takes that away.
+export function chain(ctx) {
+  const wall = ctx.createDynamicsCompressor(), out = ctx.createGain(); out.gain.value = MASTER * .8213;
+  wall.threshold.value = -3; wall.knee.value = 0; wall.ratio.value = 20; wall.attack.value = .001; wall.release.value = .08;
+  out.connect(wall).connect(ctx.destination);
+  return out;
+}
+// An open audio device costs power, also when it plays silence. After some seconds with no sound it rests.
+function rest() { if (!resting && ctx.state === "running" && performance.now() - used > 4000) { resting = true; ctx.suspend().catch(() => {}); } }
 for (const t of ["pointerdown", "keydown", "drop", "paste"]) addEventListener(t, wake, { capture: true, passive: true });
 
 // The loops take a moment to make, so make their samples before anyone needs them.
@@ -65,16 +66,31 @@ function panner(at) {
 // A place on the page as a place between the speakers. Never fully to one side.
 const side = (x) => x == null ? 0 : Math.max(-.7, Math.min(.7, (x / innerWidth - .5) * 1.4));
 
-export function play(kind, { loud = 1, x = null, variant = Math.floor(Math.random() * 8) } = {}) {
-  if (muted || !ctx || ctx.state !== "running") return;
-  const now = performance.now();
-  if (now - last[kind] < GAP[kind] || (SOFT.has(kind) && (document.hidden || now - lastAny < 80))) return;
-  last[kind] = lastAny = now;
-  const g = ctx.createGain(); g.gain.value = GAIN[kind] * loud * (.88 + Math.random() * .12);
+export function play(kind, { loud = 1, x = null, variant = null } = {}) {
+  if (muted || !ctx || (ctx.state !== "running" && !resting)) return;
+  const p = mixer.ask(kind, performance.now(), { loud, variant, hidden: document.hidden });
+  if (!p) return;
+  used = performance.now();
+  if (resting) { resting = false; ctx.resume().then(() => sound(ctx, out, kind, p, x)).catch(() => {}); } else sound(ctx, out, kind, p, x);
+}
+function sound(ctx, out, kind, p, x) {
+  const g = ctx.createGain(); g.gain.value = p.gain;
   g.connect(panner(side(x))).connect(out);
-  const buf = cue(kind, variant);
-  if (buf) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(g); s.start(); }
-  else synth(kind, variant, g);
+  const buf = cue(kind, p.variant);
+  if (buf) { const s = ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = p.rate; s.connect(g); s.start(); }
+  else synth(kind, p.variant, g);
+}
+
+// For the sound board in dev/: one cue exactly as the page plays it, with no rules about time. The loops play for some seconds.
+export async function preview(kind, variant) {
+  await wasmReady; wake(null, true); if (!ctx) return 0;
+  used = performance.now() + 5000; resting = false; await ctx.resume();
+  const loop = kind === BEAM || kind === HUM, buf = cue(kind, variant), t = ctx.currentTime;
+  if (!loop) { sound(ctx, out, kind, { variant, gain: LEVEL(kind, variant), rate: 1 }, null); return buf ? buf.duration : .5; }
+  if (!buf) return 0;
+  const g = ctx.createGain(), s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.connect(g).connect(out);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(GAIN[kind], t + .3); g.gain.setValueAtTime(GAIN[kind], t + 3.7); g.gain.linearRampToValueAtTime(0, t + 4); s.start(t); s.stop(t + 4.05);
+  return 4;
 }
 
 // ---- the two loops of the UFO
@@ -93,24 +109,26 @@ function loop(kind) {
 }
 // The stage calls this on each frame: beam 0..1, speed 0..1, place x, and if the UFO is awake.
 export function engine(beam, speed, x, awake) {
-  if (!ctx || ctx.state !== "running") return;
-  const t = ctx.currentTime;
+  if (!ctx) return;
+  if (resting && beam > .02 && !muted && !document.hidden) { resting = false; used = performance.now(); ctx.resume().catch(() => {}); }
+  if (ctx.state !== "running") return;
+  const t = ctx.currentTime; if ((awake || beam > .02) && !muted && !document.hidden) used = performance.now();
   if (t - humT < .05 && t >= humT) return;
   humT = t;
   const quiet = muted || document.hidden;
   const set = (kind, vol, rate) => {
     if (!loops[kind] && vol < .001) return;
     const l = loop(kind);
-    l.gain.gain.setTargetAtTime(quiet ? 0 : vol, t, .12); l.rate.setTargetAtTime(l.base * rate, t, .1);
-    if (l.pan.pan) l.pan.pan.setTargetAtTime(side(x), t, .08);
+    const v = quiet ? 0 : vol, put = (key, param, value, tol, s) => { if (Math.abs((l[key] ?? 9) - value) > tol) { l[key] = value; param.setTargetAtTime(value, t, s); } };
+    put("v", l.gain.gain, v, v ? .0008 : 0, .12); if (v) { put("r", l.rate, l.base * rate, .004 * l.base, .1); if (l.pan.pan) put("p", l.pan.pan, side(x), .02, .08); }
   };
-  set(BEAM, beam * .20, .94 + speed * .22);
-  set(HUM, awake ? .035 + speed * .10 : 0, .92 + speed * .42);
+  set(BEAM, beam * GAIN[BEAM], .94 + speed * .22);
+  set(HUM, awake ? GAIN[HUM] * (1 + speed * 1.6) : 0, .92 + speed * .42);
 }
 document.addEventListener("visibilitychange", () => {
   if (!ctx) return;
-  for (const k in loops) if (document.hidden) loops[k].gain.gain.setTargetAtTime(0, ctx.currentTime, .05);
-  if (!document.hidden && !muted) ctx.resume().catch(() => {});
+  for (const k in loops) if (document.hidden) { loops[k].gain.gain.setTargetAtTime(0, ctx.currentTime, .05); loops[k].v = 0; }
+  if (!document.hidden && !muted && !resting) ctx.resume().catch(() => {});
 });
 
 // ---- the stand-in: [start Hz, end Hz, seconds, delay, wave]
@@ -148,7 +166,7 @@ export function bindMute(button) {
     try { localStorage.setItem("factory-muted", muted ? "1" : "0"); } catch {}
     show();
     if (!muted) { wake(); setTimeout(() => play(PRESS), 40); }
-    else if (ctx) for (const k in loops) loops[k].gain.gain.setTargetAtTime(0, ctx.currentTime, .03);
+    else if (ctx) for (const k in loops) { loops[k].gain.gain.setTargetAtTime(0, ctx.currentTime, .03); loops[k].v = 0; }
   });
   show();
 }

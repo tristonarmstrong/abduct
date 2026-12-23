@@ -1,8 +1,8 @@
 // Factory. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
 import { $, h, put, workLink, outLink, span, ago, post, STAGES, isOver } from "./dom.js";
 import * as stage from "./stage.js";
-import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP } from "./sfx.js";
-import { JobView, levelOf } from "./job.js";
+import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP, CHIRP } from "./sfx.js";
+import { JobView, levelOf, prNo } from "./job.js";
 import { bindInbox, setCards, waiting, cardKey } from "./inbox.js";
 import "./feel.js";
 
@@ -10,7 +10,7 @@ const jobs = new Map();
 let inbox = [], ready = null, seq = 0, loaded = false, online = true, showAll = false, recent = null;
 
 const link = $("link"), form = $("drop"), voice = $("voice"), home = $("home");
-const view = new JobView($("job"));
+const view = new JobView($("job"), stage.withFrame);
 bindMute($("mute"));
 bindInbox((id) => jobs.get(id), (id) => { inbox = inbox.filter((c) => c.id !== id); soon(); }, () => { mood(); if (view.id) pots(); stage.moved(); });
 
@@ -62,21 +62,24 @@ function take(e, quiet) {
       if (!old && asking && !quiet) stage.expect(j.id);
       jobs.set(j.id, j);
       if (view.id === j.id) view.update(j);
-      if (!quiet && old && old.status !== j.status) ended(j, seen);
+      if (!quiet && old && old.status !== j.status) j.status === "watching" ? opened(j, seen) : ended(j, seen);
       soon(); break;
     }
     case "stage":
       if (quiet) break;
-      if (e.status === "pass") { stage.stir(e.job, .8, .5, .5, false); if (seen) play(PASS, { x: podX(e.job) }); }
+      // The end of the watch is the big moment, and that comes with the job itself.
+      if (e.stage === "watch") { if (e.status === "fail") { stage.stir(e.job, .4, .5, .5, false); if (seen) { stage.alien.jolt(.5); play(CHIRP, { x: stage.alien.x, variant: 5, loud: .8 }); } } break; }
+      if (e.status === "pass") { stage.stir(e.job, .8, .5, .5, false); if (seen && e.stage !== "ship") play(PASS, { x: podX(e.job) }); }
       else if (e.status === "fail" && seen) play(FAIL, { loud: .5, x: podX(e.job) });
       break;
-    case "tool": if (!quiet && seen) { stage.alien.press(1); stage.stir(e.job, .34); if (view.id) play(POP, { x: stage.alien.x }); } break;
+    case "tool": if (!quiet && seen) { stage.alien.press(1); stage.stir(e.job, .34, undefined, undefined, false); if (view.id) play(POP, { x: stage.alien.x }); } break;
     case "edit": if (!quiet && seen) stage.stir(e.job, .5); break;
     case "delta": case "tool_out": {
       const now = performance.now(); if (quiet || !seen || now - tapAt < 130) break;
       tapAt = now; stage.alien.press(.32); if (Math.random() < .2) stage.stir(e.job, .1); break;
     }
-    case "check": if (!quiet && seen && e.status !== "run") stage.visit(e.job, e.status !== "fail"); break;
+    case "check": if (quiet || e.status === "run") break;
+      if (e.where === "ci") stage.stir(e.job, .35, .5, .4, false); else if (seen) stage.visit(e.job, e.status !== "fail"); break;
     case "card":
       if (!inbox.some((c) => c.id === e.value.id)) inbox = [...inbox, e.value];
       setCards(inbox); if (!quiet) { play(CALL, { x: stage.alien.x }); stage.stir(e.job, .6, .5, .6, false); tell(e.value); }
@@ -86,10 +89,19 @@ function take(e, quiet) {
 }
 const podX = (id) => { const n = view.id === id ? view.vessel : rows.get(id)?.glass; if (!n) return null; const r = n.getBoundingClientRect(); return r.left + r.width / 2; };
 
+// The pull request is open and its checks run: a small moment. The big one comes when the job is done.
+function opened(j, seen) {
+  play(PASS, { x: podX(j.id) }); stage.stir(j.id, .8, .5, .5, false);
+  if (seen) { stage.alien.nod(); const n = podX(j.id); if (n != null) stage.party(n, stage.podY(j.id), 40, .4); }
+}
+
+// The job can end while the checks did not end well: a person closed the pull request, or CI still fails. Then there is no party.
+const SO_SO = /closed|\bfail|waits|still runs|cancel|changed the branch/i;
 function ended(j, seen) {
-  if (j.status === "done") {
+  if (j.status === "done" && SO_SO.test(j.now || "")) { play(PASS, { x: podX(j.id) }); if (seen) stage.alien.nod(); }
+  else if (j.status === "done") {
     recent = { mood: "done", until: Date.now() + 9000 }; play(DONE, { x: podX(j.id) }); if (seen) stage.cheer(); stage.stir(j.id, 1, .5, .5, false);
-    const pr = (j.pr_url || "").match(/\/pull\/(\d+)/), to = view.id === j.id ? () => view.prLink() : () => rows.get(j.id)?.now;
+    const pr = (j.pr_url || "").match(/\/pull\/(\d+)/), to = view.id === j.id ? () => view.prLink() : () => { const r = rows.get(j.id); return r && (r.pr.hidden ? r.now : r.pr); };
     // The link is there at once. The UFO only makes a show of it.
     setTimeout(() => { const n = to(); if (n && pr && n.isConnected) stage.bring("pr", "#" + pr[1], j.repo, n, () => { n.classList.add("landed"); setTimeout(() => n.classList.remove("landed"), 1400); }); }, 700);
   } else if (j.status === "failed") { recent = { mood: "failed", until: Date.now() + 9000 }; play(FAIL, { x: podX(j.id) }); }
@@ -98,8 +110,11 @@ function ended(j, seen) {
 
 function mood() {
   const j = view.id && jobs.get(view.id), all = [...jobs.values()];
-  stage.setMood(waiting() ? "ask" : j ? ({ done: "done", failed: "failed", working: "work" }[j.status] || "idle")
-    : recent && recent.until > Date.now() ? recent.mood : all.some((x) => x.status === "working") ? "work" : "idle");
+  stage.setMood(waiting() ? "ask" : j ? ({ done: "done", failed: "failed", working: "work", watching: "watch" }[j.status] || "idle")
+    : recent && recent.until > Date.now() ? recent.mood : all.some((x) => x.status === "working") ? "work" : all.some((x) => x.status === "watching") ? "watch" : "idle");
+  // The UFO parks above a pull request that waits for its checks, but not while there is a question.
+  const on = j ? j.status === "watching" && j : all.filter((x) => x.status === "watching" && rows.has(x.id)).sort((a, b) => a.created_at - b.created_at)[0];
+  stage.park(on && !document.body.hasAttribute("data-card") ? on.id : null);
 }
 
 function tell(card) {
@@ -113,19 +128,21 @@ let due = 0;
 function soon() { if (!due) due = setTimeout(() => { due = 0; paint(); }, 30); }
 
 const rows = new Map(), pods = $("pods");
-const rank = { waiting: 0, working: 1, queued: 2 };
+const rank = { waiting: 0, working: 1, watching: 2, queued: 3 };
 function paint() {
   const all = [...jobs.values()], open = all.filter((j) => !isOver(j)), line = open.filter((j) => j.status === "queued").sort((a, b) => a.created_at - b.created_at), cards = waiting();
   put($("calm"), !loaded || cards ? "" : "Nothing needs you.");
-  const busy = open.length > 0;
-  put($("head-1"), busy ? "I am on it." : "Drop a link."); put($("head-2"), busy ? "You can look away." : "Get a pull request.");
+  const busy = open.length > 0, only = busy && open.every((j) => j.status === "watching");
+  put($("head-1"), only ? "I watch the checks." : busy ? "I am on it." : "Drop a link."); put($("head-2"), busy ? "You can look away." : "Get a pull request.");
   const bad = !online ? "I lost the factory. I try again." : ready && !ready.gh ? "gh is not signed in. Run gh auth login." : ready && !ready.podman ? "Podman is not here. I cannot work without it." : ready && !ready.box ? "The work box is not built yet." : "";
   put($("trouble"), bad); $("trouble").hidden = !bad;
   document.body.toggleAttribute("data-offline", !online);
-  sign(cards); mood();
+  // Few jobs need a small floor. Then the scene is lower and larger.
+  document.body.dataset.floor = !all.length ? "none" : all.length > fits() ? "deep" : "some";
+  sign(cards);
 
   // Waiting first, then work, then the line, then the newest results.
-  const sorted = all.sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3) || (isOver(a) ? (b.ended_at || 0) - (a.ended_at || 0) : a.created_at - b.created_at));
+  const sorted = all.sort((a, b) => (rank[a.status] ?? 4) - (rank[b.status] ?? 4) || (isOver(a) ? (b.ended_at || 0) - (a.ended_at || 0) : a.created_at - b.created_at));
   const room = fits(), shown = sorted.slice(0, room), rest = sorted.slice(room), keep = new Set();
   shown.forEach((j, i) => {
     let r = rows.get(j.id);
@@ -136,7 +153,7 @@ function paint() {
   for (const [id, r] of rows) if (!keep.has(id)) { r.node.remove(); rows.delete(id); }
   older(rest);
 
-  pots(shown);
+  pots(shown); mood();
 }
 // While he asks in a job, the pod makes room for him.
 function pots(shown = []) {
@@ -144,7 +161,7 @@ function pots(shown = []) {
   if (view.id && jobs.has(view.id)) { const j = jobs.get(view.id); stage.setPods([{ id: j.id, node: view.vessel, ...look(j) }]); }
   else if (!home.hidden) stage.setPods(shown.map((j) => ({ id: j.id, node: rows.get(j.id).glass, ...look(j) })));
 }
-const look = (j) => ({ state: j.status, level: levelOf(j), heat: j.status === "working" ? .55 : j.status === "waiting" ? .3 : 0 });
+const look = (j) => ({ state: j.status, level: levelOf(j), heat: j.status === "working" ? .55 : j.status === "waiting" ? .3 : j.status === "watching" ? .16 : 0 });
 
 function fits() {
   const W = document.documentElement.clientWidth, w = home.hidden ? 0 : pods.clientWidth;
@@ -154,15 +171,17 @@ function fits() {
 
 function pod(j) {
   const r = {};
-  r.node = h("a.pod", { href: "#" + j.id, onpointerenter: (e) => play(TICK, { x: e.clientX }), onclick: (e) => { from = r.glass; } },
-    r.glass = h("span.glass"), r.title = h("b"), r.now = h("span.now"), r.repo = h("small"));
+  r.node = h("div.pod", null, h("a.in", { href: "#" + j.id, onpointerenter: (e) => play(TICK, { x: e.clientX }), onclick: (e) => { from = r.glass; } },
+    r.glass = h("span.glass"), r.title = h("b"), r.now = h("span.now"), r.repo = h("small")), r.pr = h("span.pr", { hidden: true }));
   return r;
 }
 function fill(r, j, place) {
   r.node.dataset.status = j.status; r.node.toggleAttribute("data-coming", stage.isComing(j.id));
   put(r.title, j.title); put(r.repo, `${j.repo} #${j.number}`);
-  put(r.now, j.status === "queued" ? (place > 0 ? `Next after ${place}` : "Next") : { waiting: "Needs you", done: "Pull request is ready", failed: "Did not work", stopped: "Stopped" }[j.status] || j.now);
+  const ci = j.status === "watching" && (j.now || "").match(/(\d+) of (\d+)/);
+  put(r.now, ci ? `CI: ${ci[1]} of ${ci[2]} ready` : j.status === "queued" && j.pr_url ? "CI failed, I fix it next" : j.status === "queued" ? (place > 0 ? `Next after ${place}` : "Next") : { waiting: "Needs you", done: "Pull request is ready", failed: "Did not work", stopped: "Stopped", watching: "I watch its checks" }[j.status] || j.now);
   r.node.title = j.title;
+  if (r.url !== j.pr_url) { r.url = j.pr_url; r.pr.replaceChildren(...(j.pr_url ? [outLink(j.pr_url, `PR #${prNo(j)}`)] : [])); r.pr.hidden = !j.pr_url; }
 }
 
 function older(list) {
@@ -289,6 +308,8 @@ function route() {
   paint(); stage.moved();
 }
 addEventListener("hashchange", () => { play(PRESS, { loud: .7 }); route(); });
+// While a view moves in, its parts are not at their places yet. Look again when it stands.
+for (const t of ["animationend", "transitionend"]) document.addEventListener(t, (e) => { if (e.target === $("job") || e.target === home || e.propertyName === "top") stage.moved(); });
 let wide = 0; addEventListener("resize", () => { clearTimeout(wide); wide = setTimeout(paint, 120); });
 
 let signed = null;

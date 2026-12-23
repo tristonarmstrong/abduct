@@ -1,6 +1,7 @@
 // Mock factory. Serves web2/ and plays the contract in docs/design.md with scripted jobs.
 //   bun web2/dev/mock.js [port]        default 4778
 //   http://127.0.0.1:4778/?scene=live one scene, see `scenes` below
+//   http://127.0.0.1:4778/dev/sounds.html the sound board
 //   SPEED=4 bun web2/dev/mock.js       four times faster
 //   NO_WASM=1                          answers 404 for klectr.wasm
 import { join, normalize } from "node:path";
@@ -133,10 +134,11 @@ function newJob(kind, repo, number, title, over = {}) {
 
 // ---- one job, step by step. `quick` writes the log with no delay, for finished scenes.
 
-async function play(j, { ends = "done", card = "question", until = null, quick = false } = {}) {
+// `ci`: "" goes from ship to done, "pass", "fail" (it fails one time, he repairs it), "hold" (it runs until the scene ends).
+async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null } = {}) {
   const mine = run;
   let clock = Date.now() - (quick ? 340000 : 0);
-  const live = () => mine === run && (j.status === "working" || j.status === "waiting" || j.status === "queued");
+  const live = () => mine === run && ["working", "watching", "waiting", "queued"].includes(j.status);
   const wait = async (ms) => { clock += ms; if (!quick) { await sleep(ms); if (!live()) throw "gone"; } };
   const ev = (type, f) => (quick && !savedTypes.has(type)) ? null : emit(j, type, f, quick ? clock : Date.now());
   const now = (s, more = {}) => push(j, { status: "working", now: s, ...more });
@@ -156,15 +158,54 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
     return call;
   };
   const check = async (name, command, status, ms, tail) => {
-    ev("check", { name, command, status: "run", ms: 0, tail: "" });
+    ev("check", { where: "box", name, command, status: "run", ms: 0, tail: "" });
     await wait(ms);
-    ev("check", { name, command, status, ms, tail });
+    ev("check", { where: "box", name, command, status, ms, tail });
     await wait(260);
+  };
+  const remote = (name, status, ms = 0, tail = "") => ev("check", { where: "ci", name, command: "", status, ms, tail });
+  const CI = ["ci / test (ubuntu)", "ci / test (windows)", "ci / lint", "deploy preview"];
+  const now_ = (n) => push(j, { now: `CI runs: ${n} of 4 checks are complete` });
+  const watch = async (bad) => {
+    push(j, { status: "watching", stage: "watch", now: "Waits for the CI checks", pr_url: `https://github.com/${j.repo}/pull/${j.number + 71}` });
+    ev("stage", { stage: "watch", status: "start", note: "" });
+    await wait(1200); for (const n of CI) remote(n, "run");
+    stop("watch");
+    now_(0); await wait(2600); remote(CI[2], "known", 21000, "src/legacy/menu.js\n  12:3  error  'x' is never used  no-unused-vars");
+    await wait(1500); now_(1); remote(CI[3], "pass", 34000); now_(2);
+    await wait(1800); remote(CI[0], "pass", 58000); now_(3);
+    await wait(1600); if (!bad) { remote(CI[1], "pass", 81000); return ev("stage", { stage: "watch", status: "pass", note: "3 pass, 1 known" }); }
+    remote(CI[1], "fail", 83000, "✗ test/csv.last-row.test.ts > reads windows line ends [1.02ms]\n  Expected: [[\"a\", \"b\"], [\"1\", \"2\"]]\n  Received: [[\"a\", \"b\\r\"], [\"1\", \"2\"]]\n\n 36 pass\n 1 fail");
+    push(j, { status: "queued", now: "CI failed. The job waits for its turn." }); stop("ci-queued"); await wait(2500);
+    ev("stage", { stage: "watch", status: "fail", note: "CI failed" });
+    push(j, { status: "working", stage: "work", now: "Reads the log of the failed check" });
+    ev("stage", { stage: "work", status: "start", note: "" });
+    await type("think", "On Windows the file ends with a carriage return. The new code cuts it only on the last row, so the first row still has it. The fix belongs in one place.");
+    stop("ci-failed");
+    await tool("edit", "Cuts the carriage return in each row", "src/export/csv.ts", "", { ms: 300 });
+    await tool("bash", "Runs all the tests", "bun test", tests(false), { ms: 2600 });
+    ev("stage", { stage: "work", status: "pass", note: "1 file" });
+    push(j, { stage: "check", now: "Runs the checks in a clean box" }); ev("stage", { stage: "check", status: "start", note: "" });
+    await check("test", "bun run test", "pass", 1500, " 37 pass\n 0 fail");
+    ev("stage", { stage: "check", status: "pass", note: "1 pass, 1 known" });
+    push(j, { stage: "ship", now: "Pushes the fix to the pull request" }); ev("stage", { stage: "ship", status: "start", note: "" });
+    await wait(900); ev("stage", { stage: "ship", status: "pass", note: "" });
+    await watch(false);
   };
   const tests = (fail) => Array.from({ length: 34 }, (_, i) => `✓ test/${["csv", "cart", "invoice", "dates", "menu"][i % 5]}.test.ts > case ${i + 1} [${(Math.random() * 9).toFixed(2)}ms]`).join("\n")
     + (fail ? "\n✗ test/csv.last-row.test.ts > keeps the last row [1.20ms]\n  expected 2 rows, got 1\n\n 34 pass\n 1 fail" : "\n\n 37 pass\n 0 fail\nRan 37 tests across 6 files. [412.00ms]");
 
+  const ship = async () => {
+    push(j, { stage: "ship", now: "Opens the pull request" });
+    ev("stage", { stage: "ship", status: "start", note: "" });
+    await tool("bash", "Pushes the branch", `git push origin factory/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      factory/42-csv-last-row", { ms: 1100 });
+    ev("stage", { stage: "ship", status: "pass", note: "" });
+    if (ci) await watch(ci === "fail");
+    push(j, { status: "done", now: ci ? "The pull request is open and its CI passes" : "The draft pull request is open", ended_at: quick ? clock : Date.now(), pr_url: `https://github.com/${j.repo}/pull/${j.number + 71}` });
+  };
+
   try {
+    if (from === "ship") return await ship();
     push(j, { status: "working", started_at: clock, stage: "read", now: "Reads the issue" });
     ev("stage", { stage: "read", status: "start", note: "" });
     await wait(900); ev("note", { text: "The issue is open. No other PR fixes it. You can push to this repository." });
@@ -226,11 +267,8 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
     await type("say", "ok. The change does what the issue asks. It adds no other behaviour.");
     ev("stage", { stage: "review", status: "pass", note: "no problems" });
 
-    push(j, { stage: "ship", now: "Opens the pull request" });
-    ev("stage", { stage: "ship", status: "start", note: "" });
-    await tool("bash", "Pushes the branch", `git push origin factory/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      factory/42-csv-last-row", { ms: 1100 });
-    ev("stage", { stage: "ship", status: "pass", note: "" });
-    push(j, { status: "done", now: "The draft pull request is open", ended_at: quick ? clock : Date.now(), pr_url: `https://github.com/${j.repo}/pull/${j.number + 71}` });
+    stop("ship");
+    await ship();
   } catch (x) { if (x !== "gone" && x !== "until") throw x; }
 }
 
@@ -281,10 +319,19 @@ const cardScene = (kind) => async () => {
   await past(); const j = addJob(0); await play(j, { quick: true, until: "work-early" }); addJob(2);
   openCard(kind === "key" ? null : j, kind); if (kind === "key") ready.model = false;
 };
+// The first part of the job is history. It starts to live at the watch.
+const later = async (j, how) => { await play(j, { ...how, quick: true, until: "ship" }); setTimeout(() => play(j, { ...how, from: "ship" }), 2500 / speed); };
 const scenes = {
   empty: async () => {},
   idle: past,
   busy: async () => { await past(); const j = addJob(0); addJob(2); addJob(1); await play(j, { quick: true, until: "work" }); },
+  // The pull request is open and CI runs. The checks end after some seconds, then the job is done.
+  watching: async () => { await past(); const j = addJob(0); await play(j, { quick: true, until: "watch", ci: "pass" }); return null; },
+  "watching-job": async () => { const j = addJob(0); await play(j, { quick: true, until: "watch", ci: "pass" }); return j; },
+  "ci-pass": async () => { const j = addJob(0); later(j, { card: null, ci: "pass" }); return j; },
+  "ci-fixed": async () => { const j = addJob(0); later(j, { card: null, ci: "fail" }); return j; },
+  "ci-queued": async () => { await past(); const j = addJob(0); await play(j, { quick: true, until: "ci-queued", ci: "fail" }); return null; },
+  "ci-failed": async () => { const j = addJob(0); await play(j, { quick: true, until: "ci-failed", ci: "fail" }); return j; },
   live: async () => { const j = addJob(0); addJob(2); pump(); return j; },
   still: async () => { const j = addJob(0); await play(j, { quick: true, until: "work" }); return j; },
   done: async () => { const j = addJob(0); await play(j, { quick: true }); return j; },
