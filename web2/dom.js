@@ -82,24 +82,27 @@ export function plain(text) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
-export const STAGES = ["read", "setup", "work", "check", "review", "ship", "watch"];
-export const isOver = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
-
-// A patch as rows. Text says + and −, so colour is not the only sign.
-export function diffRows(patch, limit = Infinity) {
-  const box = h("div.diff");
-  let n = 0, more = 0;
-  for (const line of patch.replace(/\n$/, "").split("\n")) {
-    if (/^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|old mode|new mode|rename )/.test(line)) continue;
+// A patch as rows. Text says + and −, so colour is not the only sign. `lines` adds the line numbers of the new file.
+export function diffRows(patch, limit = Infinity, lines = false) {
+  const box = h("div.diff"), wide = h("div.wide"), num = (v) => lines && h("s", null, v == null ? "" : String(v));
+  box.append(wide);
+  let n = 0, more = 0, at = 0, inside = false;
+  const all = patch.replace(/\n$/, "").split("\n");
+  for (let i = 0; i < all.length; i++) {
+    const line = all[i];
+    // "--- " can also be a removed line, so look at the next line too.
+    if (/^diff --git /.test(line) || (/^--- /.test(line) && /^\+\+\+ /.test(all[i + 1] || ""))) inside = false;
+    if (line[0] === "@") inside = true;
+    else if (!inside && /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|dissimilarity|old mode|new mode|rename |copy |Binary files )/.test(line)) continue;
     if (n >= limit) { more++; continue; }
     n++;
     const c = line[0];
-    if (c === "@") { const m = line.match(/^@@[^@]*@@ ?(.*)/); if ((m && m[1]) || box.childElementCount) box.append(h("div.at", null, (m && m[1]) || "⋯")); }
-    else if (c === "+") box.append(h("div.add", null, h("i", null, "+"), line.slice(1) || " "));
-    else if (c === "-") box.append(h("div.del", null, h("i", null, "−"), line.slice(1) || " "));
-    else if (c !== "\\") box.append(h("div", null, h("i", null, " "), line.slice(1) || " "));
+    if (c === "@") { const m = line.match(/^@@ -\S+ \+(\d+)\S* @@ ?(.*)/); if (m) at = +m[1]; if ((m && m[2]) || wide.childElementCount) wide.append(h("div.at", null, (m && m[2]) || "⋯")); }
+    else if (c === "+") wide.append(h("div.add", null, num(at++), h("i", null, "+"), line.slice(1) || " "));
+    else if (c === "-") wide.append(h("div.del", null, num(null), h("i", null, "−"), line.slice(1) || " "));
+    else if (c !== "\\") wide.append(h("div", null, num(at++), h("i", null, " "), line.slice(1) || " "));
   }
-  return { box, more };
+  return { box, more, count: n };
 }
 
 // Split one patch into files.
@@ -109,8 +112,9 @@ export function patchFiles(patch) {
     if (!part.trim()) continue;
     const add = part.match(/^\+\+\+ (?:b\/)?(.+)$/m), old = part.match(/^--- (?:a\/)?(.+)$/m), git = part.match(/^diff --git a\/(.+?) b\//);
     const path = add && add[1] !== "/dev/null" ? add[1] : old ? old[1] : git ? git[1] : "patch";
-    out.push({ path, gone: !!add && add[1] === "/dev/null", patch: part,
-      added: (part.match(/^\+(?!\+\+ )/gm) || []).length, removed: (part.match(/^-(?!-- )/gm) || []).length });
+    const text = part.slice(Math.max(0, part.search(/^@@/m)));
+    out.push({ path, gone: !!add && add[1] === "/dev/null", fresh: !!old && old[1] === "/dev/null", patch: part,
+      added: (text.match(/^\+(?!\+\+ b\/)/gm) || []).length, removed: (text.match(/^-(?!-- a\/)/gm) || []).length });
   }
   return out;
 }

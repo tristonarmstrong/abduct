@@ -38,6 +38,14 @@ export function makeFlat(canvas, images) {
       g.globalAlpha = 1; g.restore();
       if (o.glass > .02) { g.strokeStyle = `rgba(236,232,223,${.3 * o.glass})`; g.lineWidth = 1; g.stroke(jar); }
     },
+    tube(o) {
+      const css = (c, a) => `rgba(${c.map((v) => Math.round(Math.min(1, v) * 255))},${a})`, way = new Path2D(), R = Math.min(12, o.d * .8);
+      if (o.d) { way.moveTo(0, o.tops[0]); way.arcTo(0, o.d, o.n, o.d, R); way.arcTo(o.n, o.d, o.n, o.tops[1], R); way.lineTo(o.n, o.tops[1]); } else { way.moveTo(0, 0); way.lineTo(o.n, 0); }
+      g.save(); g.transform(...o.m); g.lineCap = "butt"; const line = (w, c) => { g.lineWidth = w; g.strokeStyle = c; g.stroke(way); };
+      line(o.r * 2 + 1.5, o.live ? css(o.col, .75) : `rgba(232,228,218,${.24 * o.faint})`); line(o.r * 2 - 1, "#14141d");
+      const [a, b] = o.goo; if (b > a + 1) { g.lineCap = "round"; g.setLineDash([Math.max(1, b - a - o.r), 1e5]); g.lineDashOffset = -(a + o.r * .5); line(o.r * 1.25, css(o.col, o.live ? 1 : .8)); }
+      g.restore();
+    },
     alien(a) {
       g.globalAlpha = a.fade; set(a.body); part("body"); part("hand");
       set(a.head); part("head");

@@ -8,7 +8,7 @@ export class Ufo {
   constructor() {
     this.x = -200; this.y = 100; this.vx = this.vy = 0; this.w = 190; this.wide = new Spring(190, 90, 14); this.home = { x: 0, y: 0, w: 190 }; this.fade = 1;
     this.bank = new Spring(0, 90, 11); this.gulp = new Spring(0, 240, 12); this.legs = new Spring(0, 90, 13); this.beam = 0; this.beamT = 0; this.aim = null; this.foot = 60;
-    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.drift = this.t; this.park = null; this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.asleep = false; this.nose = null; this.speed = 0;
+    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.drift = this.t; this.park = null; this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.prize = null; this.light = .42; this.asleep = false; this.nose = null; this.speed = 0;
   }
   get busy() { return !!(this.trip || this.trips.length); }
   send(make) { this.trips.push(make); }
@@ -63,9 +63,10 @@ export class Ufo {
       const a = this.park(), sweep = Math.sin(d_ * .8);
       gx = a.x + Math.sin(d_ * .37) * 3; gy = a.y - a.h - this.w * .34 + Math.sin(d_ * .87) * 3; k = 17; c = 7;
       const there = Math.hypot(gx - this.x, gy - this.y) < 26;
-      this.aim = () => { const b = this.park ? this.park() : a; return [b.x + sweep * b.w * .27, b.y - 3]; }; this.foot = a.w * .17; this.beamT = there || calm ? .42 : 0;
+      this.aim = () => { const b = this.park ? this.park() : a; return [b.x + sweep * b.w * .27, b.y - 3]; }; this.foot = a.w * .17; this.beamT = there || calm ? this.light : 0;
     } else {
       gx = g0.x + Math.sin(d_ * .53) * g0.w * .10 + Math.sin(d_ * .21) * g0.w * .06; gy = g0.y + Math.sin(d_ * .87) * g0.w * .055 + Math.cos(d_ * .37) * g0.w * .03;
+      if (this.prize && !this.item) { this.aim = () => { const [mx, my] = this.mouth(); return [mx, my + this.w * .62]; }; this.foot = this.w * .24; this.beamT = .5; }
       if (this.nose) { const [nx, ny] = this.nose(); gx += clamp(nx - gx, -50, 50); gy += clamp(ny - gy, -24, 24); }
       // A game: it gives way to the pointer, but never far. The user can always catch it.
       if (p && p.still < 3) { const dx = this.x - p.x, dy = this.y - p.y, d = Math.hypot(dx, dy), r = this.w * .85; if (d < r && d > 1 && !env.wants) { const f = (1 - d / r) * this.w * .42; gx += (dx / d) * f; gy += (dy / d) * f * .8; } }
@@ -85,12 +86,13 @@ export class Ufo {
 
     const s = this.w / 281, gu = clamp(this.gulp.x, -.2, .3);
     this.m = mul(mul(shift(this.x, this.y), turn(this.bank.x)), mul(scale(s * (1 + gu * .5), s * (1 - gu) * (1 - clamp(this.vy * .00012, -.08, .08))), shift(-MID[0], -MID[1])));
-    if (this.item) this.carry(this.item, dt, calm);
+    if (this.item) this.carry(this.item, dt, calm); else if (this.prize) this.carry(this.prize, dt, calm);
     const [mx, my] = this.mouth(), aim = this.aim ? this.aim() : [mx, my + 200];
-    this.scan = scan ? this.beam : 0;
+    const slow = scan || (this.prize && !this.item && !this.busy && !this.drag);
+    this.scan = slow ? this.beam : 0;
     return {
       m: this.m, legsM: mul(this.m, shift(0, -34 * (1 - clamp(this.legs.x, 0, 1.1)))), time: t, power: this.power, alarm: this.alarm, fade: this.fade,
-      beam: this.beam > 0 ? { x: mx, y: my - 6 * s, tx: aim[0], ty: Math.max(aim[1], my + (scan ? 14 : 40)), power: this.beam * .95, mouth: this.w * .11, foot: this.foot, time: scan ? d_ * .45 : t } : null, mouth: [mx, my],
+      beam: this.beam > 0 ? { x: mx, y: my - 6 * s, tx: aim[0], ty: Math.max(aim[1], my + (scan ? 14 : 40)), power: this.beam * .95, mouth: this.w * .11, foot: this.foot, time: slow ? d_ * .45 : t } : null, mouth: [mx, my],
     };
   }
 
@@ -107,6 +109,11 @@ export class Ufo {
       if (q >= 1) { i.mode = "gone"; i.fade = 0; }
     } else if (i.mode === "fall") { i.vy += dt * 1500; i.x += i.vx * dt; i.y += i.vy * dt; i.rot += i.vr * dt; i.glow = 0; i.fade = Math.max(0, i.fade - dt * 1.3); }
     else if (i.mode === "carried") { i.x = near(i.x, mx, dt, .07); i.y = near(i.y, my + this.w * .30, dt, .07); i.rot = near(i.rot, -this.vx * .0006, dt, .1); i.spin += dt * 1.5; i.fade = Math.min(1, i.fade + dt * 5); }
+    else if (i.mode === "prize") {
+      // It hangs in the beam and turns a little from side to side.
+      const q = this.w / 190, x = mx + Math.sin(i.t * .5) * 3, y = my + this.w * .40; i.w = near(i.w, 96 * q, dt, .3); i.h = i.w * 2 / 3; i.x = calm ? mx : near(i.x, x, dt, .16); i.y = calm ? y : near(i.y, y, dt, .16);
+      i.rot = calm ? 0 : Math.sin(i.t * .7) * .05; i.spin = calm ? 0 : Math.sin(i.t * .45) * .35; i.fade = calm ? 1 : Math.min(1, i.fade + dt * 4);
+    }
     else if (i.mode === "land") { i.v += dt * 1.7; const q = ease(i.v); i.from = i.from || { x: i.x, y: i.y, w: i.w, h: i.h, r: i.rot, s: i.spin }; const [ax, ay] = i.to(); i.x = i.from.x + (ax - i.from.x) * q; i.y = i.from.y + (ay - i.from.y) * q; const z = 1 - .62 * q; i.w = i.from.w * z; i.h = i.from.h * z; i.rot = i.from.r * (1 - q); i.spin = i.from.s + (Math.round(i.from.s / (2 * Math.PI)) * 2 * Math.PI - i.from.s) * q; i.fade = 1 - ease((i.v - .8) / .35); if (i.v > 1.15) i.mode = "gone"; }
   }
 }

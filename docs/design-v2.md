@@ -13,6 +13,33 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 - **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.
 
+## Job page
+
+The page of a job is a lab. It has three levels, and the technical details are never the first thing.
+
+1. **The lab** (`#job`). Seven glass pods (Read, Set up, Work, Check, Review, Ship, Watch) stand on the floor, and glass tubes join them. The goo is the job. The pod of the present stage is large, its goo bubbles, and the UFO parks above it. Finished pods keep a little green goo. When the stage changes, the goo goes through the tube. Tubes below the floor go from Check, Review and Watch back to Work, and the goo in them is red. Each pod has a name, its time, and its round. The words: one large sentence (`job.now`), "Stage 3 of 7: Work" with round, time, cost and model, and 3 actions at most. An action is the title of a tool or the result of a check, never a command, an output, or a thought. The controls are the pull request, the `+` and `−` button, Stop, and one quiet link to the log.
+2. **One stage** (`#job/work`), or the log (`#job/log`). A click on a pod opens it. The lab goes to the left side and stands there from top to bottom. The steps are grouped by round, one line for each step, and the newest round is open. A click on a line shows the command and its output, the change of an edit, the output of a check, or the words of the model. New steps come at the end, and nothing moves by itself. "Newest" follows the end until the user scrolls up. Escape and "Back to the lab" go back.
+3. **All code changes.** The `+` and `−` button shows each file with its counts and line numbers, and a list of the files.
+
+| State | Pod of the stage | UFO and alien |
+|---|---|---|
+| queued | no goo in the lab | the UFO waits in the sky |
+| working | large, green, bubbles | the UFO parks above it, the alien types |
+| waiting | violet; the lab is small below the card | the alien asks |
+| watching | large, green, calm | stronger blue light |
+| CI failed, waits in the line | dim red | the UFO waits |
+| done | all pods green and the same size | the UFO holds the pull request in its beam |
+| failed | large, red, with the reason in words | the antennae hang |
+| stopped | dim | the UFO waits |
+
+A stage that did not run says "skipped". A stage that found a problem says "sent it back".
+
+On a narrow window the lab stands at level 1 too, and at level 2 only the button "Back to the lab" stays. On a low window the actions go beside the numbers.
+
+The past does not move and makes no sound: a page that opens, or connects again, jumps to the present state. With reduced motion the goo does not travel.
+
+Files: `stages.js` makes the state of each stage from the events (no page, tests in `dev/stages.test.js`, run `bun test web2/dev`), `log.js` makes steps from the events, `rows.js` draws the steps, `job.js` is the page, and `stage.js` paints pods and tubes in its one loop.
+
 ## Look
 
 Tokens from klectr.dev: ink `#0d0d13` `#13131b` `#1a1a24`; lines `rgba(232,228,218,.09)` and `.16`; paper `#ece8df`, muted `#a8a59d`, faint `#8b8982`; alien green `#86e3a6`; violet `#cba6f7` as the second light; UFO blue for the beam, taken from the picture. IBM Plex Sans SemiBold for headings, IBM Plex Mono for code, 14px panel radius, 10px buttons, cream primary button. Red only for failure. See `klectr-design.md`.

@@ -134,8 +134,9 @@ function newJob(kind, repo, number, title, over = {}) {
 
 // ---- one job, step by step. `quick` writes the log with no delay, for finished scenes.
 
+// `back`: the stages that send the work back, in order: "check", "review". `review: false`: the review is off.
 // `ci`: "" goes from ship to done, "pass", "fail" (it fails one time, he repairs it), "hold" (it runs until the scene ends).
-async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null } = {}) {
+async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null, back = [], review = true } = {}) {
   const mine = run;
   let clock = Date.now() - (quick ? 340000 : 0);
   const live = () => mine === run && ["working", "watching", "waiting", "queued"].includes(j.status);
@@ -195,6 +196,21 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
   const tests = (fail) => Array.from({ length: 34 }, (_, i) => `✓ test/${["csv", "cart", "invoice", "dates", "menu"][i % 5]}.test.ts > case ${i + 1} [${(Math.random() * 9).toFixed(2)}ms]`).join("\n")
     + (fail ? "\n✗ test/csv.last-row.test.ts > keeps the last row [1.20ms]\n  expected 2 rows, got 1\n\n 34 pass\n 1 fail" : "\n\n 37 pass\n 0 fail\nRan 37 tests across 6 files. [412.00ms]");
 
+  // A stage sends the work back.
+  const again = async (stage, note) => {
+    ev("stage", { stage, status: "fail", note }); push(j, { status: "working", stage: "work", now: "Works on the problems" });
+    ev("stage", { stage: "work", status: "start", note: "" });
+  };
+  const repair = async (look, fix) => {
+    await type("think", "The last line of the file is empty, and the old code kept it as a row. The new code drops it. I will look at the test again and change one line.");
+    await tool("read", look, "test/upload.test.ts", "test(\"keeps an empty last line\", () => {", { ms: 700 });
+    const call = "t" + ++callNo; turn(); now(fix);
+    ev("tool", { call, name: "edit", title: fix, arg: "src/export/csv.ts" }); ev("edit", { call, path: "src/export/csv.ts", added: 9, removed: 3, patch: PATCH }); ev("tool_end", { call, ok: true, ms: 9, tail: "" }); await wait(700);
+    stop("round2");
+    await tool("bash", "Runs all the tests", "bun test", tests(false), { ms: 1800 });
+    ev("stage", { stage: "work", status: "pass", note: "2 files" });
+  };
+
   const ship = async () => {
     push(j, { stage: "ship", now: "Opens the pull request" });
     ev("stage", { stage: "ship", status: "start", note: "" });
@@ -248,24 +264,39 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
     await tool("bash", "Runs all the tests", "bun test", tests(false), { ms: 3200 });
     ev("stage", { stage: "work", status: "pass", note: "2 files" });
 
-    push(j, { stage: "check", now: "Runs the checks in a clean box" });
-    ev("stage", { stage: "check", status: "start", note: "" });
-    if (ends === "failed") {
-      await check("test", "bun run test", "fail", 1500, "FAIL test/db.test.ts\n  connect ECONNREFUSED 127.0.0.1:5432\n\n 1 failed, 36 passed");
-      ev("stage", { stage: "check", status: "fail", note: "round 3 of 3" });
-      push(j, { status: "failed", now: "The checks did not pass", ended_at: quick ? clock : Date.now(), error: "The tests need a database that is not in the box." });
-      return;
-    }
-    await check("typecheck", "bun run typecheck", "pass", 1300, "");
-    await check("test", "bun run test", "pass", 1900, " 37 pass\n 0 fail");
-    await check("lint", "bun run lint", "known", 900, "src/legacy/menu.js\n  12:3  error  'x' is never used  no-unused-vars\n\n1 problem");
-    ev("note", { text: "lint fails on the clean code too. The PR will say so." });
-    ev("stage", { stage: "check", status: "pass", note: "2 pass, 1 known" });
+    let round = 0;
+    for (const bad of [...back, ""]) {
+      round++;
+      push(j, { stage: "check", now: "Runs the checks in a clean box" });
+      ev("stage", { stage: "check", status: "start", note: "" }); stop("check");
+      if (ends === "failed") {
+        await check("test", "bun run test", "fail", 1500, "FAIL test/db.test.ts\n  connect ECONNREFUSED 127.0.0.1:5432\n\n 1 failed, 36 passed");
+        ev("stage", { stage: "check", status: "fail", note: "The tests need a database that is not in the box." });
+        push(j, { status: "failed", now: "The job failed", ended_at: quick ? clock : Date.now(), error: "The tests need a database that is not in the box." });
+        return;
+      }
+      await check("typecheck", "bun run typecheck", "pass", 1300, "");
+      await check("test", "bun run test", bad === "check" ? "fail" : "pass", 1900, bad === "check" ? "✗ test/upload.test.ts > keeps an empty last line [2.10ms]\n  expected 3 rows, got 2\n\n 36 pass\n 1 fail" : " 37 pass\n 0 fail");
+      if (bad === "check") { await again("check", "Failed: test"); stop("again-check"); await repair("Reads the failed test", "Keeps an empty last line"); continue; }
+      await check("lint", "bun run lint", "known", 900, "src/legacy/menu.js\n  12:3  error  'x' is never used  no-unused-vars\n\n1 problem");
+      ev("note", { text: "lint fails on the clean code too. The PR will say so." });
+      ev("stage", { stage: "check", status: "pass", note: "2 pass, 1 known" });
+      // Abduct reviews one time, or never.
+      if (!review || back.slice(0, round - 1).includes("review")) break;
 
-    push(j, { stage: "review", now: "A second reader checks the change" });
-    ev("stage", { stage: "review", status: "start", note: "" });
-    await type("say", "ok. The change does what the issue asks. It adds no other behaviour.");
-    ev("stage", { stage: "review", status: "pass", note: "no problems" });
+      push(j, { stage: "review", now: "A second reader checks the change" });
+      ev("stage", { stage: "review", status: "start", note: "" }); stop("review");
+      await tool("bash", "Tests a file with only one line", "printf 'a,b' | bun run csv", "[[\"a\",\"b\"]]", { ms: 900 });
+      if (bad === "review") {
+        await tool("bash", "Tests a file with old Mac line ends", "printf 'a,b\\r1,2' | bun run csv", "[[\"a\",\"b\\r1\",\"2\"]]", { ok: false, ms: 1200 });
+        ev("note", { text: "The review found problems:\n- A file with old Mac line ends becomes one row.\n- The test does not cover a file with only one line." });
+        await again("review", "The review found problems"); stop("again-review");
+        await repair("Reads the problems of the review", "Splits on each kind of line end"); continue;
+      }
+      await type("say", "The change does what the issue asks. It adds no other behaviour.");
+      ev("stage", { stage: "review", status: "pass", note: "The review found no problems" });
+      break;
+    }
 
     stop("ship");
     await ship();
@@ -336,6 +367,19 @@ const scenes = {
   still: async () => { const j = addJob(0); await play(j, { quick: true, until: "work" }); return j; },
   done: async () => { const j = addJob(0); await play(j, { quick: true }); return j; },
   failed: async () => { const j = addJob(0); await play(j, { quick: true, ends: "failed" }); return j; },
+  // The states of the lab.
+  queued: async () => { const a = addJob(0); await play(a, { quick: true, until: "work" }); return addJob(2); },
+  check: async () => { const j = addJob(0); await play(j, { quick: true, until: "check" }); return j; },
+  review: async () => { const j = addJob(0); await play(j, { quick: true, until: "review" }); return j; },
+  round2: async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["check"], until: "round2" }); return j; },
+  "review-back": async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["check", "review"], until: "again-review" }); return j; },
+  "review-found": async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["review"], until: "round2" }); return j; },
+  "review-off": async () => { const j = addJob(0); await play(j, { quick: true, review: false }); return j; },
+  rounds: async () => { const j = addJob(0); await play(j, { quick: true, back: ["check", "review"], ci: "pass" }); return j; },
+  // It starts at once and goes back two times. Nothing asks.
+  back: async () => { const j = addJob(0); play(j, { card: null, back: ["check", "review"], ci: "fail" }); return j; },
+  stopped: async () => { const j = addJob(0); await play(j, { quick: true, until: "work" }); emit(j, "note", { text: "You stopped the job." }); push(j, { status: "stopped", now: "You stopped this job", ended_at: Date.now() }); return j; },
+  pr: async () => { const j = addJob(2, { title: "Add keyboard navigation to the menu, to the sub menus, to the language switch and to the search field, and keep the focus ring visible in the dark theme and in the high contrast theme of Windows" }); await play(j, { quick: true, card: null, until: "work" }); push(j, { now: "Compares how the menu, the sub menus and the search field move the focus in the old and the new code" }); return j; },
   waiting: async () => { await cardScene("question")(); return jobs[2]; },
   many: async () => { await cardScene("diff")(); openCard(null, "key"); openCard(jobs[2], "budget"); },
   broken: async () => { ready.podman = false; setTimeout(() => { ready.podman = true; tellReady(); }, 8000); },

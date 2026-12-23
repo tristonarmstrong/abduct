@@ -172,6 +172,28 @@ void main(){
   col.rgb += g * glass; col.a = max(col.a, (edge * .15 + in_ * .10) * glass);
   gl_FragColor = col;
 }`,
+  // A glass tube in its own space, in pixels: x goes along it. A straight tube is the line y = 0 from 0 to n.
+  // A way back goes down at x = 0, along at depth d, and up at x = n. s is the way of the goo from the start.
+  tube: SMOOTH + `varying vec2 p; uniform vec4 way; uniform vec2 goo; uniform float r, px, time, live, faint; uniform vec3 col;
+void main(){
+  float n = way.x, d = way.y, c, s, in_ = 1.;
+  if (d < 1.) { c = abs(p.y); s = p.x; in_ = clamp(min(p.x, n - p.x) / px + .5, 0., 1.); }
+  else {
+    float R = min(12., d * .8); vec2 q = vec2(abs(p.x - n * .5) - n * .5 + R, p.y - d + R);
+    c = abs((q.x > 0. && q.y > 0. ? length(q) : max(q.x, q.y)) - R);
+    s = q.y > q.x ? d - way.z + p.x : p.x < n * .5 ? p.y - way.z : d - way.z + n + d - p.y;
+    in_ = clamp((p.y - (p.x < n * .5 ? way.z : way.w)) / px + .5, 0., 1.);
+  }
+  float wall = exp(-pow((c - r) / (px * .9), 2.)), hole = clamp((r - c) / px + .5, 0., 1.);
+  float w = r * (.64 + .10 * live * sin(s * .10 - time * 9.)), e = max(goo.x + w - s, s - goo.y + w), g = length(vec2(max(e, 0.), c)) - w;
+  float a = clamp(-g / px + .5, 0., 1.) * step(goo.x + .5, goo.y), top = sm(w, 0., length(vec2(max(e, 0.), p.y + w * .35)) * (d < 1. ? 1. : 0.) + (d < 1. ? 0. : c));
+  vec4 k = vec4(vec3(.052, .052, .075), .82) * hole * faint;
+  k = mix(k, vec4(col * (.62 + .38 * top + .35 * live), 1.), a);
+  k.rgb += col * exp(-max(g, 0.) * .16) * (1. - a) * live * .42 * step(goo.x + .5, goo.y);
+  k.rgb += mix(vec3(.91, .89, .85), col * 2.2, min(1., live * 5.)) * (wall * (.26 + .22 * min(1., live * 5.)) + hole * .05 * sm(r, 0., abs(p.y + r * .45)) * step(d, 1.)) * faint + col * wall * .10 * live;
+  k.a = max(k.a, wall * .3 * faint);
+  gl_FragColor = k * in_;
+}`,
 };
 function HEAD_ROOM() {
   // The room: ink, two soft lights as on klectr.dev, the light of the UFO, and the light of the pointer.
@@ -309,6 +331,10 @@ export async function makePainter(canvas, images) {
     pod(o) {
       const m = .12;
       quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-m, -m, 1 + m, 1 + m], { balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
+    },
+    // o: m puts the space of the tube on the page, n, d, tops (where the two legs of a way back start), r, goo [from, to], col, live 0..1
+    tube(o) {
+      const e = o.r + 14; quadOf("tube", o.m, o.d ? [-e, Math.min(...o.tops), o.n + e, o.d + e] : [0, -e, o.n, e], { way: [o.n, o.d, o.tops[0], o.tops[1]], goo: o.goo, r: o.r, px: 1 / D, time: o.live ? o.time : 0, live: o.live, faint: o.faint, col: o.col });
     },
     alien(a) {
       const v = { spot: a.spot, spotCol: a.spotCol, tint: a.tint, fade: a.fade };

@@ -1,8 +1,9 @@
 // Abduct. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
-import { $, h, put, workLink, outLink, span, ago, post, STAGES, isOver } from "./dom.js";
+import { $, h, put, workLink, outLink, ago, post } from "./dom.js";
 import * as stage from "./stage.js";
 import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP, CHIRP } from "./sfx.js";
-import { JobView, levelOf, prNo } from "./job.js";
+import { isOver, levelOf } from "./stages.js";
+import { JobView, prNo } from "./job.js";
 import { bindInbox, setCards, waiting, cardKey } from "./inbox.js";
 import "./feel.js";
 
@@ -13,6 +14,10 @@ const link = $("link"), form = $("drop"), voice = $("voice"), home = $("home");
 const view = new JobView($("job"), stage.withFrame);
 bindMute($("mute"));
 bindInbox((id) => jobs.get(id), (id) => { inbox = inbox.filter((c) => c.id !== id); soon(); }, () => { mood(); if (view.id) pots(); stage.moved(); });
+// The steps of the job are here: the lab jumps to its present state.
+view.onReady = () => { pots(); mood(); stage.moved(); };
+// The pod of a job: on its own page, it is the pod of the current stage.
+const podOf = (id) => (view.id === id ? view.pod : id);
 
 // ---- the stream of events
 
@@ -61,38 +66,38 @@ function take(e, quiet) {
       const j = e.value, old = jobs.get(j.id);
       if (!old && asking && !quiet) stage.expect(j.id);
       jobs.set(j.id, j);
-      if (view.id === j.id) view.update(j);
+      if (view.id === j.id) { const way = view.update(j); if (way && !quiet && !document.body.hasAttribute("data-card")) stage.sendGoo(way.from, way.to, way.back); }
       if (!quiet && old && old.status !== j.status) j.status === "watching" ? opened(j, seen) : ended(j, seen);
       soon(); break;
     }
     case "stage":
       if (quiet) break;
       // The end of the watch is the big moment, and that comes with the job itself.
-      if (e.stage === "watch") { if (e.status === "fail") { stage.stir(e.job, .4, .5, .5, false); if (seen) { stage.alien.jolt(.5); play(CHIRP, { x: stage.alien.x, variant: 5, loud: .8 }); } } break; }
-      if (e.status === "pass") { stage.stir(e.job, .8, .5, .5, false); if (seen && e.stage !== "ship") play(PASS, { x: podX(e.job) }); }
-      else if (e.status === "fail" && seen) play(FAIL, { loud: .5, x: podX(e.job) });
+      if (e.stage === "watch") { if (e.status === "fail") { stage.stir(podOf(e.job), .4, .5, .5, false); if (seen) { stage.alien.jolt(.5); play(CHIRP, { x: stage.alien.x, variant: 5, loud: .8 }); } } break; }
+      if (e.status === "pass") { stage.stir(podOf(e.job), .8, .5, .5, false); if (seen && e.stage !== "ship") play(PASS, { x: podX(e.job) }); }
+      else if (e.status === "fail" && seen) { play(FAIL, { loud: .5, x: podX(e.job) }); if (view.id) stage.alien.jolt(.8); }
       break;
-    case "tool": if (!quiet && seen) { stage.alien.press(1); stage.stir(e.job, .34, undefined, undefined, false); if (view.id) play(POP, { x: stage.alien.x }); } break;
-    case "edit": if (!quiet && seen) stage.stir(e.job, .5); break;
+    case "tool": if (!quiet && seen) { stage.alien.press(1); stage.stir(podOf(e.job), .34, undefined, undefined, false); if (view.id) play(POP, { x: stage.alien.x }); } break;
+    case "edit": if (!quiet && seen) stage.stir(podOf(e.job), .5); break;
     case "delta": case "tool_out": {
       const now = performance.now(); if (quiet || !seen || now - tapAt < 130) break;
-      tapAt = now; stage.alien.press(.32); if (Math.random() < .2) stage.stir(e.job, .1); break;
+      tapAt = now; stage.alien.press(.32); if (Math.random() < .2) stage.stir(podOf(e.job), .1); break;
     }
     case "check": if (quiet || e.status === "run") break;
-      if (e.where === "ci") stage.stir(e.job, .35, .5, .4, false); else if (seen) stage.visit(e.job, e.status !== "fail"); break;
+      if (e.where === "ci") stage.stir(podOf(e.job), .35, .5, .4, false); else if (seen) stage.visit(podOf(e.job), e.status !== "fail"); break;
     case "card":
       if (!inbox.some((c) => c.id === e.value.id)) inbox = [...inbox, e.value];
-      setCards(inbox); if (!quiet) { play(CALL, { x: stage.alien.x }); stage.stir(e.job, .6, .5, .6, false); tell(e.value); }
+      setCards(inbox); if (!quiet) { play(CALL, { x: stage.alien.x }); stage.stir(podOf(e.job), .6, .5, .6, false); tell(e.value); }
       soon(); break;
     case "answered": inbox = inbox.filter((c) => c.id !== e.card); setCards(inbox); soon(); break;
   }
 }
-const podX = (id) => { const n = view.id === id ? view.vessel : rows.get(id)?.glass; if (!n) return null; const r = n.getBoundingClientRect(); return r.left + r.width / 2; };
+const podX = (id) => { const n = view.id === id ? view.vat : rows.get(id)?.glass; if (!n) return null; const r = n.getBoundingClientRect(); return r.left + r.width / 2; };
 
 // The pull request is open and its checks run: a small moment. The big one comes when the job is done.
 function opened(j, seen) {
-  play(PASS, { x: podX(j.id) }); stage.stir(j.id, .8, .5, .5, false);
-  if (seen) { stage.alien.nod(); const n = podX(j.id); if (n != null) stage.party(n, stage.podY(j.id), 40, .4); }
+  play(PASS, { x: podX(j.id) }); stage.stir(podOf(j.id), .8, .5, .5, false);
+  if (seen) { stage.alien.nod(); const n = podX(j.id); if (n != null) stage.party(n, stage.podY(podOf(j.id)), 40, .4); }
 }
 
 // The job can end while the checks did not end well: a person closed the pull request, or CI still fails. Then there is no party.
@@ -100,8 +105,9 @@ const SO_SO = /closed|\bfail|waits|still runs|cancel|changed the branch/i;
 function ended(j, seen) {
   if (j.status === "done" && SO_SO.test(j.now || "")) { play(PASS, { x: podX(j.id) }); if (seen) stage.alien.nod(); }
   else if (j.status === "done") {
-    recent = { mood: "done", until: Date.now() + 9000 }; play(DONE, { x: podX(j.id) }); if (seen) stage.cheer(); stage.stir(j.id, 1, .5, .5, false);
-    const pr = (j.pr_url || "").match(/\/pull\/(\d+)/), to = view.id === j.id ? () => view.prLink() : () => { const r = rows.get(j.id); return r && (r.pr.hidden ? r.now : r.pr); };
+    recent = { mood: "done", until: Date.now() + 9000 }; play(DONE, { x: podX(j.id) }); if (seen) stage.cheer(); stage.stir(podOf(j.id), 1, .5, .5, false);
+    // On the page of the job, the UFO keeps the result in its beam (see `mood`). At home, it brings it.
+    const pr = view.id === j.id ? null : (j.pr_url || "").match(/\/pull\/(\d+)/), to = () => { const r = rows.get(j.id); return r && (r.pr.hidden ? r.now : r.pr); };
     // The link is there at once. The UFO only makes a show of it.
     setTimeout(() => { const n = to(); if (n && pr && n.isConnected) stage.bring("pr", "#" + pr[1], j.repo, n, () => { n.classList.add("landed"); setTimeout(() => n.classList.remove("landed"), 1400); }); }, 700);
   } else if (j.status === "failed") { recent = { mood: "failed", until: Date.now() + 9000 }; play(FAIL, { x: podX(j.id) }); }
@@ -112,9 +118,12 @@ function mood() {
   const j = view.id && jobs.get(view.id), all = [...jobs.values()];
   stage.setMood(waiting() ? "ask" : j ? ({ done: "done", failed: "failed", working: "work", watching: "watch" }[j.status] || "idle")
     : recent && recent.until > Date.now() ? recent.mood : all.some((x) => x.status === "working") ? "work" : all.some((x) => x.status === "watching") ? "watch" : "idle");
-  // The UFO parks above a pull request that waits for its checks, but not while there is a question.
-  const on = j ? j.status === "watching" && j : all.filter((x) => x.status === "watching" && rows.has(x.id)).sort((a, b) => a.created_at - b.created_at)[0];
-  stage.park(on && !document.body.hasAttribute("data-card") ? on.id : null);
+  // The UFO parks above the current stage of the job on the screen. At home, above a pull request that waits for its checks.
+  // Not while there is a question.
+  const on = j ? /^(working|watching|waiting)$/.test(j.status) && j : all.filter((x) => x.status === "watching" && rows.has(x.id)).sort((a, b) => a.created_at - b.created_at)[0];
+  const card = document.body.hasAttribute("data-card"), prize = j && j.status === "done" && j.pr_url && !card && view.part === "";
+  stage.park(on && !card ? podOf(on.id) : null, j && j.status === "working" ? .30 : j ? .62 : .42);
+  prize ? stage.keep("pr", "#" + prNo(j), j.repo, podOf(j.id)) : stage.keep(null);
 }
 
 function tell(card) {
@@ -155,11 +164,10 @@ function paint() {
 
   pots(shown); mood();
 }
-// While he asks in a job, the pod makes room for him.
+let left = null;           // the pod that comes back from the lab
 function pots(shown = []) {
-  if (view.id && jobs.has(view.id) && document.body.hasAttribute("data-card")) return stage.setPods([]);
-  if (view.id && jobs.has(view.id)) { const j = jobs.get(view.id); stage.setPods([{ id: j.id, node: view.vessel, ...look(j) }]); }
-  else if (!home.hidden) stage.setPods(shown.map((j) => ({ id: j.id, node: rows.get(j.id).glass, ...look(j) })));
+  if (view.id && view.lab) { stage.setLab(view.tubes()); stage.setPods(view.pods()); left = view.pod; }
+  else if (!home.hidden) { stage.setLab(null); stage.setPods(shown.map((j) => ({ id: j.id, as: left && left.startsWith(j.id + "/") ? left : null, node: rows.get(j.id).glass, ...look(j) }))); }
 }
 const look = (j) => ({ state: j.status, level: levelOf(j), heat: j.status === "working" ? .55 : j.status === "waiting" ? .3 : j.status === "watching" ? .16 : 0 });
 
@@ -271,7 +279,7 @@ addEventListener("keydown", (e) => {
   const el = document.activeElement, field = /^(INPUT|TEXTAREA)$/.test(el.tagName);
   if (e.key === "Escape") {
     if (el === link) { link.value = ""; typing(false); speak(); }
-    else if (!field && view.id) location.hash = "";
+    else if (!field && view.id) location.hash = view.part ? encodeURIComponent(view.id) : "";
     return;
   }
   if (field || e.ctrlKey || e.metaKey || e.altKey || home.hidden) return;
@@ -283,8 +291,9 @@ addEventListener("keydown", (e) => {
 let from = null, first = true;
 function route() {
   if (!loaded) return;
-  let id = "";
-  try { id = decodeURIComponent(location.hash.slice(1)); } catch {}
+  // #job, #job/stage or #job/log
+  let id = "", part = "";
+  try { [id, part = ""] = location.hash.slice(1).split("/").map(decodeURIComponent); } catch {}
   const job = jobs.get(id), same = job ? view.id === id : !home.hidden && !home.hasAttribute("data-leave");
   if (!same || first) {
     if (job) {
@@ -296,14 +305,18 @@ function route() {
       } else home.hidden = true;
       $("job").hidden = false;
       if (view.id !== id) view.open(job);
+      view.show(part);
       document.body.dataset.view = "job";
-      stage.setPlaces({ alien: view.spots.alien, ufo: view.spots.ufo, bed: view.spots.bed, ledge: null, words: null }, first);
+      stage.setPlaces({ alien: view.spots.alien, ufo: view.spots.ufo, bed: view.spots.bed, ledge: part ? null : view.spots.ledge, words: null }, first);
     } else {
       home.removeAttribute("data-leave"); home.hidden = false; $("job").hidden = true; view.close(); document.body.dataset.view = "home"; scrollTo(0, 0);
       stage.setPlaces({ alien: $("spot-alien"), ufo: $("spot-ufo"), bed: $("spot-bed"), ledge: $("ledge"), words: $("head-2").parentNode }, first);
     }
     if (form.dataset.kind) speak();
     from = null; first = false;
+  } else if (job && view.part !== part) {
+    view.show(part);
+    stage.setPlaces({ ledge: view.part ? null : view.spots.ledge });
   }
   paint(); stage.moved();
 }
