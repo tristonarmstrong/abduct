@@ -1,0 +1,15 @@
+namespace factory
+
+test "the window uses a browser that has app windows, and the default browser if there is none" {
+    provide { std.sys.MemFs } {
+        let cfg = Config { path: "/usr/bin:/flat/bin", ..test_config() }
+        assert ui_command(cfg, "u").program == "xdg-open"
+        std.sys.Fs.make_dir_all("/flat/bin")?
+        std.sys.write_text("/flat/bin/com.brave.Browser", "")?
+        let flat = ui_command(cfg, "u")
+        assert flat.program == "/flat/bin/com.brave.Browser" && flat.args[0] == "--app=u"
+        std.sys.Fs.make_dir_all("/usr/bin")?
+        std.sys.write_text("/usr/bin/google-chrome", "")?
+        assert ui_command(cfg, "u").program == "/usr/bin/google-chrome"
+    }
+}

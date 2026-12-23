@@ -11,7 +11,7 @@ blood build factory.main -o out/factory
 out/factory
 ```
 
-The page opens in its own window. The first start asks for a DeepSeek key. The first job builds the work box, which takes some minutes. Factory builds it again when `box/Containerfile` changes.
+The page opens in its own window if Chrome, Chromium, Brave, Edge or Vivaldi is installed (Flatpaks too). If not, it opens as a tab in your default browser. It does not have to be your main browser. The first start asks for a DeepSeek key. The first job builds the work box, which takes some minutes. Factory builds it again when `box/Containerfile` changes.
 
 To add Factory to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`. If Factory runs already, the menu entry only opens the window.
 

@@ -11,9 +11,15 @@ priv fn load_token(cfg: Config) -> str needs { std.sys.Fs, std.sys.Random } fail
     token
 }
 
-/// The command that opens the UI in its own window.
+/// Browsers that can open a page in its own window with `--app`. The names with dots are Flatpaks.
+priv const BROWSERS: [str; 13] = [
+    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "brave", "microsoft-edge", "vivaldi",
+    "com.google.Chrome", "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge", "com.vivaldi.Vivaldi",
+]
+
+/// The command that opens the UI in its own window. With no such browser, it opens a tab in the default browser.
 priv fn ui_command(cfg: Config, url: str) -> std.sys.Command needs { std.sys.Fs } {
-    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+    for name in BROWSERS {
         if cfg.find(name) is .Some(chrome) {
             let cmd = std.sys.command(chrome)
             cmd.args.push("--app=$url")
