@@ -1,76 +1,349 @@
+<div align="center">
+
+<img src="docs/images/logo.png" width="128" alt="Factory">
+
 # Factory
 
-Factory is a local software factory. Drop a link to a GitHub issue or PR. Factory does the work and opens a draft PR. It asks you only when it needs a decision.
+**Drop a GitHub link. Get a draft pull request.**
 
-## Start
+<p>
+  <img alt="platform: Linux" src="https://img.shields.io/badge/platform-Linux-333?style=flat-square">
+  <img alt="language: Blood 0.0.19" src="https://img.shields.io/badge/language-Blood_0.0.19-dc1f3a?style=flat-square">
+  <img alt="model: DeepSeek Flash" src="https://img.shields.io/badge/model-DeepSeek_Flash-4d6bfe?style=flat-square">
+  <img alt="sandbox: Podman rootless" src="https://img.shields.io/badge/sandbox-Podman_rootless-892ca0?style=flat-square">
+  <img alt="status: early" src="https://img.shields.io/badge/status-early-orange?style=flat-square">
+</p>
 
-You need Linux, `podman` (rootless), `gh` (signed in), `git`, `curl` and Blood 0.0.19.
+[Features](#features) · [Quick start](#quick-start) · [Architecture](#architecture) · [Settings](#settings) · [FAQ](#faq)
+
+</div>
+
+## Introduction
+
+Factory is a software factory that runs on your own computer. Give it a link to a GitHub issue or pull request. An AI agent does the work in a sealed container, and Factory opens a **draft** pull request. You write no code. Factory asks you only when it needs a decision.
+
+![Home screen with demo data](docs/images/home.webp)
+
+## Features
+
+- 🛸 **One action.** Drop a link or paste it. There is no form.
+- 👀 **Live view.** See each thought, command and change at the moment it happens.
+- 📥 **Inbox.** When Factory needs you, it shows one card with one question and a recommended answer.
+- 🔒 **Sealed work.** The agent has no network, no secrets and no access to your folders.
+- ✅ **Code decides.** Tests, lint and diff rules decide if the work passes. The model does not.
+- 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
+- 🔁 **CI repair.** Factory follows the CI of the PR and repairs failed checks, 2 times at most.
+- 💾 **Safe restart.** Jobs continue after a restart or a crash.
+- 🚫 **You keep control.** Factory never merges and never force-pushes.
+
+<details>
+<summary>See the live view of a job</summary>
+
+![Live view of a job with demo data](docs/images/job.webp)
+
+</details>
+
+## Quick start
+
+### Requirements
+
+| Tool | Why |
+|---|---|
+| Linux | Tested only on Fedora (arm64) |
+| [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or later | Builds Factory |
+| `podman` (rootless) | Runs the containers |
+| `gh` (signed in), `git`, `curl` | GitHub and the model |
+| A [DeepSeek API key](https://platform.deepseek.com) | The model. DeepSeek charges you for its use. |
+
+### Install and start
 
 ```sh
+gh repo clone tristonarmstrong/factory
+cd factory
 blood build factory.main -o out/factory
 out/factory
 ```
 
-The page opens in its own window if Chrome, Chromium, Brave, Edge or Vivaldi is installed (Flatpaks too). If not, it opens as a tab in your default browser. It does not have to be your main browser. The first start asks for a DeepSeek key. The first job builds the work box, which takes some minutes. Factory builds it again when `box/Containerfile` changes.
+To add Factory to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`.
 
-To add Factory to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`. If Factory runs already, the menu entry only opens the window.
+### First job
 
-To stop Factory, press Ctrl+C. A job that works continues at the next start.
+1. Paste your DeepSeek key into the first card.
+2. Drop a link to a GitHub issue on the window. You need push access to the repository.
+3. Wait. The first job builds the work box, which takes some minutes.
+4. Read the draft PR.
 
-If the app crashes, Factory starts it again, 5 times in 10 minutes at most. The jobs continue and an open window stays connected. `crash.log` in the data folder has the reason. A job that was active in 3 crashes fails.
+To stop Factory, press `Ctrl+C`. If you started it from the menu, run `pkill -INT -x factory`. When you close the window, Factory continues to run.
 
-## How it works
+> [!IMPORTANT]
+> Factory sends parts of the repository to the DeepSeek API. Do not use it on code that must not leave your computer.
 
-1. `read`: Factory reads the issue with `gh`.
-2. `setup`: It clones the repository and installs the dependencies in a container. This is the only step with a network. If the repository needs a different Node than version 22, this step gets it from nodejs.org. If an install fails, it tries one fallback. If that fails too, it asks you.
-3. `work`: The model works in a container with no network, no secrets and no host folders.
-4. `check`: Factory runs the checks on a clean copy in a new container. If a check failed before the change too, only new failed tests count (pytest, vitest, jest, go test, cargo test, phpunit and Pest).
-5. `review`: A model with a new context tests the change in its own container. It must give a command for each problem. Factory runs these commands in a clean container and gives the outputs to the agent, one time. The review ends after 40 steps, 10 minutes or 0.15 USD.
-6. `ship`: Factory pushes a branch and opens a draft PR. It never merges.
-7. `watch`: Factory follows the CI of the PR. If the CI fails, the model gets the log and repairs the change, 2 times at most. If GitHub does not answer for 60 minutes, the watch ends. Other jobs can work at the same time.
+## Architecture
 
-`docs/design.md` has the complete contract.
+### Overview
 
-## Files
+Factory is one program. It serves its own UI, keeps the state of all jobs, and starts normal command-line tools for the other work.
 
-- `~/.config/factory/key`: the DeepSeek key. `DEEPSEEK_API_KEY` overrides it.
-- `~/.local/share/factory/`: the session token and the jobs.
+```mermaid
+flowchart TB
+    user(["You"])
+    subgraph pc["Your computer"]
+        ui["Browser window<br/>web2/ and Blood wasm"]
+        subgraph app["out/factory (one Blood program)"]
+            sup["Supervisor"]
+            web["Web server<br/>127.0.0.1:4666"]
+            desk["Desk<br/>jobs, inbox, events"]
+            worker["Worker<br/>one job at a time"]
+            watch["Watch<br/>CI of open PRs"]
+        end
+        files[("Data folder<br/>job.json, events.jsonl")]
+        subgraph pod["Podman, rootless"]
+            box["Work box<br/>no network, no secrets"]
+        end
+    end
+    gh["GitHub"]
+    ds["DeepSeek API"]
+    user -->|"drops a link"| ui
+    ui -->|"HTTP POST"| web
+    web -->|"SSE"| ui
+    sup -->|"restarts after a crash"| web
+    web <--> desk
+    desk <--> worker
+    desk <--> watch
+    desk --> files
+    worker -->|"podman exec"| box
+    box -->|"patch only"| worker
+    worker -->|"curl"| ds
+    worker -->|"git, gh"| gh
+    watch -->|"gh"| gh
+```
+
+### The stages of a job
+
+Code controls the stages (blue). The model works only inside `work` and `review` (green).
+
+```mermaid
+flowchart TB
+    read["read<br/>the issue or PR"] --> setup["setup<br/>clone, dependencies"]
+    setup --> work["work<br/>the agent"]
+    work --> check["check<br/>tests in a clean box"]
+    check -->|"pass"| review["review<br/>tries to break it"]
+    check -->|"fail, 3 rounds at most"| work
+    review -->|"no problem"| ship["ship<br/>draft PR"]
+    review -->|"proven problem, 1 time"| work
+    ship --> watch["watch<br/>CI on GitHub"]
+    watch -->|"CI fails, 2 times at most"| work
+    watch -->|"CI passes"| done(["done"])
+    classDef agent fill:#2f7d55,stroke:#7fe0a8,color:#ffffff
+    classDef code fill:#24324a,stroke:#6fb6ff,color:#ffffff
+    class work,review agent
+    class read,setup,check,ship,watch code
+```
+
+| Stage | What it does |
+|---|---|
+| `read` | Reads the issue or PR and its comments. Checks that it is open and that you can push. |
+| `setup` | Clones the repository, installs the dependencies and runs the checks one time as a baseline. |
+| `work` | The agent finds the cause, changes the code and tests it. |
+| `check` | Runs the checks in a new container. A test that failed before the change does not count. |
+| `review` | An agent with a new context tests the change. The limits are 40 steps, 10 minutes and 0.15 USD. |
+| `ship` | Pushes a branch and opens a draft PR. For a PR link, it pushes to the branch of that PR. |
+| `watch` | Follows the CI. Other jobs can work at the same time. |
+
+### Containers and trust
+
+Factory does not trust the agent, the repository or the text of an issue. Work leaves a container only as a patch. Factory checks the patch and applies it to its own clean clone. The DeepSeek key and the GitHub login stay on the host.
+
+```mermaid
+flowchart TB
+    subgraph host["Host (trusted)"]
+        clone["Clean clone"]
+        verify["Patch parser<br/>and diff rules"]
+    end
+    subgraph boxes["Containers (not trusted)"]
+        s["setup<br/>network on, no agent"]
+        img[("Image of this job")]
+        w["work<br/>network off, agent"]
+        c["check<br/>network off"]
+        r["review<br/>network off"]
+    end
+    net(("Internet"))
+    net -->|"dependencies"| s
+    clone -->|"copy of the code"| s
+    s -->|"podman commit"| img
+    img --> w
+    img --> c
+    img --> r
+    w -->|"patch"| verify
+    verify -->|"apply"| c
+    verify -->|"apply"| r
+    verify -->|"apply and commit"| clone
+    clone -->|"git push"| net
+```
+
+### One job, step by step
+
+```mermaid
+sequenceDiagram
+    actor U as You
+    participant W as Window
+    participant F as Factory
+    participant M as DeepSeek
+    participant B as Box
+    participant G as GitHub
+    U->>W: Drop a link
+    W->>F: POST /api/drop
+    F->>G: Read the issue (gh)
+    F->>B: Set up the box and run the checks one time
+    loop Until the agent calls done
+        F->>M: Messages and tools
+        M-->>F: Thinking and tool calls (stream)
+        F-->>W: Live events (SSE)
+        F->>B: Run the tool (no network)
+        B-->>F: Output
+    end
+    opt The agent needs a decision
+        F-->>W: Inbox card
+        U->>W: Choose an answer
+        W->>F: POST /api/answer
+    end
+    F->>B: Check and review in clean boxes
+    F->>G: Push the branch and open a draft PR
+    loop Until the CI ends
+        F->>G: Read the checks
+    end
+    F-->>W: Done
+```
+
+### The states of a job
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: link accepted
+    queued --> working: worker is free
+    working --> waiting: card
+    waiting --> working: answer
+    working --> watching: PR is open
+    watching --> working: CI fails
+    watching --> done: CI ends
+    working --> failed: error or limit
+    working --> stopped: you press Stop
+    watching --> stopped: you press Stop
+    waiting --> stopped: you press Stop
+    done --> [*]
+    failed --> [*]
+    stopped --> [*]
+```
+
+[`docs/design.md`](docs/design.md) has the complete contract: the API, the events and all limits.
+
+## Technology
+
+| Part | Technology |
+|---|---|
+| Backend | Blood |
+| UI | HTML, CSS and JavaScript with no framework, WebGL |
+| Goo, dust and sounds | Blood, compiled to WebAssembly |
+| Live updates | Server-sent events |
+| Containers | Podman, rootless |
+| Model | `deepseek-flash`. After 2 failed rounds, `deepseek-v4-pro`. |
+
+## Project structure
+
+```text
+factory/
+├── src/            backend
+│   ├── desk.blood          state of all jobs, inbox, events
+│   ├── worker.blood        the queue
+│   ├── stage_*.blood       the stages of a job
+│   ├── watch.blood         CI of open PRs
+│   ├── model.blood         DeepSeek calls
+│   ├── prompt.blood        instructions for the agent
+│   ├── box.blood           containers
+│   ├── web.blood           web server
+│   └── supervisor.blood    restart after a crash
+├── web2/           UI (default)
+├── web/            first UI
+├── wasm2/, wasm/   WebAssembly modules of the two UIs
+├── box/            Containerfile of the work box
+├── desktop/        menu entry and icon
+├── tests/          end-to-end tests
+├── bench/          benchmark with real issues
+└── docs/           design contracts and measurements
+```
 
 ## Settings
 
-| Variable | Meaning |
-|---|---|
-| `FACTORY_HOME`, `FACTORY_CONFIG` | Other folders for the data and the key |
-| `FACTORY_PORT` | Other port than 4666 |
-| `FACTORY_WEB` | Other folder for the UI than `web2/` |
-| `FACTORY_MODEL_URL`, `FACTORY_GH` | Replacements for DeepSeek and `gh`, for tests |
-| `FACTORY_EFFORT`, `FACTORY_MAX_TOKENS` | How much the model thinks during the work (`max`), and the largest answer in tokens (256000) |
-| `FACTORY_REVIEW` | `tools` (normal), `blind` (the reviewer sees only the diff) or `off` |
-| `FACTORY_REVIEW_MS` | Time limit of the review (600000) |
-| `FACTORY_POLL_MS` | Time between two looks at the CI (30000). The other times of the watch change with it. |
-| `FACTORY_NO_OPEN=1` | Do not open the window. `url` in the data folder has the link. |
+Factory needs no settings. These variables are for tests and special cases.
 
-## Tests
+| Variable | Default | Meaning |
+|---|---|---|
+| `DEEPSEEK_API_KEY` | | Overrides the saved key |
+| `FACTORY_PORT` | `4666` | Port of the UI |
+| `FACTORY_HOME` | `~/.local/share/factory` | Folder for the data |
+| `FACTORY_CONFIG` | `~/.config/factory` | Folder for the key |
+| `FACTORY_WEB` | `web2/` | Folder of the UI |
+| `FACTORY_EFFORT` | `max` | How much the model thinks |
+| `FACTORY_MAX_TOKENS` | `256000` | Largest answer in tokens |
+| `FACTORY_REVIEW` | `tools` | `tools`, `blind` (the reviewer sees only the diff) or `off` |
+| `FACTORY_REVIEW_MS` | `600000` | Time limit of the review |
+| `FACTORY_POLL_MS` | `30000` | Time between two looks at the CI |
+| `FACTORY_NO_OPEN` | | `1` does not open the window. The file `url` in the data folder has the link. |
+| `FACTORY_MODEL_URL`, `FACTORY_GH` | | Replacements for DeepSeek and `gh` |
+
+## Development
 
 ```sh
-blood test            # unit tests
-tests/e2e.sh          # end-to-end tests with podman, a fake gh and a mock model, 4 at a time
-tests/e2e.sh ask stop # some tests only
+blood test                          # unit tests
+tests/e2e.sh                        # end-to-end tests, 4 at a time
+tests/e2e.sh ask stop               # some tests only
 blood test -k random --seeds 0:5000 # more random input for the parsers
+bun web2/dev/mock.js                # the UI with demo data, on port 4778
 ```
 
-The end-to-end tests do not contact GitHub or DeepSeek. The test `node` downloads Node. `E2E_JOBS=2` runs only 2 at a time.
+The end-to-end tests use a fake GitHub and a mock model, so they cost nothing. The test `node` downloads Node. [`bench/`](bench/README.md) measures Factory with the real model, which costs money.
 
-## Code
+## FAQ
 
-- `src/desk.blood`: the state of all jobs, the inbox and the events
-- `src/worker.blood`, `src/stage_*.blood`: the stages of a job
-- `src/supervisor.blood`: starts the app again after a crash
-- `src/watch.blood`, `src/checks.blood`, `src/redact.blood`: the CI of an open PR, and its logs
-- `src/model.blood`, `src/stream.blood`, `src/guard.blood`, `src/history.blood`: DeepSeek
-- `src/prompt.blood`, `src/tools.blood`: what the agent reads and can do
-- `src/box.blood`, `src/proc.blood`, `src/git.blood`, `src/github.blood`: containers and programs
-- `src/rules.blood`, `src/patch.blood`, `src/detect.blood`, `src/node.blood`, `src/failures.blood`: diff rules, patch checks, detection of checks, the Node version and failed tests
-- `src/web.blood`: the web server
-- `box/Containerfile`: the work box
-- `desktop/`: the menu entry and its icon
+<details>
+<summary><b>How good is it?</b></summary>
+
+In our small benchmark with real issues, Factory solved 7 of 10 hard issues. A hard job took 7 to 13 minutes and cost 0.09 to 0.21 USD. We also used these issues to improve the prompts, so new issues can give a lower result. [`docs/model.md`](docs/model.md) has the details. Always read the PR before you merge it.
+
+</details>
+
+<details>
+<summary><b>Do I need Chrome?</b></summary>
+
+No. With Chrome, Chromium, Brave, Edge or Vivaldi, Factory opens in its own window. With other browsers, it opens as a normal tab.
+
+</details>
+
+<details>
+<summary><b>What does one job cost at most?</b></summary>
+
+At 1.00 USD, Factory stops and asks you. An answer that is in progress can go a little over this limit.
+
+</details>
+
+<details>
+<summary><b>Factory crashed. Where is the reason?</b></summary>
+
+Read `crash.log` in the data folder. Factory starts again automatically, 5 times in 10 minutes at most. A job that was active in 3 crashes fails.
+
+</details>
+
+<details>
+<summary><b>Does it work on macOS or Windows?</b></summary>
+
+Not now.
+
+</details>
+
+## Contributing
+
+Open an issue before a large change. Before you open a PR, run `blood check`, `blood test` and `tests/e2e.sh`. If you change the behavior, update `docs/design.md` first.
+
+## License
+
+This project has no license yet. Until it has one, all rights stay with the author.
