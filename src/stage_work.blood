@@ -25,30 +25,12 @@ pub fn stage_work(mut s: Shift) needs { Rig } fails { Halt } {
 /// Reads the answers to cards about the loop, and opens such a card if a limit is reached.
 priv fn before_turn(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = take_answer(mut s.rec, FOR_BALANCE)
-    if take_answer(mut s.rec, FOR_BUDGET) is .Some(_) {
-        s.rec.max_turns = s.rec.job.turns + LIMIT_TURNS
-        s.rec.max_cost = s.rec.job.cost_usd + LIMIT_COST
-        s.rec.max_ms = s.rec.work_ms + LIMIT_MS
-    }
+    take_budget(mut s.rec)
     if take_answer(mut s.rec, FOR_STUCK) is .Some(a) {
         s.rec.quiet_turns = 0
         s.h.add(user_message(if a.text != "" { "The user says: ${a.text}" } else { "Continue. Try a different way to solve the problem. Call done when the work is complete." }))?
     }
-    let limit = if s.rec.job.turns >= s.rec.max_turns {
-        "${s.rec.job.turns} steps"
-    } else if s.rec.job.cost_usd >= s.rec.max_cost {
-        "${std.text.fmt_f64_fixed(s.rec.job.cost_usd, 2)} USD"
-    } else if s.rec.work_ms >= s.rec.max_ms {
-        "${s.rec.work_ms / 60_000} minutes"
-    } else {
-        ""
-    }
-    if limit != "" {
-        ask_user(mut s.rec, Card {
-            kind: "budget", title: "The job used $limit. Continue?", body: "The job reached its limit. It can continue with the same limit again.",
-            options: [option("more", "Continue"), option("stop", "Stop the job")],
-        }, FOR_BUDGET)?
-    }
+    check_cost(mut s.rec)?
     if s.h.same >= SAME_STOP { ask_stuck(mut s, "The agent does the same step again and again.")? }
     if s.h.model_spoke_last {
         s.rec.quiet_turns += 1
@@ -67,8 +49,8 @@ priv fn ask_stuck(mut s: Shift, body: str) needs { Rig } fails { Halt } {
 
 priv fn turn(mut s: Shift) needs { Rig } fails { Halt } {
     s.now("Thinks")
-    let model = if s.rec.check_fails >= 2 { PRO } else { FLASH }
-    let r = ask_model(mut s.rec, model, s.h.lines, TOOLS)?
+    let model = if s.rec.check_fails >= 2 || s.rec.ci_rounds >= 2 { PRO } else { FLASH }
+    let r = ask_model(mut s.rec, model, s.cfg.work, s.h.lines, TOOLS)?
     s.rec.job.turns += 1
     if r.content.trim() != "" { tell_say(s.rec.job.id, r.content.trim()) }
     if !r.calls.is_empty() { s.rec.quiet_turns = 0 }
@@ -85,11 +67,16 @@ priv fn do_call(mut s: Shift, call: Call) needs { Rig } fails { Halt } {
         }
     }
     match tool {
-        .Bash { command, seconds } => do_bash(mut s, call, command, seconds)?
+        .Bash { command, seconds, title } => do_bash(mut s, call, command, seconds, title)?
         .Read { path, start, end } => do_read(mut s, call, path, start, end)?
         .Edit { path, old, new } => do_edit(mut s, call, path, old, new)?
         .Ask { question, options, recommended, why } => do_ask(mut s, call, question, options, recommended, why)?
         .Done { title, summary } => {
+            // The other calls of the same turn must run before the check.
+            if s.h.pending.len() > 1 {
+                s.finish_call(call, "Error: done must be the last call. Look at the results of your other calls. Then call done again.")?
+                return
+            }
             s.rec.title = title.clone()
             s.rec.summary = summary.clone()
             s.pass("")
@@ -105,17 +92,34 @@ pub fn Shift.finish_call(mut s: Shift, call: Call, text: str) needs { std.sys.Fs
     s.h.answer(call, out)?
 }
 
-priv fn do_bash(mut s: Shift, call: Call, command: str, seconds: u64) needs { Rig } fails { Halt } {
+priv fn do_bash(mut s: Shift, call: Call, command: str, seconds: u64, title: str) needs { Rig } fails { Halt } {
     let id = s.id()
-    let title = title_of(command)
+    if s.tree == "" { let _ = s.new_changes()? }
+    let before = s.patch()
     s.now(title)
     tell_tool(id, call.id, "bash", title, command)
     let r = run_output(command_in_box(id, s.box(), command, seconds), call.id)?
     let output = std.text.from_utf8_lossy(r.out.view_of())
+    refresh_patch(mut s)?
+    if s.patch() != before { show_changes(mut s, call.id)? }
     tell_end(id, call.id, r.ok(), r.ms, output)
     let status = if r.timed_out || is_time_over(r.code) { "The command did not end in $seconds seconds. It was stopped." } else { "exit code ${r.code}" }
-    refresh_patch(mut s)?
     s.finish_call(call, "$status\n$output")?
+}
+
+priv const MAX_SHOWN_FILES: u64 = 20
+priv const MAX_SHOWN_BYTES: u64 = 40_000
+
+/// Shows the files that a command changed. The model often changes files with a script.
+priv fn show_changes(mut s: Shift, call: str) needs { Rig } fails { Halt } {
+    let patch = s.new_changes()?
+    let files = parse_patch(patch) catch { BadPatch { .. } => return }
+    let left = MAX_SHOWN_BYTES
+    for f in files.slice(0, std.num.min(files.len(), MAX_SHOWN_FILES)) {
+        let text = first_part(hunks_of(patch_of_files(patch, [f.path.clone()])), std.num.min(left, MAX_EVENT_PATCH))
+        left -= text.len()
+        tell_edit(s.id(), call, f.path, LineDiff { added: f.added, removed: f.removed, text })
+    }
 }
 
 priv fn do_read(mut s: Shift, call: Call, path: str, start: u64, end: u64) needs { Rig } fails { Halt } {
@@ -144,6 +148,7 @@ priv fn do_edit(mut s: Shift, call: Call, path: str, old: str, new: str) needs {
     tell_edit(id, call.id, path, d)
     tell_end(id, call.id, true, (std.sys.Clock.now() - from) / 1_000_000, "")
     refresh_patch(mut s)?
+    s.tree = ""
     s.finish_call(call, "The file $path is changed: ${d.added} new lines, ${d.removed} removed lines.")?
 }
 

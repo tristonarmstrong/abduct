@@ -12,8 +12,8 @@ priv fn call_problem(name: str, args: str) -> str {
 }
 
 test "good calls are read, with limits for the time" {
-    assert tool("bash", "{\"command\":\"ls\"}")? == .Bash { command: "ls", seconds: 120 }
-    assert tool("bash", "{\"command\":\"ls\",\"timeout_s\":\"9999\"}")? == .Bash { command: "ls", seconds: 600 }
+    assert tool("bash", "{\"command\":\"ls\"}")? == .Bash { command: "ls", seconds: 120, title: "Looks through the code" }
+    assert tool("bash", "{\"title\":\"Shows\\n the\\u001b\\u202e files \",\"command\":\"ls\",\"timeout_s\":\"9999\"}")? == .Bash { command: "ls", seconds: 600, title: "Shows the files" }
     assert tool("read", "{\"path\":\"/work/a.py\",\"start\":5}")? == .Read { path: "a.py", start: 5, end: 404 }
     assert tool("done", "{\"title\":\"Fix\\n it\",\"summary\":\"s\"}")? == .Done { title: "Fix it", summary: "s" }
 }
@@ -47,4 +47,9 @@ test "a command gets a short title" {
 
 test "the tool list is valid JSON" {
     assert std.json.Value.parse(TOOLS)?.len() == 5
+}
+
+test "a long title is cut" {
+    assert short_title("\u{e9}".repeat(200)) == "\u{e9}".repeat(80)
+    assert short_title(" \n") == ""
 }

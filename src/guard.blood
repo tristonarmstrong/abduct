@@ -1,0 +1,89 @@
+/// Finds answers of the model that are not useful, so that they never go to the history.
+namespace factory
+
+/// How much new text comes between two looks for a loop.
+priv const LOOK_EVERY: u64 = 4_000
+/// The part of the text that the guard looks at.
+priv const WINDOW: u64 = 24_000
+/// A repeated block of this many bytes in total is a loop.
+priv const MIN_LOOP: u64 = 4_000
+priv const MIN_REPEATS: u64 = 5
+priv const NEEDLE: u64 = 64
+
+/// Looks for loops while the text arrives.
+pub struct LoopGuard {
+    priv think: u64 = 0
+    priv say: u64 = 0
+}
+
+/// True if the thinking or the answer says the same thing again and again.
+pub fn LoopGuard.finds(mut g: LoopGuard, r: Reply) -> bool {
+    if r.reasoning.len() >= g.think + LOOK_EVERY {
+        g.think = r.reasoning.len()
+        if is_loop(r.reasoning) { return true }
+    }
+    if r.content.len() >= g.say + LOOK_EVERY {
+        g.say = r.content.len()
+        if is_loop(r.content) { return true }
+    }
+    false
+}
+
+/// True if the end of `text` is one block again and again, or the same few lines again and again.
+pub fn is_loop(text: str) -> bool { ends_in_copies(text) || has_few_lines(last_part(text, WINDOW)) }
+
+priv fn ends_in_copies(text: str) -> bool {
+    let n = text.len()
+    if n < MIN_LOOP { return false }
+    let start = if n > WINDOW { n - WINDOW } else { 0 }
+    let block: u64 = 1
+    while block <= (n - start) / MIN_REPEATS {
+        if same_bytes(text, n - NEEDLE, n - NEEDLE - block, NEEDLE) {
+            let need = std.num.max(block * (MIN_REPEATS - 1), MIN_LOOP - block)
+            // `need` can be larger than the window when the block is large.
+            return n - start >= need + block && same_bytes(text, n - need, n - need - block, need)
+        }
+        block += 1
+    }
+    false
+}
+
+priv fn same_bytes(text: str, a: u64, b: u64, count: u64) -> bool {
+    for i in 0..count {
+        if text.byte(a + i) != text.byte(b + i) { return false }
+    }
+    true
+}
+
+/// True if a full window has almost no line that is new. Small differences between the copies are permitted.
+priv fn has_few_lines(part: str) -> bool {
+    if part.len() < WINDOW - 4 { return false }
+    let seen: std.Set<str> = std.Set.new()
+    let all: u64 = 0
+    let fresh: u64 = 0
+    for line in part.lines() {
+        let l = line.trim()
+        if l.len() < 20 { continue }
+        all += l.len()
+        if seen.insert(l.clone()) { fresh += l.len() }
+    }
+    all > WINDOW / 2 && fresh * 10 < all
+}
+
+/// The start of tool calls that the model writes as text. The API must turn them into real calls.
+priv const LEAKS: [str; 8] = [
+    "<\u{ff5c}DSML\u{ff5c}", "</\u{ff5c}DSML\u{ff5c}", "<|DSML|", "<\u{ff5c}tool", "<|tool", "<function_calls>", "<tool_call>", "<invoke name=",
+]
+
+/// Why the answer is not useful, or "". `tools` is true when the model could call tools.
+pub fn fault_of(r: Reply, tools: bool) -> str {
+    if r.finish == "length" { return "The answer reached its maximum length." }
+    if !r.calls.is_empty() { return "" }
+    if r.content.trim() == "" { return "The answer was empty." }
+    if tools {
+        for mark in LEAKS {
+            if r.content.contains(mark) { return "The answer had a tool call as text." }
+        }
+    }
+    ""
+}

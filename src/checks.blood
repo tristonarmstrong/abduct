@@ -1,0 +1,159 @@
+/// Reads the CI checks of a PR and decides what comes next. This file only reads values. The calls to
+/// GitHub are in `watch.blood`.
+namespace factory
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CheckState {
+    Pending
+    Pass
+    Fail
+    /// It waits until a person approves it.
+    Person
+    /// A person or GitHub ended it. It says nothing about the change.
+    Ended
+}
+
+/// One check run or one commit status.
+@derive(std.Eq, std.Show)
+pub struct CiCheck {
+    /// The name that the base commit uses too.
+    pub name: str
+    pub workflow: str = ""
+    pub state: CheckState
+    pub url: str = ""
+    pub started: str = ""
+    pub ms: u64 = 0
+}
+
+/// The name for the user.
+pub fn CiCheck.title(c: CiCheck) -> str { if c.workflow == "" { c.name.clone() } else { "${c.workflow} / ${c.name}" } }
+
+/// The state of a check run. `gh` uses upper case and the API uses lower case.
+priv fn run_state(status: str, conclusion: str) -> CheckState {
+    match status.ascii_lower_str() {
+        "completed" => match conclusion.ascii_lower_str() {
+            "success" | "skipped" | "neutral" => .Pass
+            "action_required" => .Person
+            "cancelled" | "stale" => .Ended
+            _ => .Fail
+        }
+        "waiting" => .Person
+        _ => .Pending
+    }
+}
+
+/// The state of a commit status.
+priv fn status_state(state: str) -> CheckState {
+    match state.ascii_lower_str() {
+        "success" => .Pass
+        "failure" | "error" => .Fail
+        _ => .Pending
+    }
+}
+
+/// A time of GitHub in Unix ms, or 0.
+priv fn ms_of(time: str) -> u64 {
+    let t = std.time.parse_rfc3339(time) catch { std.Malformed { .. } => return 0 }
+    if t.ns <= 0 { 0 } else { (t.ns / 1_000_000).to_u64() }
+}
+
+/// The checks of the last commit of a PR, from `gh pr view --json statusCheckRollup`. If a check ran
+/// more than one time, only its last run counts.
+pub fn read_rollup(v: std.json.Value) -> Vec<CiCheck> {
+    let out: Vec<CiCheck> = []
+    let .Some(list) = v.get_view("statusCheckRollup") else { return out }
+    for i in 0..list.len() {
+        let .Some(c) = list.at_view(i) else { continue }
+        let context = str_at(c, "context")
+        let next = if context != "" {
+            CiCheck { name: context, state: status_state(str_at(c, "state")), url: str_at(c, "targetUrl"), started: str_at(c, "startedAt") }
+        } else {
+            let from = ms_of(str_at(c, "startedAt"))
+            let to = ms_of(str_at(c, "completedAt"))
+            CiCheck {
+                name: str_at(c, "name"), workflow: str_at(c, "workflowName"), state: run_state(str_at(c, "status"), str_at(c, "conclusion")),
+                url: str_at(c, "detailsUrl"), started: str_at(c, "startedAt"), ms: if from > 0 && to > from { to - from } else { 0 },
+            }
+        }
+        let old = out.len()
+        for k in 0..out.len() {
+            if out[k].name == next.name && out[k].workflow == next.workflow { old = k }
+        }
+        if old == out.len() {
+            out.push(move next)
+        } else if ms_of(next.started) >= ms_of(out[old].started) {
+            out[old] = move next
+        }
+    }
+    out
+}
+
+/// The names of the checks that fail on a commit. `runs` is the answer of `check-runs` and `status`
+/// is the answer of `status`.
+pub fn failed_names(runs: std.json.Value, status: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if runs.get_view("check_runs") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(c) = list.at_view(i) else { continue }
+            if run_state(str_at(c, "status"), str_at(c, "conclusion")) is .Fail { out.push(str_at(c, "name")) }
+        }
+    }
+    if status.get_view("statuses") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(c) = list.at_view(i) else { continue }
+            if status_state(str_at(c, "state")) is .Fail { out.push(str_at(c, "context")) }
+        }
+    }
+    out
+}
+
+/// The number of the GitHub Actions job from the link of a check, or "". Only a job of `repo` counts.
+pub fn actions_job(url: str, repo: str) -> str {
+    if !url.starts_with("https://github.com/$repo/actions/runs/") { return "" }
+    let parts = url.split("/job/")
+    if parts.len() != 2 { return "" }
+    let out = ""
+    for i in 0..parts[1].len() {
+        let c = parts[1].byte(i)
+        if !std.text.is_ascii_digit(c) { break }
+        out.push_byte(c)
+    }
+    out
+}
+
+/// The times of the watch in ms.
+@derive(Copy)
+pub struct WatchTimes {
+    /// No check started in this time: the PR has no CI.
+    pub none: u64
+    /// Other checks still run this long after a failure: Factory does not wait for them.
+    pub grace: u64
+    /// The end of the watch.
+    pub all: u64
+}
+
+/// With a look each 30 seconds: 3 minutes, 10 minutes and 60 minutes.
+pub fn WatchTimes.of(poll_ms: u64) -> WatchTimes { WatchTimes { none: poll_ms * 6, grace: poll_ms * 20, all: poll_ms * 120 } }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Next {
+    Wait
+    /// There are no checks, and the time for them is over.
+    Nothing
+    AllPass
+    /// Checks fail that did not fail before the change.
+    Broken
+    /// A check waits for a person.
+    Person
+    TooLong
+}
+
+/// What to do now. `age` is the time since the push, and `fail_age` is the time since the first failure.
+pub fn Next.of(checks: [CiCheck], known: [str], age: u64, fail_age: u64, t: WatchTimes) -> Next {
+    let pending = checks.any({ c => c.state is .Pending })
+    let broken = checks.any({ c => c.state is .Fail && !is_any(c.name, known) })
+    if broken && (!pending || fail_age >= t.grace || age >= t.all) { return .Broken }
+    if pending { return if age >= t.all { .TooLong } else { .Wait } }
+    if checks.is_empty() { return if age >= t.none { .Nothing } else { .Wait } }
+    if checks.any({ c => c.state is .Person }) { .Person } else { .AllPass }
+}

@@ -4,7 +4,7 @@ namespace factory
 /// A call with good arguments.
 @derive(std.Eq, std.Show)
 pub enum Tool {
-    Bash { command: str, seconds: u64 }
+    Bash { command: str, seconds: u64, title: str }
     Read { path: str, start: u64, end: u64 }
     Edit { path: str, old: str, new: str }
     Ask { question: str, options: Vec<str>, recommended: u64, why: str }
@@ -52,7 +52,8 @@ pub fn Tool.of(call: Call) -> Tool fails { BadCall } {
             let command = need(v, "command")?
             if command.trim() == "" { fail BadCall { message: "The command is empty." } }
             if command.contains("\0") { fail BadCall { message: "The command has a NUL character." } }
-            .Bash { command, seconds: std.num.clamp(number_at(v, "timeout_s", DEFAULT_SECONDS), 1, MAX_SECONDS) }
+            let title = short_title(str_at(v, "title"))
+            .Bash { command, seconds: std.num.clamp(number_at(v, "timeout_s", DEFAULT_SECONDS), 1, MAX_SECONDS), title: if title == "" { title_of(command) } else { title } }
         }
         "read" => {
             let start = std.num.max(number_at(v, "start", 1), 1)
@@ -67,6 +68,20 @@ pub fn Tool.of(call: Call) -> Tool fails { BadCall } {
         }
         _ => fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read, edit, ask or done." }
     }
+}
+
+/// A title from the model: one line with no control characters, 80 characters at most.
+pub fn short_title(text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in one_line(text).chars() {
+        // Control characters, and characters that change the direction of text.
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200e && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
+        if count == 80 { break }
+        out.push_scalar(c)
+        count += 1
+    }
+    out.trim()
 }
 
 pub fn one_line(s: str) -> str {

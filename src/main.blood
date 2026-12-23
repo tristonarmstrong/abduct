@@ -12,13 +12,15 @@ priv fn load_token(cfg: Config) -> str needs { std.sys.Fs, std.sys.Random } fail
 }
 
 /// The command that opens the UI in its own window.
-priv fn ui_command(url: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.which("google-chrome", .AllowScripts) is .Some(chrome) {
-        let cmd = std.sys.command(chrome)
-        cmd.args.push("--app=$url")
-        return cmd
+priv fn ui_command(cfg: Config, url: str) -> std.sys.Command needs { std.sys.Fs } {
+    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+        if cfg.find(name) is .Some(chrome) {
+            let cmd = std.sys.command(chrome)
+            cmd.args.push("--app=$url")
+            return cmd
+        }
     }
-    let cmd = std.sys.command("xdg-open")
+    let cmd = std.sys.command(cfg.find("xdg-open") ?? "xdg-open")
     cmd.args.push(url.clone())
     cmd
 }
@@ -49,9 +51,10 @@ priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
     http.ServerHandle.release(move handle)
     log("ready at ${cfg.origin()}")
     log("the link with the session is in ${cfg.home}/url")
-    let browser = ui_command(url)
+    let browser = ui_command(cfg, url)
     scope {
         let work = fork { worker_loop() }
+        let watch = fork { watch_loop() }
         let help = fork {
             // The first check comes first, so that the page shows the truth when it opens.
             helper_start()
@@ -63,6 +66,7 @@ priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
         }
         Desk.close()
         std.tasks.Task.join_ok(move work)
+        std.tasks.Task.join_ok(move watch)
         std.tasks.Task.join_ok(move help)
     }
 }
@@ -77,7 +81,7 @@ priv fn start(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { std.s
     let locked = (try std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)).is_ok()
     if !locked {
         log("Factory runs already at ${cfg.origin()}")
-        if cfg.open_ui { open_ui(ui_command(url)) }
+        if cfg.open_ui { open_ui(ui_command(cfg, url)) }
         return
     }
     write_private("${cfg.home}/url", "$url\n")?

@@ -9,7 +9,7 @@ priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
     try {
         if s.rec.answer is .Some(a) && a.choice == "stop" { fail Halt.Stopped }
         if !s.rec.entered { s.enter(READ, "Reads the ${if s.rec.job.kind == "pr" { "PR" } else { "issue" }}") }
-        while s.rec.job.pr_url is .None {
+        while s.rec.job.status == WORKING {
             check_halt(id)?
             match s.rec.job.stage {
                 "read" => stage_read(mut s)?
@@ -17,10 +17,12 @@ priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
                 "work" => stage_work(mut s)?
                 "check" => stage_check(mut s)?
                 "review" => stage_review(mut s)?
+                "watch" => stage_repair(mut s)?
                 _ => stage_ship(mut s)?
             }
         }
-        end_job(mut s, DONE, "The pull request is open", "")
+        // The watcher continues with the job.
+        return
     } catch {
         Halt.Stopped => {
             tell_note(id, "You stopped the job.")
@@ -29,6 +31,10 @@ priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
         Halt.Failed { why } => {
             tell_stage(id, s.rec.job.stage, "fail", why)
             end_job(mut s, FAILED, "The job failed", why)
+        }
+        Halt.Over { note } => {
+            s.pass(note)
+            end_job(mut s, DONE, note, "")
         }
         // The record is saved. The job continues after the answer or after the next start.
         Halt.Waiting => return
@@ -48,7 +54,7 @@ priv fn end_job(mut s: Shift, status: str, now: str, error: str) needs { Desk, s
 }
 
 /// Removes the containers, the image and the clone of a job that is over. The log and the patch stay.
-priv fn clean_up(id: str) needs { Rig } fails { Halt } {
+pub fn clean_up(id: str) needs { Rig } fails { Halt } {
     clean_job(Desk.config(), id)?
     let dir = Desk.config().job_dir(id)
     for name in ["repo", "request.json"] {
@@ -98,9 +104,10 @@ pub fn helper_loop() needs { Rig } {
     }
 }
 
-priv fn find_ready() needs { Rig } fails { Halt } {
+/// Finds what the app can use, and tells the UI.
+pub fn find_ready() needs { Rig } fails { Halt } {
     let signed_in = gh(Desk.config(), "", ["auth", "status", "--hostname", "github.com"])?.ok()
     let podman = run(Run { argv: ["podman", "version", "--format", "{{.Client.Version}}"] })?.ok()
-    let image = podman && has_box_image()?
+    let image = podman && has_box_image(Desk.config())?
     Desk.set_ready(Ready { gh: signed_in, podman, box: image })
 }

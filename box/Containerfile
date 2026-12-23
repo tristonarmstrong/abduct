@@ -1,17 +1,22 @@
 # The box where the agent works. It has tools only. It has no secrets.
+# Factory builds it again when this file changes.
 FROM registry.fedoraproject.org/fedora:45
 
+# Line 1: basic tools. Line 2: compilers. Line 3: libraries that Node, Python, Go, Rust and PHP packages build against.
 RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
-        bash coreutils diffutils file findutils gawk grep patch procps-ng sed tar unzip which xz \
-        git ripgrep jq make cmake gcc gcc-c++ clang lld pkgconf-pkg-config openssl-devel sqlite \
-        python3 python3-devel python3-pip python3-pytest \
-        nodejs npm \
+        bash bc bzip2 coreutils curl diffutils file findutils gawk git git-lfs glibc-langpack-en grep hostname iproute jq openssl patch perl-interpreter perl-core procps-ng ripgrep sed sqlite tar tzdata unzip which xz zip \
+        autoconf automake clang cmake gcc gcc-c++ libtool lld make nasm pkgconf-pkg-config protobuf-compiler \
+        bzip2-devel freetype-devel gmp-devel libcurl-devel libffi-devel libicu-devel libjpeg-turbo-devel libpng-devel libpq-devel libsodium-devel libxml2-devel libxslt-devel libyaml-devel mariadb-connector-c-devel openssl-devel readline-devel sqlite-devel zlib-ng-compat-devel \
+        python3 python3.13 python3.13-devel poetry uv \
+        nodejs nodejs-devel nodejs-npm \
         golang \
         rust cargo clippy rustfmt \
-        php-cli php-mbstring php-xml php-pdo php-process composer \
-    && dnf clean all
+        composer php-cli php-bcmath php-gd php-gmp php-intl php-ldap php-mbstring php-mysqlnd php-opcache php-pdo php-pecl-redis6 php-pecl-zip php-pgsql php-process php-soap php-sodium php-xml \
+    && dnf clean all \
+    && printf 'memory_limit=2G\n' > /etc/php.d/99-factory.ini
 
-RUN npm install --global --no-fund --no-audit bun pnpm yarn && npm cache clean --force
+# corepack gives the yarn version that a repository asks for. pnpm does this itself.
+RUN npm install --global --no-fund --no-audit bun corepack pnpm && corepack enable yarn && npm cache clean --force
 
 # Blood, for repositories with a package.blood. The build checks the hash of the archive.
 ARG BLOOD_VERSION=0.0.19
@@ -25,12 +30,18 @@ RUN set -eu; case "$(uname -m)" in aarch64) host=linux-arm64 ;; *) host=linux-x8
 
 RUN useradd --uid 1000 --create-home dev && mkdir /work && chown dev:dev /work
 
-ENV CI=1 GIT_TERMINAL_PROMPT=0 PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+# GOTOOLCHAIN: a go.mod can ask for a newer Go. The setup step gets it while there is a network.
+ENV CI=1 GIT_TERMINAL_PROMPT=0 LANG=C.UTF-8 GOTOOLCHAIN=auto GOPROXY=https://proxy.golang.org,direct \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 POETRY_NO_INTERACTION=1 VIRTUAL_ENV=/home/dev/venv UV_PROJECT_ENVIRONMENT=/home/dev/venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=automatic \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_AUTO_PIN=0 COMPOSER_NO_INTERACTION=1 \
     npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false \
-    PATH=/home/dev/.local/bin:/home/dev/go/bin:/home/dev/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+    PATH=/home/dev/venv/bin:/home/dev/.local/bin:/home/dev/go/bin:/home/dev/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 
 USER dev
 WORKDIR /work
 RUN git config --global user.name Factory && git config --global user.email factory@localhost \
     && git config --global safe.directory '*' && git config --global advice.detachedHead false
+
+# Python packages go to a virtual environment. Python 3.13 has ready packages for more libraries than the newest version.
+RUN uv venv --seed --python 3.13 /home/dev/venv && pip install --no-cache-dir pytest && corepack prepare yarn@1.22.22 --activate && pnpm --version
 CMD ["sleep", "infinity"]

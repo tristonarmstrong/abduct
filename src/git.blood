@@ -34,10 +34,22 @@ pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str) -> str needs {
     std.sys.Fs.remove_tree(dir) catch {
         std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove the old clone." }
     }
-    let args = git_args(cfg, ["clone", "--depth=50", "--no-tags", "--single-branch", "--no-recurse-submodules", "--branch=$branch", "--", remote_url(repo), dir])
+    let args = git_args(cfg, ["clone", "--depth=50", "--no-tags", "--single-branch", "--no-recurse-submodules", "--branch=$branch", "--", remote_url(repo), dir.clone()])
     let r = run_shown(Run { argv: args, job: job.clone(), timeout_ms: 900_000, merge: true }, "clone", "bash", "Gets the code", "git clone ${remote_url(repo)}")?
     if !r.ok() { fail Halt.Failed { why: "Factory cannot clone $repo: ${last_part(r.trouble(), 400)}" } }
+    if std.sys.Fs.exists("$dir/.gitmodules") ?? false { get_submodules(cfg, job)? }
     git_or_fail(cfg, job, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
+}
+
+/// Gets the submodules without the GitHub login of the user. The repository gives their addresses, so
+/// a bad repository could ask for a private one.
+priv fn get_submodules(cfg: Config, job: str) needs { Rig } fails { Halt } {
+    let args: Vec<str> = [
+        "git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+        "submodule", "update", "--init", "--depth=1",
+    ]
+    let r = run_shown(Run { argv: args, cwd: clone_dir(cfg, job), job: job.clone(), timeout_ms: 600_000, merge: true }, "submodules", "bash", "Gets the submodules", "git submodule update --init")?
+    if !r.ok() { tell_note(job, "Factory cannot get the submodules. It gets only public ones. The work continues.") }
 }
 
 /// Lower case words from `title`, joined with `-`, for a branch name.
@@ -80,4 +92,14 @@ pub fn free_branch(cfg: Config, job: str, wanted: str) -> str needs { Rig } fail
         name = "$wanted-$n"
     }
     name
+}
+
+/// The commit of a branch on GitHub, or "" if there is no such branch.
+pub fn remote_head(cfg: Config, job: str, branch: str) -> str needs { Rig } fails { Halt, GhError } {
+    let r = git(cfg, job, ["ls-remote", "--heads", "origin", "refs/heads/$branch"])?
+    if !r.ok() { fail GhError { why: r.trouble() } }
+    for line in r.text().lines() {
+        if line.ends_with("\trefs/heads/$branch") { return line.split("\t")[0].clone() }
+    }
+    ""
 }

@@ -44,6 +44,8 @@ pub shareable service Desk {
     fn set_title(id: str, title: str)
     /// Queued jobs that have no title yet: id, kind, repository and number.
     fn untitled() -> Vec<Job>
+    /// Jobs whose PR has CI that runs.
+    fn watching() -> Vec<Rec>
     /// Ids of jobs whose containers must go. Each id comes one time.
     fn take_trash() -> Vec<str>
     /// Ids of jobs that are not over.
@@ -87,6 +89,7 @@ pub layer Desk.Live(config: Config, env_key: str): Desk needs { std.sys.Fs, std.
     fn set_ready(ready: Ready) { locked_set_ready(state, ready) }
     fn set_title(id: str, title: str) { locked_set_title(state, id, title) }
     fn untitled() -> Vec<Job> { locked_untitled(state) }
+    fn watching() -> Vec<Rec> { locked_watching(state) }
     fn take_trash() -> Vec<str> { locked_take_trash(state) }
     fn open_jobs() -> Vec<str> { locked_open_jobs(state) }
 }
@@ -112,6 +115,7 @@ priv fn locked_is_closing(m: std.sync.Mutex<State>) -> bool { m.with { mut st =>
 priv fn locked_set_ready(m: std.sync.Mutex<State>, ready: Ready) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_ready(mut st, ready) } }
 priv fn locked_set_title(m: std.sync.Mutex<State>, id: str, title: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_title(mut st, id, title) } }
 priv fn locked_untitled(m: std.sync.Mutex<State>) -> Vec<Job> { m.with { mut st => [r.job.clone() for r in st.recs if r.job.status == QUEUED && r.job.title == default_title(r.job)] } }
+priv fn locked_watching(m: std.sync.Mutex<State>) -> Vec<Rec> { m.with { mut st => [r.clone() for r in st.recs if r.job.status == WATCHING] } }
 priv fn locked_take_trash(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => std.mem.replace(mut st.trash, []) } }
 priv fn locked_open_jobs(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => [r.job.id.clone() for r in st.recs if !r.job.is_over()] } }
 
@@ -144,6 +148,9 @@ priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs 
             rec.job.status = QUEUED
             rec.job.now = "Continues after a restart"
         }
+        // An older version had smaller limits.
+        rec.max_turns = std.num.max(rec.max_turns, LIMIT_TURNS)
+        rec.max_ms = std.num.max(rec.max_ms, LIMIT_MS)
         st.recs.push(move rec)
     }
     // Not all events are in the log. The clock keeps `seq` above each number that a window saw before.
@@ -257,6 +264,8 @@ priv fn write_rec(st: State, rec: Rec) needs { std.sys.Fs, std.sys.Stdio } {
 /// Stores `rec`. If the user stopped the job while the worker opened a card, the stop wins.
 priv fn store(mut st: State, move rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
     let id = rec.job.id.clone()
+    // The user can stop a job while Factory looks at its CI. A job that is over stays over.
+    if find(st, id) is .Some(i) && st.recs[i].job.is_over() { return }
     if rec.job.status != WORKING && is_any(id, st.stops) {
         st.stops.retain { s => s != id }
         if !rec.job.is_over() { end_stopped(mut st, mut rec) }
@@ -356,6 +365,7 @@ priv fn put_key_card(mut st: State, body: str) needs { std.sys.Fs, std.sys.Clock
 }
 
 priv fn put_card(mut st: State, mut rec: Rec, card: Card, why: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    if find(st, rec.job.id) is .Some(i) && st.recs[i].job.is_over() { return }
     let c = card.clone()
     c.id = "c${st.seq + 1}"
     c.job = .Some(rec.job.id.clone())
@@ -391,7 +401,8 @@ priv fn take_reply(mut st: State, card: str, choice: str, text: str) -> Result<(
         push_event(mut st, rec.job.id, "answered", std.json.encode(AnsweredBody { card: card.clone(), choice: choice.clone(), text: written.clone() }), true)
         rec.card = .None
         rec.answer = .Some(Answer { choice: choice.clone(), text: written })
-        rec.job.status = QUEUED
+        // An answer about the CI needs no work in the queue.
+        rec.job.status = if rec.asked == FOR_CI { WATCHING } else { QUEUED }
         rec.job.now = "Continues with your answer"
         store(mut st, move rec)
         return .Ok(())

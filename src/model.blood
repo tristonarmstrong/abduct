@@ -1,7 +1,7 @@
 /// Calls DeepSeek with `curl`. The key goes to `curl` through stdin, so no other process can see it.
 namespace factory
 
-priv const TRIES: u64 = 5
+priv const RETRIES: u64 = 5
 
 /// The `curl` config for one request. `is_key` proved that the key cannot end its line.
 pub fn curl_config(url: str, key: str, body_file: str) -> str {
@@ -13,9 +13,9 @@ pub fn curl_config(url: str, key: str, body_file: str) -> str {
     data-binary = "@$body_file"
     write-out = "\\n\u{1e}%{http_code}\\n"
     connect-timeout = 20
-    max-time = 1800
+    max-time = 3600
     speed-limit = 1
-    speed-time = 180
+    speed-time = 300
     no-buffer
     silent
     show-error
@@ -23,7 +23,7 @@ pub fn curl_config(url: str, key: str, body_file: str) -> str {
 }
 
 /// The JSON body of a request.
-pub fn request_body(model: str, lines: [str], tools: str) -> str {
+pub fn request_body(model: str, t: Thinking, lines: [str], tools: str) -> str {
     let out = "{\"model\":\"$model\",\"messages\":["
     let first = true
     for l in lines {
@@ -31,7 +31,7 @@ pub fn request_body(model: str, lines: [str], tools: str) -> str {
         first = false
         out.push(l)
     }
-    out.push("],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"enabled\"}")
+    out.push("],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"${t.effort}\",\"max_tokens\":${t.max_tokens}")
     if tools == "" { out.push(",\"response_format\":{\"type\":\"json_object\"}") } else { out.push(",\"tools\":$tools") }
     out.push("}")
     out
@@ -52,12 +52,13 @@ pub fn Verdict.of(r: Reply) -> Verdict {
 }
 
 /// One request, with no retry.
-priv fn request(job: str, model: str, body_file: str) -> Reply needs { Rig } fails { Halt } {
+priv fn request(job: str, model: str, body_file: str, body_len: u64) -> Reply needs { Rig } fails { Halt } {
     let reply = Reply {}
     let think = Batch {}
     let say = Batch {}
+    let guard = LoopGuard {}
     let config = curl_config(Desk.config().model_url, Desk.key(), body_file)
-    let r = run_live(Run { argv: ["curl", "--disable", "--config", "-"], stdin: std.bytes.of_str(config), job: job.clone(), timeout_ms: 1_900_000, keep: 1000 }, { part =>
+    let r = run_live(Run { argv: ["curl", "--disable", "--config", "-"], stdin: std.bytes.of_str(config), job: job.clone(), timeout_ms: 3_660_000, keep: 1000 }, { part =>
         let news = reply.feed(part)
         for d in news {
             if d.channel is .Think { think.push(d.text) } else { say.push(d.text) }
@@ -65,12 +66,15 @@ priv fn request(job: str, model: str, body_file: str) -> Reply needs { Rig } fai
         let now = std.sys.Clock.now()
         send_delta(job, .Think, think.take(now, false))
         send_delta(job, .Say, say.take(now, false))
+        reply.looped = guard.finds(reply)
+        !reply.looped
     })?
     let _ = reply.finish_feed()
     let now = std.sys.Clock.now()
     send_delta(job, .Think, think.take(now, true))
     send_delta(job, .Say, say.take(now, true))
-    if reply.status == 0 { reply.other.push(r.trouble()) }
+    if reply.status == 0 && !reply.looped { reply.other.push(r.trouble()) }
+    if reply.usage == (Usage {}) && (reply.reasoning != "" || reply.content != "") { reply.usage = Usage.guess(body_len, reply) }
     let position: u64 = 0
     for c in mut reply.calls {
         position += 1
@@ -103,20 +107,32 @@ priv fn wait_for_key(mut rec: Rec, body: str) needs { Rig } fails { Halt } {
     fail Halt.Waiting
 }
 
-/// Asks the model for one answer. It adds the cost to `rec`. It retries when DeepSeek is busy, and
-/// it opens a card when only the user can help. With empty `tools` the answer is JSON text.
-pub fn ask_model(mut rec: Rec, model: str, lines: [str], tools: str) -> Reply needs { Rig } fails { Halt } {
+/// Asks the model for one answer. It adds the cost to `rec`. It asks again when DeepSeek is busy or
+/// when the answer is not useful, and it opens a card when only the user can help. With empty `tools`
+/// the answer is JSON text.
+pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str) -> Reply needs { Rig } fails { Halt } {
     if Desk.key() == "" { wait_for_key(mut rec, "Paste a key from platform.deepseek.com. The key stays on this computer.")? }
     let body_file = "${Desk.config().job_dir(rec.job.id)}/request.json"
-    write_private(body_file, request_body(model, lines, tools)) catch {
+    let body = request_body(model, t, lines, tools)
+    write_private(body_file, body) catch {
         std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the request file." }
     }
     rec.job.model = model.clone()
     let trouble = ""
-    for n in 0..TRIES {
-        let reply = request(rec.job.id, model, body_file)?
+    for n in 0..=RETRIES {
+        // An answer that is not useful costs money too.
+        if n > 0 { check_cost(mut rec)? }
+        let reply = request(rec.job.id, model, body_file, body.len())?
         rec.job.cost_usd += reply.usage.cost(model)
-        match Verdict.of(reply) {
+        let verdict = Verdict.of(reply)
+        let fault = if reply.looped { "The model said the same thing again and again." } else if verdict is .Good { fault_of(reply, tools != "") } else { "" }
+        if fault != "" {
+            trouble = fault.clone()
+            tell_note(rec.job.id, "$fault Factory asks again.")
+            Desk.save(rec)
+            continue
+        }
+        match verdict {
             .Good => return reply
             .BadKey => wait_for_key(mut rec, "DeepSeek did not accept the key. Paste a different key from platform.deepseek.com.")?
             .NoBalance => {
@@ -131,7 +147,7 @@ pub fn ask_model(mut rec: Rec, model: str, lines: [str], tools: str) -> Reply ne
             }
             .Again => {
                 trouble = "DeepSeek gave no complete answer (${reply.status}). ${reply.other.trim()}"
-                if n + 1 < TRIES { pause(rec.job.id, 1000 << n)? }
+                if n < RETRIES { pause(rec.job.id, 1000 << n)? }
             }
         }
     }
@@ -140,6 +156,33 @@ pub fn ask_model(mut rec: Rec, model: str, lines: [str], tools: str) -> Reply ne
         evidence: last_part(trouble, 1500), options: [option("again", "Try again"), option("stop", "Stop the job")],
     }, FOR_BALANCE)?
     fail Halt.Waiting
+}
+
+/// Opens the budget card if the job reached one of its limits.
+pub fn check_cost(mut rec: Rec) needs { Rig } fails { Halt } {
+    let limit = if rec.job.turns >= rec.max_turns {
+        "${rec.job.turns} steps"
+    } else if rec.job.cost_usd >= rec.max_cost {
+        "${std.text.fmt_f64_fixed(rec.job.cost_usd, 2)} USD"
+    } else if rec.work_ms >= rec.max_ms {
+        "${rec.work_ms / 60_000} minutes"
+    } else {
+        ""
+    }
+    if limit == "" { return }
+    ask_user(mut rec, Card {
+        kind: "budget", title: "The job used $limit. Continue?", body: "The job reached its limit. It can continue with the same limit again.",
+        options: [option("more", "Continue"), option("stop", "Stop the job")],
+    }, FOR_BUDGET)?
+}
+
+/// Reads the answer to the budget card.
+pub fn take_budget(mut rec: Rec) {
+    if take_answer(mut rec, FOR_BUDGET) is .Some(_) {
+        rec.max_turns = rec.job.turns + LIMIT_TURNS
+        rec.max_cost = rec.job.cost_usd + LIMIT_COST
+        rec.max_ms = rec.work_ms + LIMIT_MS
+    }
 }
 
 /// The first option of a card is the recommended one, unless the card says something else.

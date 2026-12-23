@@ -8,6 +8,8 @@ pub struct Shift {
     pub h: History = History {}
     /// The work container runs, and no old command is in it.
     pub alive: bool = false
+    /// The git tree of the work container after the last change that Factory saw, or "".
+    pub tree: str = ""
 }
 
 pub fn Shift.dir(s: Shift) -> str { s.cfg.job_dir(s.rec.job.id) }
@@ -51,10 +53,16 @@ pub fn Shift.back_to_work(mut s: Shift, note: str, text: str) needs { Desk, std.
 
 pub fn Shift.messages_file(s: Shift) -> str { "${s.dir()}/messages.jsonl" }
 
-/// Makes the work container ready. If it is gone, the job starts again from `setup`.
+/// Makes the work container ready. If it is gone, the job starts again from `setup`. After a push the
+/// job cannot start again, so Factory makes the container again from the base and the patch.
 pub fn Shift.wake_box(mut s: Shift) -> bool needs { Rig } fails { Halt } {
     if s.alive { return true }
     if revive_box(s.rec.job.id, s.box())? {
+        s.alive = true
+        return true
+    }
+    if s.rec.head() != "" {
+        rebuild_box(mut s)?
         s.alive = true
         return true
     }
@@ -72,8 +80,10 @@ pub fn Shift.put(s: Shift, name: str, text: [u8]) needs { std.sys.Fs } fails { H
 
 pub fn Shift.get(s: Shift, name: str) -> str needs { std.sys.Fs } { read_or_empty("${s.dir()}/$name") }
 
+pub fn Shift.bytes(s: Shift, name: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("${s.dir()}/$name") ?? [] }
+
 /// The patch bytes. A patch can have text that is not UTF-8.
-pub fn Shift.patch(s: Shift) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("${s.dir()}/patch.diff") ?? [] }
+pub fn Shift.patch(s: Shift) -> Vec<u8> needs { std.sys.Fs } { s.bytes("patch.diff") }
 
 /// All changes since the base, also new files. The names come out as they are, not quoted.
 priv const DIFF: str = """
@@ -97,4 +107,23 @@ pub fn Shift.take_patch(mut s: Shift) -> Vec<FilePatch> needs { Rig } fails { Ha
     s.rec.job.added = t.added
     s.rec.job.removed = t.removed
     files
+}
+
+/// Prints the tree of the index, and what changed since the tree `$1`.
+priv const CHANGES: str = """
+    cd /work || exit 1
+    t=$$(git write-tree) || exit 1
+    echo "$$t"
+    [ -z "$$1" ] || [ "$$1" = "$$t" ] || git -c core.quotePath=false diff --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$$1" "$$t"
+    """
+
+/// The changes since the last call of this function, as a patch. The index must have all changes, so
+/// `take_patch` comes first.
+pub fn Shift.new_changes(mut s: Shift) -> Vec<u8> needs { Rig } fails { Halt } {
+    let r = run(Run { keep: MAX_PATCH, ..in_box(s.rec.job.id, s.box(), CHANGES, [s.tree.clone()]) })?
+    s.tree = ""
+    let all = r.out.view_of()
+    if !r.ok() || r.cut || all.len() < 41 || all[40] != '\n' { return [] }
+    s.tree = std.text.from_utf8_lossy(all[..40])
+    all[41..].to_vec()
 }

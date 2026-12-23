@@ -46,6 +46,8 @@ pub struct Reply {
     pub done: bool = false
     /// Text that is not an event: the body of an error.
     pub other: str = ""
+    /// Factory stopped the answer, because the model repeated itself.
+    pub looped: bool = false
     priv rest: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
@@ -158,6 +160,9 @@ priv fn read_usage(u: std.json.Value) -> Usage {
 
 pub const FLASH: str = "deepseek-flash"
 pub const PRO: str = "deepseek-v4-pro"
+
+/// The usage of an answer that ended before DeepSeek gave the real numbers. One token is about 4 bytes.
+pub fn Usage.guess(body_len: u64, r: Reply) -> Usage { Usage { miss: body_len / 4, out: (r.reasoning.len() + r.content.len()) / 4 } }
 
 /// The cost in USD. The prices are the peak prices, so the real cost is this or less.
 pub fn Usage.cost(u: Usage, model: str) -> f64 {

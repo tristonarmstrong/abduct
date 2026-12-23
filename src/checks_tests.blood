@@ -1,0 +1,54 @@
+namespace factory
+
+priv fn rollup(items: str) -> Vec<CiCheck> { read_rollup(std.json.Value.parse("{\"statusCheckRollup\":[$items]}") catch { std.json.Bad { .. } => return [] }) }
+
+priv fn check(name: str, state: CheckState) -> CiCheck { CiCheck { name: name.clone(), state } }
+
+priv const PASS: CiCheck = CiCheck { name: "a", state: .Pass }
+priv const FAIL: CiCheck = CiCheck { name: "b", state: .Fail }
+priv const RUN: CiCheck = CiCheck { name: "c", state: .Pending }
+priv const T: WatchTimes = WatchTimes { none: 100, grace: 200, all: 1000 }
+
+test "check runs and commit statuses are read, and the last run counts" {
+    let c = rollup("""
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-10T15:46:58Z","completedAt":"2026-12-10T15:47:00Z","detailsUrl":"https://github.com/a/b/actions/runs/1/job/2"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-10T16:46:58Z","completedAt":"2026-12-10T16:47:01Z"},
+        {"context":"cla","state":"PENDING"},{"name":"docs","status":"COMPLETED","conclusion":"SKIPPED"},{"name":"go","status":"WAITING","conclusion":""}
+        """)
+    assert [x.title() for x in c] == ["CI / test", "cla", "docs", "go"]
+    assert c[0].state is .Pass && c[0].ms == 3000 && c[1].state is .Pending && c[2].state is .Pass && c[3].state is .Person
+    assert std.json.Value.parse("{}")?.len() == 0 && rollup("3").len() <= 1
+}
+
+test "the log comes only from a job of the same repository" {
+    assert actions_job("https://github.com/a/b/actions/runs/1/job/22?pr=3", "a/b") == "22"
+    assert actions_job("https://github.com/x/b/actions/runs/1/job/22", "a/b") == ""
+    assert actions_job("https://ci.example/1/job/2", "a/b") == "" && actions_job("https://github.com/a/b/actions/runs/1/job/-x", "a/b") == ""
+}
+
+test "the names that fail on the base come from check runs and statuses" {
+    let runs = std.json.Value.parse("{\"check_runs\":[{\"name\":\"a\",\"status\":\"completed\",\"conclusion\":\"failure\"},{\"name\":\"b\",\"status\":\"completed\",\"conclusion\":\"success\"}]}")?
+    let status = std.json.Value.parse("{\"statuses\":[{\"context\":\"c\",\"state\":\"error\"},{\"context\":\"d\",\"state\":\"pending\"}]}")?
+    assert failed_names(runs, status) == ["a", "c"]
+}
+
+test "the watch waits, ends or starts a repair" {
+    assert Next.of([], [], 99, 0, T) is .Wait && Next.of([], [], 100, 0, T) is .Nothing
+    assert Next.of([PASS], [], 1, 0, T) is .AllPass && Next.of([PASS, check("x", .Ended)], [], 1, 0, T) is .AllPass
+    assert Next.of([PASS, RUN], [], 999, 0, T) is .Wait && Next.of([PASS, RUN], [], 1000, 0, T) is .TooLong
+    assert Next.of([FAIL], [], 1, 0, T) is .Broken && Next.of([FAIL], ["b"], 1, 0, T) is .AllPass
+    // The other checks get some time after the first failure.
+    assert Next.of([FAIL, RUN], [], 500, 199, T) is .Wait && Next.of([FAIL, RUN], [], 500, 200, T) is .Broken
+    assert Next.of([PASS, check("p", .Person)], [], 1, 0, T) is .Person && Next.of([FAIL, check("p", .Person)], [], 1, 0, T) is .Broken
+}
+
+test "a look comes each 30 seconds, for 3, 10 and 60 minutes" {
+    let t = WatchTimes.of(30_000)
+    assert t.none == 180_000 && t.grace == 600_000 && t.all == 3_600_000
+}
+
+test "a push needs the commit that Factory expects" {
+    assert PushPlan.of("aaa", "aaa", "bbb") is .Push && PushPlan.of("", "", "bbb") is .Push
+    assert PushPlan.of("bbb", "aaa", "bbb") is .Done
+    assert PushPlan.of("ccc", "aaa", "bbb") is .Moved && PushPlan.of("", "aaa", "bbb") is .Moved
+}

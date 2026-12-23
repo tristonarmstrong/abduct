@@ -1,0 +1,44 @@
+namespace factory
+
+priv fn many(block: str, count: u64) -> str { block.repeat(count) }
+
+test "one block again and again is a loop" {
+    assert is_loop(many("Wait, I must look at the parser again. ", 200))
+    assert is_loop("A good start. ${many("Let me check the file.\nNo, the other file is correct.\n", 100)}")
+    assert is_loop(many("-", 5000))
+}
+
+test "lines that repeat with small differences between them are a loop" {
+    let text = ""
+    for i in 0..700 { text.push("Actually, let me look at the parser again.\nStep $i\nThe parser reads the rows and it drops the last one.\n") }
+    assert is_loop(text)
+}
+
+test "long normal thinking is not a loop" {
+    let text = ""
+    for i in 0..3000 { text.push("Step $i: the function number ${i * 7 % 1013} reads the value ${i * i} and gives it to the caller.\n") }
+    assert !is_loop(text)
+    assert !is_loop("${many("the same words ", 100)}")
+    // A block that comes back three times is normal: a model writes code again to change it.
+    let code = text[..5000].clone()
+    assert !is_loop("$code\nLet me write it again.\n$code\nAnd again.\n$code")
+}
+
+test "the guard looks at the thinking and at the answer" {
+    let g = LoopGuard {}
+    let r = Reply { reasoning: "short" }
+    assert !g.finds(r)
+    r.content = many("I will do it now. ", 400)
+    assert g.finds(r)
+}
+
+test "an answer that is cut, empty or a leaked call is a fault" {
+    assert fault_of(Reply { content: "Good.", finish: "stop" }, true) == ""
+    assert fault_of(Reply { calls: [Call { id: "a", name: "bash", args: "{}" }] }, true) == ""
+    assert fault_of(Reply { content: "Good", finish: "length" }, true) != ""
+    assert fault_of(Reply { calls: [Call { id: "a" }], finish: "length" }, true) != ""
+    assert fault_of(Reply { reasoning: "Hm", content: " \n", finish: "stop" }, true) != ""
+    assert fault_of(Reply { content: "<\u{ff5c}DSML\u{ff5c}function_calls>\n" }, true) != ""
+    assert fault_of(Reply { content: "Now: <function_calls><invoke name=\"bash\">" }, true) != ""
+    assert fault_of(Reply { content: "{\"ok\":false,\"problems\":[\"<tool_call> is wrong\"]}" }, false) == ""
+}

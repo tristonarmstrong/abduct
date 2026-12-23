@@ -28,6 +28,8 @@ pub struct Job {
 
 pub const QUEUED: str = "queued"
 pub const WORKING: str = "working"
+/// The PR is open and CI runs. The job does not use the queue.
+pub const WATCHING: str = "watching"
 pub const WAITING: str = "waiting"
 pub const DONE: str = "done"
 pub const FAILED: str = "failed"
@@ -39,6 +41,7 @@ pub const WORK: str = "work"
 pub const CHECK: str = "check"
 pub const REVIEW: str = "review"
 pub const SHIP: str = "ship"
+pub const WATCH: str = "watch"
 
 /// True when the job is over.
 pub fn Job.is_over(j: Job) -> bool {
@@ -100,6 +103,8 @@ pub const FOR_BUDGET: str = "budget"
 pub const FOR_STUCK: str = "stuck"
 pub const FOR_DIFF: str = "diff"
 pub const FOR_CHECKS: str = "checks"
+pub const FOR_INSTALL: str = "install"
+pub const FOR_CI: str = "ci"
 
 /// The complete record of a job.
 @derive(std.Json)
@@ -137,11 +142,41 @@ pub struct Rec {
     pub max_turns: u64 = LIMIT_TURNS
     pub max_cost: f64 = LIMIT_COST
     pub max_ms: u64 = LIMIT_MS
+    /// How many install steps of the open setup container are complete.
+    pub installed: u64 = 0
+    /// Install commands that the user permitted to fail.
+    pub skipped: Vec<str> = []
+    /// Checks that did not end in time on the base. Factory does not run them again.
+    pub slow: Vec<str> = []
+    /// The commits that Factory pushed, the last one at the end.
+    pub pushed: Vec<str> = []
+    /// When the last push was, in Unix ms.
+    pub pushed_at: u64 = 0
+    /// What the user saw last about each CI check of the last push.
+    pub ci: Vec<CiSeen> = []
+    pub ci_rounds: u64 = 0
+    /// When Factory saw the first failure after the last push, or 0.
+    pub ci_failed_at: u64 = 0
+    pub ci_log_tries: u64 = 0
 }
 
-pub const LIMIT_TURNS: u64 = 120
+/// A CI check that the user saw.
+@derive(std.Json)
+pub struct CiSeen {
+    pub name: str
+    /// `run`, `pass`, `fail` or `known`.
+    pub status: str
+    /// The clean log of a failure.
+    pub log: str = ""
+}
+
+/// The last commit that Factory pushed, or "".
+pub fn Rec.head(r: Rec) -> str { if r.pushed.is_empty() { "" } else { r.pushed[r.pushed.len() - 1].clone() } }
+
+pub const LIMIT_TURNS: u64 = 300
 pub const LIMIT_COST: f64 = 1.0
-pub const LIMIT_MS: u64 = 3_600_000
+/// A model that thinks for long needs time. The cost limit is the real brake.
+pub const LIMIT_MS: u64 = 10_800_000
 
 /// Why the worker leaves a job.
 pub enum Halt {
@@ -153,4 +188,6 @@ pub enum Halt {
     Waiting
     /// The job cannot continue. `why` is a sentence for the user.
     Failed { why: str }
+    /// There is no more work, because of something on GitHub. `note` is a sentence for the user.
+    Over { note: str }
 }

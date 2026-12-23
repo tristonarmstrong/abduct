@@ -1,0 +1,146 @@
+/// Cleans a CI log before the model and the user see it. GitHub hides the secrets that it knows.
+/// This removes other text that looks like a secret.
+namespace factory
+
+priv const HIDDEN: str = "[removed]"
+
+/// The start of well known tokens and keys.
+priv const PREFIXES: [str; 26] = [
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "whsec_",
+    "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xapp-", "npm_", "pypi-", "dckr_pat_", "AKIA", "ASIA", "AIza", "ya29.", "eyJ",
+]
+
+/// Names that come before a secret, as in `api_key=...`.
+priv const NAMES: [str; 9] = ["token", "secret", "password", "passwd", "api_key", "apikey", "api-key", "access_key", "credential"]
+
+priv fn in_word(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/' || c == '+' || c == '~'
+}
+
+priv fn has_digit(s: str) -> bool {
+    for i in 0..s.len() {
+        if std.text.is_ascii_digit(s.byte(i)) { return true }
+    }
+    false
+}
+
+/// True if `word` is a token. `before` is the text on its left side.
+priv fn is_secret(word: str, before: str) -> bool {
+    if word.len() >= 16 {
+        for p in PREFIXES {
+            if word.starts_with(p) { return true }
+        }
+    }
+    if word.len() < 12 { return false }
+    let left = last_part(before, 40).ascii_lower_str().trim_end()
+    if left.ends_with("bearer") || left.ends_with("basic") { return true }
+    // The word is the value of a name such as `password`, with `=` or `:` between them.
+    while left.ends_with("\"") || left.ends_with("'") || left.ends_with(" ") { left = left[..left.len() - 1].clone() }
+    if !(left.ends_with("=") || left.ends_with(":")) || !has_digit(word) { return false }
+    left = left[..left.len() - 1].clone()
+    while left.ends_with("\"") || left.ends_with("'") || left.ends_with(" ") { left = left[..left.len() - 1].clone() }
+    NAMES.any({ n => left.ends_with(n) })
+}
+
+/// Replaces text that looks like a secret in one line.
+pub fn redact(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let from = i
+        while i < line.len() && in_word(line.byte(i)) { i += 1 }
+        if i > from {
+            let word = line[from..i].clone()
+            out.push(if is_secret(word, out) { HIDDEN } else { word })
+        }
+        let gap = i
+        while i < line.len() && !in_word(line.byte(i)) { i += 1 }
+        out.push(line[gap..i])
+    }
+    hide_login(out)
+}
+
+/// Hides `user:password` in a URL.
+priv fn hide_login(line: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let at = line.find_from("://", from) catch { NotFound { .. } => break }
+        out.push(line[from..at + 3])
+        from = at + 3
+        let end = from
+        while end < line.len() && !is_any(line[end..end + 1].clone(), ["/", " ", "\"", "'"]) && line.byte(end) < 128 && line.byte(end) != '@' { end += 1 }
+        if end < line.len() && line.byte(end) == '@' {
+            out.push(HIDDEN)
+            from = end
+        }
+    }
+    out.push(line[from..])
+    out
+}
+
+/// Removes colors and other control characters.
+priv fn plain(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        i += 1
+        if c == 27 {
+            if i < line.len() && line.byte(i) == '[' {
+                i += 1
+                while i < line.len() && !(line.byte(i) >= '@' && line.byte(i) <= '~') { i += 1 }
+                i += 1
+            }
+        } else if c >= 32 || c == '\t' {
+            out.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// True for the time at the start of each line of a GitHub log.
+priv fn is_log_time(word: str) -> bool {
+    word.len() >= 20 && word.byte(4) == '-' && word.byte(10) == 'T' && word.ends_with("Z")
+}
+
+/// The log without times, colors and secrets. `gh` writes `job TAB step TAB time text`. The name of a
+/// step comes one time, before its lines.
+pub fn clean_log(log: str) -> str {
+    let out = ""
+    let step = ""
+    let in_key = false
+    for raw in log.lines() {
+        let line = raw.replace("\u{feff}", "")
+        let parts = line.split("\t")
+        if parts.len() >= 3 && is_log_time(parts[2].split(" ")[0]) {
+            if parts[1] != step && parts[1] != "UNKNOWN STEP" {
+                step = parts[1].clone()
+                out.push("== ${redact(plain(step))} ==\n")
+            }
+            line = line[parts[0].len() + parts[1].len() + 2..].clone()
+        }
+        let first = line.split(" ")[0].clone()
+        if is_log_time(first) { line = line[std.num.min(first.len() + 1, line.len())..].clone() }
+        if line.contains("PRIVATE KEY-----") {
+            in_key = line.contains("-----BEGIN")
+            out.push("$HIDDEN\n")
+            continue
+        }
+        if in_key { continue }
+        out.push(redact(plain(line)))
+        out.push("\n")
+    }
+    out
+}
+
+priv const ERROR_MARK: str = "##[error]"
+
+/// The last `max` bytes of a clean log that end with its last error. `gh` often gives the complete
+/// log of a job, and the steps after the error say nothing about it.
+pub fn failed_part(log: str, max: u64) -> str {
+    let end = log.len()
+    let at = log.rfind(ERROR_MARK) catch { NotFound { .. } => return last_part(log, max).trim() }
+    end = log.find_from("\n", at) catch { NotFound { .. } => end }
+    last_part(log[..end].clone(), max).trim()
+}

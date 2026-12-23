@@ -39,9 +39,34 @@ test "make test is used only when there is nothing else" {
 
 test "a requirements file with a strange name is not put in a command" {
     let p = Plan.of(Tree { names: ["requirements.txt", "requirements;id.txt", "tests"] })
-    assert p.installs == [Step { name: "pip", command: "python3 -m pip install --user -r requirements.txt" }]
+    assert p.installs[0].command == "pip install -r requirements.txt" && p.installs[0].fallback.contains("--python 3.11")
 }
 
 test "a repository with no known files has no checks" {
     assert Plan.of(Tree { names: ["README.md"] }) == Plan {}
+}
+
+test "each install has a fallback" {
+    let p = Plan.of(Tree { names: ["package.json", "package-lock.json", "composer.json", "artisan", ".env.example"], package_json: "{}", composer_json: "{}" })
+    assert p.installs[0] == Step { name: "npm", command: "npm ci", fallback: "npm install" }
+    assert p.installs[1].fallback.ends_with("--ignore-platform-reqs") && p.installs[2].optional
+}
+
+test "packageManager picks the tool when there is no lock file" {
+    let json = "{\"packageManager\":\"pnpm@10.1.0\"}"
+    assert names_of(Plan.of(Tree { names: ["package.json"], package_json: json.clone() }).installs) == "pnpm"
+    assert names_of(Plan.of(Tree { names: ["package.json", "yarn.lock"], package_json: json }).installs) == "yarn"
+    assert names_of(Plan.of(Tree { names: ["package.json"], package_json: "{\"packageManager\":\"evil; id@1\"}" }).installs) == "npm"
+}
+
+test "Python projects use their own tool, their groups and one environment" {
+    let toml = "[project]\nrequires-python = \">=3.9\"\n[dependency-groups]\ndev = [\"pytest\"]\n[tool.x]\ntest = 1\n"
+    let p = Plan.of(Tree { names: ["pyproject.toml", "tests", "requirements.txt"], pyproject: toml.clone() })
+    assert p.installs[0].command == "pip install -r requirements.txt -e '.[test,tests,dev]' --group dev"
+    assert !p.installs[0].fallback.contains("--python") && names_of(p.checks) == "pytest"
+    assert names_of(Plan.of(Tree { names: ["pyproject.toml", "uv.lock"], pyproject: toml.clone() }).installs) == "uv"
+    assert names_of(Plan.of(Tree { names: ["pyproject.toml", "poetry.lock"], pyproject: toml }).installs) == "poetry"
+    assert Plan.of(Tree { names: ["manage.py"] }).checks[0].command == "python3 manage.py test"
+    // A file with settings only is not a project.
+    assert Plan.of(Tree { names: ["pyproject.toml"], pyproject: "[tool.ruff]\n" }) == Plan {}
 }

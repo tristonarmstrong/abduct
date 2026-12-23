@@ -6,11 +6,17 @@ namespace factory
 pub const WORKDIR: str = "/work"
 
 /// A short name for this app folder, so that two apps do not touch the containers of each other.
-pub fn home_tag(home: str) -> str {
+pub fn home_tag(home: str) -> str { hash_text(home, 10) }
+
+/// The tag of the box image: the hash of its `Containerfile`.
+pub fn box_tag(file: str) -> str { hash_text(file, 16) }
+
+/// FNV-1a as text. It is a short name, not a protection.
+priv fn hash_text(text: str, digits: u64) -> str {
     let h: u64 = 14695981039346656037
-    for i in 0..home.len() { h = (h ^ home.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
     let out = ""
-    for i in 0..10 { out.push_ascii(std.text.Ascii(std.enc.hex_digit_lower(h >> (i * 4)))) }
+    for i in 0..digits { out.push_ascii(std.text.Ascii(std.enc.hex_digit_lower(h >> (i * 4)))) }
     out
 }
 
@@ -42,7 +48,7 @@ pub fn start_args(cfg: Config, job: str, name: str, image: str, network: Network
         .Setup => a.push("--network=pasta:--no-map-gw")
         .Off => {
             a.push("--network=none")
-            for e in ["CARGO_NET_OFFLINE=true", "GOPROXY=off", "npm_config_offline=true"] { a.push("--env=$e") }
+            for e in ["CARGO_NET_OFFLINE=true", "GOPROXY=off", "npm_config_offline=true", "UV_OFFLINE=1", "UV_NO_SYNC=1", "COMPOSER_DISABLE_NETWORK=1"] { a.push("--env=$e") }
         }
     }
     a.push(image.clone())
@@ -90,6 +96,11 @@ pub fn revive_box(job: str, name: str) -> bool needs { Rig } fails { Halt } {
     run(Run { argv: ["podman", "restart", "--time=0", name.clone()], job: job.clone() })?.ok()
 }
 
+/// Ends the processes of a container that nobody uses now. Its files stay.
+pub fn park_box(job: str, name: str) needs { Rig } fails { Halt } {
+    let _ = run(Run { argv: ["podman", "stop", "--time=0", "--ignore", name.clone()], job: job.clone() })?
+}
+
 /// Removes the containers and the image of a job.
 pub fn clean_job(cfg: Config, id: str) needs { Rig } fails { Halt } {
     remove_labelled("--filter=label=factory.job=$id", cfg)?
@@ -112,14 +123,24 @@ pub fn clean_old_jobs(cfg: Config) needs { Rig } fails { Halt } {
     }
 }
 
-pub fn has_box_image() -> bool needs { Rig } fails { Halt } {
-    run(Run { argv: ["podman", "image", "exists", BOX_IMAGE.clone()] })?.ok()
+priv const BOX_LABEL: str = "factory.box"
+
+pub fn has_image(name: str) -> bool needs { Rig } fails { Halt } {
+    run(Run { argv: ["podman", "image", "exists", name.clone()] })?.ok()
 }
 
-/// Builds the box image if it is absent.
+/// True if the image comes from the `Containerfile` of this program.
+pub fn has_box_image(cfg: Config) -> bool needs { Rig } fails { Halt } {
+    let r = run(Run { argv: ["podman", "image", "inspect", "--format={{index .Labels \"$BOX_LABEL\"}}", cfg.box_image.clone()] })?
+    r.ok() && cfg.box_image.ends_with(":${r.text().trim()}")
+}
+
+/// Builds the box image if it is absent or old.
 pub fn ensure_box_image(cfg: Config, job: str) needs { Rig } fails { Halt } {
-    if has_box_image()? { return }
-    let argv: Vec<str> = ["podman", "build", "--tag", BOX_IMAGE.clone(), "--label", "factory.app=1", cfg.box_dir.clone()]
-    let r = run_shown(Run { argv, job: job.clone(), merge: true, timeout_ms: 3_600_000 }, "build-box", "bash", "Builds the box (one time)", "podman build ${cfg.box_dir}")?
+    if has_box_image(cfg)? { return }
+    let tag = cfg.box_image[BOX_IMAGE.len() + 1..].clone()
+    let argv: Vec<str> = ["podman", "build", "--tag", cfg.box_image.clone(), "--label", "factory.app=1", "--label", "$BOX_LABEL=$tag", cfg.box_dir.clone()]
+    let r = run_shown(Run { argv, job: job.clone(), merge: true, timeout_ms: 3_600_000 }, "build-box", "bash", "Builds the box", "podman build ${cfg.box_dir}")?
     if !r.ok() { fail Halt.Failed { why: "Factory cannot build the box image: ${last_part(r.trouble(), 400)}" } }
+    find_ready()?
 }

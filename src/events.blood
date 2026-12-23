@@ -23,10 +23,10 @@ priv struct EndBody { call: str, ok: bool, ms: u64, tail: str }
 priv struct EditBody { call: str, path: str, added: u64, removed: u64, patch: str }
 
 @derive(std.Json)
-priv struct CheckBody { name: str, command: str, status: str, ms: u64, tail: str }
+priv struct CheckBody { r#where: str, name: str, command: str, status: str, ms: u64, tail: str }
 
 priv const TAIL: u64 = 2048
-priv const MAX_EVENT_PATCH: u64 = 16_000
+pub const MAX_EVENT_PATCH: u64 = 16_000
 
 pub fn tell_stage(job: str, stage: str, status: str, note: str) needs { Desk } {
     Desk.emit(job, "stage", std.json.encode(StageBody { stage: stage.clone(), status: status.clone(), note: note.clone() }), true)
@@ -56,8 +56,9 @@ pub fn tell_edit(job: str, call: str, path: str, d: LineDiff) needs { Desk } {
     Desk.emit(job, "edit", std.json.encode(EditBody { call: call.clone(), path: path.clone(), added: d.added, removed: d.removed, patch: first_part(d.text, MAX_EVENT_PATCH) }), true)
 }
 
-pub fn tell_check(job: str, step: Step, status: str, ms: u64, output: str) needs { Desk } {
-    Desk.emit(job, "check", std.json.encode(CheckBody { name: step.name.clone(), command: step.command.clone(), status: status.clone(), ms, tail: last_part(output, TAIL) }), true)
+/// `place` is `box` for a check in a container and `ci` for a check on GitHub.
+pub fn tell_check(job: str, place: str, step: Step, status: str, ms: u64, output: str) needs { Desk } {
+    Desk.emit(job, "check", std.json.encode(CheckBody { r#where: place.clone(), name: step.name.clone(), command: step.command.clone(), status: status.clone(), ms, tail: last_part(output, TAIL) }), true)
 }
 
 /// Collects small parts of text, and sends them together. A part never ends inside a character.
@@ -123,6 +124,7 @@ pub fn run_output(r: Run, call: str) -> Ran needs { Rig } fails { Halt } {
     let ran = run_live(r, { part =>
         batch.push(part)
         tell_output(r.job, call, batch.take(std.sys.Clock.now(), false))
+        true
     })?
     tell_output(r.job, call, batch.take(std.sys.Clock.now(), true))
     ran

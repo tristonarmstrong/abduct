@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Factory
+Comment=Drop a GitHub link and get a draft pull request
+Exec="@PROGRAM@"
+Icon=@ICON@
+Terminal=false
+Categories=Development;
+Keywords=GitHub;issue;pull request;agent;
+StartupNotify=false
+StartupWMClass=chrome-127.0.0.1__-Default

@@ -82,3 +82,8 @@ test "text that is not UTF-8 stays valid in a hunk" {
     b.push('\n')
     assert parse_patch(b)?.len() == 1
 }
+
+test "the hunks of a file come without the first lines" {
+    assert hunks_of("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n") == "@@ -1 +1 @@\n-a\n+b\n"
+    assert hunks_of("diff --git a/x b/x\nBinary files differ\n") == ""
+}

@@ -1,10 +1,11 @@
 namespace factory
 
 test "the request has the messages, the tools and the options" {
-    let v = std.json.Value.parse(request_body(FLASH, [user_message("a"), user_message("b")], "[{}]"))?
+    let v = std.json.Value.parse(request_body(FLASH, Thinking { effort: "high", max_tokens: 9 }, [user_message("a"), user_message("b")], "[{}]"))?
     let .Some(m) = v.get_view("messages") else { fail NotFound {} }
     assert m.len() == 2 && str_at(v, "model") == "deepseek-flash" && v.get_view("tools") is .Some(_)
-    assert !request_body(FLASH, [], "").contains("tools")
+    assert str_at(v, "reasoning_effort") == "high" && u64_at(v, "max_tokens") == 9
+    assert !request_body(FLASH, Thinking {}, [], "").contains("tools")
 }
 
 test "the curl config holds the key and the body file" {
@@ -18,4 +19,16 @@ test "the status decides what happens next" {
     assert Verdict.of(Reply { status: 429 }) is .Again && Verdict.of(Reply {}) is .Again
     assert Verdict.of(Reply { status: 401 }) is .BadKey && Verdict.of(Reply { status: 402 }) is .NoBalance
     assert Verdict.of(Reply { status: 400 }) is .Refused
+}
+
+test "the environment changes the thinking only with good values" {
+    let base = Thinking {}
+    assert base == Thinking { effort: "max", max_tokens: 256000 }
+    assert base.with("low", "500") == Thinking { effort: "low", max_tokens: 500 }
+    assert base.with("", "") == base && base.with("a\"b", "-1") == base
+}
+
+test "an answer that Factory stopped has a cost" {
+    let u = Usage.guess(4000, Reply { reasoning: "x".repeat(400) })
+    assert u == Usage { miss: 1000, out: 100 }
 }

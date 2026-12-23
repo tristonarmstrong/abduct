@@ -7,6 +7,10 @@ namespace factory
 pub struct Step {
     pub name: str
     pub command: str
+    /// The command that an install tries one time if `command` fails, or "".
+    pub fallback: str = ""
+    /// The work can continue without this install, so a failure opens no card.
+    pub optional: bool = false
 }
 
 /// What Factory knows about a repository before it runs a command.
@@ -16,6 +20,7 @@ pub struct Tree {
     pub package_json: str = ""
     pub composer_json: str = ""
     pub makefile: str = ""
+    pub pyproject: str = ""
 }
 
 @derive(std.Eq, std.Show)
@@ -24,7 +29,8 @@ pub struct Plan {
     pub checks: Vec<Step> = []
 }
 
-priv const SCRIPTS: [str; 4] = ["test", "lint", "typecheck", "build"]
+/// The build comes first, because tests can use its files.
+priv const SCRIPTS: [str; 5] = ["build", "test", "lint", "typecheck", "type-check"]
 
 /// The value of `scripts.<name>` in a `package.json` or `composer.json`, or "".
 priv fn script(json: str, name: str) -> str {
@@ -51,27 +57,29 @@ priv fn has(t: Tree, name: str) -> bool {
 
 /// The program that installs and runs `package.json` scripts here.
 priv fn js_tool(t: Tree) -> str {
-    if has(t, "bun.lock") || has(t, "bun.lockb") {
-        "bun"
-    } else if has(t, "pnpm-lock.yaml") {
-        "pnpm"
-    } else if has(t, "yarn.lock") {
-        "yarn"
-    } else {
-        "npm"
+    if has(t, "bun.lock") || has(t, "bun.lockb") { return "bun" }
+    if has(t, "pnpm-lock.yaml") { return "pnpm" }
+    if has(t, "yarn.lock") { return "yarn" }
+    if has(t, "package-lock.json") || has(t, "npm-shrinkwrap.json") { return "npm" }
+    let v = std.json.Value.parse(t.package_json) catch { std.json.Bad { .. } => return "npm" }
+    let wanted = str_at(v, "packageManager")
+    for tool in ["bun", "pnpm", "yarn"] {
+        if wanted.starts_with("$tool@") { return tool.clone() }
     }
+    "npm"
 }
 
 priv fn detect_js(t: Tree, mut p: Plan) {
     if !has(t, "package.json") { return }
     let tool = js_tool(t)
-    let install = match tool {
-        "bun" => "bun install --frozen-lockfile || bun install"
-        "pnpm" => "pnpm install --frozen-lockfile || pnpm install"
-        "yarn" => "yarn install --immutable || yarn install"
-        _ => if has(t, "package-lock.json") { "npm ci || npm install" } else { "npm install --no-package-lock" }
+    let locked = has(t, "package-lock.json") || has(t, "npm-shrinkwrap.json")
+    let (install, fallback): (str, str) = match tool {
+        "bun" => ("bun install --frozen-lockfile", "bun install")
+        "pnpm" => ("pnpm install --frozen-lockfile", "pnpm install --no-frozen-lockfile")
+        "yarn" => ("yarn install --immutable", "YARN_ENABLE_IMMUTABLE_INSTALLS=false yarn install")
+        _ => if locked { ("npm ci", "npm install") } else { ("npm install --no-package-lock", "npm install --no-package-lock --legacy-peer-deps") }
     }
-    p.installs.push(Step { name: tool.clone(), command: install })
+    p.installs.push(Step { name: tool.clone(), command: install, fallback })
     for name in SCRIPTS {
         if !is_placeholder(script(t.package_json, name)) {
             p.checks.push(Step { name: name.clone(), command: "$tool run $name" })
@@ -81,32 +89,68 @@ priv fn detect_js(t: Tree, mut p: Plan) {
 
 priv fn detect_php(t: Tree, mut p: Plan) {
     if !has(t, "composer.json") { return }
-    p.installs.push(Step { name: "composer", command: "composer install --no-interaction --no-progress" })
+    p.installs.push(Step { name: "composer", command: "composer install --no-progress", fallback: "composer install --no-progress --ignore-platform-reqs" })
+    let laravel = has(t, "artisan")
+    if laravel && has(t, ".env.example") && !has(t, ".env") {
+        p.installs.push(Step { name: "artisan", command: "cp .env.example .env && php artisan key:generate --force", optional: true })
+    }
     for name in SCRIPTS {
         if !is_placeholder(script(t.composer_json, name)) {
             p.checks.push(Step { name: "composer $name", command: "composer run-script --no-interaction $name" })
         }
     }
-    if script(t.composer_json, "test") == "" && (has(t, "phpunit.xml") || has(t, "phpunit.xml.dist")) {
-        p.checks.push(Step { name: "phpunit", command: "vendor/bin/phpunit" })
+    let phpunit = has(t, "phpunit.xml") || has(t, "phpunit.xml.dist") || has(t, "phpunit.dist.xml")
+    if script(t.composer_json, "test") == "" && phpunit {
+        p.checks.push(if laravel { Step { name: "artisan test", command: "php artisan test" } } else { Step { name: "phpunit", command: "vendor/bin/phpunit" } })
     }
 }
 
-priv fn detect_python(t: Tree, mut p: Plan) {
-    let project = has(t, "pyproject.toml") || has(t, "setup.py")
-    for file in t.names {
-        if file.starts_with("requirements") && file.ends_with(".txt") && is_plain_name(file) {
-            p.installs.push(Step { name: "pip", command: "python3 -m pip install --user -r $file" })
+/// The dependency groups for development in a `pyproject.toml`.
+priv fn python_groups(pyproject: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for raw in pyproject.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") { inside = line == "[dependency-groups]" }
+        if !inside { continue }
+        for name in ["dev", "test", "tests"] {
+            if line.starts_with("$name =") || line.starts_with("$name=") { out.push(name.clone()) }
         }
     }
-    if project {
-        p.installs.push(Step { name: "pip", command: "python3 -m pip install --user -e '.[test,tests,dev]' || python3 -m pip install --user -e . || true" })
+    out
+}
+
+/// Makes the virtual environment again with an older Python, or with the version that the repository asks for.
+priv fn new_python(t: Tree) -> str {
+    let asks = has(t, ".python-version") || t.pyproject.contains("requires-python")
+    "uv venv --clear --seed ${if asks { "" } else { "--python 3.11 " }}$$VIRTUAL_ENV"
+}
+
+priv fn detect_python(t: Tree, mut p: Plan) {
+    let project = has(t, "setup.py") || t.pyproject.contains("[project]") || t.pyproject.contains("[build-system]")
+    let files: Vec<str> = [f.clone() for f in t.names if f.starts_with("requirements") && f.ends_with(".txt") && is_plain_name(f)]
+    if has(t, "uv.lock") {
+        p.installs.push(Step { name: "uv", command: "uv sync --locked --inexact --all-extras --all-groups", fallback: "uv sync --inexact" })
+    } else if has(t, "poetry.lock") {
+        p.installs.push(Step { name: "poetry", command: "poetry install --all-extras --all-groups", fallback: "${new_python(t)} && poetry install" })
+    } else if project || !files.is_empty() {
+        let parts: Vec<str> = []
+        if !files.is_empty() { parts.push(std.text.join(["-r $f" for f in files], " ")) }
+        if project { parts.push("-e '.[test,tests,dev]'") }
+        for g in python_groups(t.pyproject) { parts.push("--group $g") }
+        let one_by_one = ["pip install $x" for x in parts]
+        // The fallback installs the parts one after the other, because their versions can be in conflict.
+        p.installs.push(Step { name: "pip", command: "pip install ${std.text.join(parts, " ")}", fallback: "${new_python(t)} && pip install pytest && ${std.text.join(one_by_one, " && ")}" })
     }
-    let tests = has(t, "pytest.ini") || has(t, "conftest.py") || has(t, "tox.ini") || (project && (has(t, "tests") || has(t, "test")))
+    let python = project || !files.is_empty() || t.names.any({ n => n.ends_with(".py") })
+    let config = has(t, "pytest.ini") || has(t, "conftest.py") || has(t, "tox.ini") || t.pyproject.contains("[tool.pytest")
     let loose = t.names.any({ n => n.starts_with("test_") && n.ends_with(".py") })
-    let folder = has(t, "tests") && t.names.any({ n => n.ends_with(".py") || n.starts_with("requirements") })
-    if tests || loose || folder {
+    if config || loose || (python && (has(t, "tests") || (project && has(t, "test")))) {
         p.checks.push(Step { name: "pytest", command: "python3 -m pytest -q" })
+    } else if has(t, "manage.py") {
+        p.checks.push(Step { name: "django test", command: "python3 manage.py test" })
+    } else if has(t, "tests.py") {
+        p.checks.push(Step { name: "pytest", command: "python3 -m pytest -q tests.py" })
     }
 }
 
@@ -130,7 +174,7 @@ pub fn Plan.of(t: Tree) -> Plan {
         p.checks.push(Step { name: "cargo test", command: "cargo test --offline" })
     }
     if has(t, "go.mod") {
-        p.installs.push(Step { name: "go", command: "go mod download" })
+        p.installs.push(Step { name: "go", command: "go mod download", fallback: "GOPROXY=direct go mod download" })
         p.checks.push(Step { name: "go vet", command: "go vet ./..." })
         p.checks.push(Step { name: "go test", command: "go test ./..." })
     }

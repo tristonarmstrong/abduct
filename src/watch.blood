@@ -1,0 +1,280 @@
+/// Stage `watch`: follows the CI of an open PR. It does not use the queue. When the CI fails, the job
+/// goes back to the queue for a repair.
+namespace factory
+
+priv const MAX_REPAIRS: u64 = 2
+priv const MAX_LOGS: u64 = 4
+/// All logs of one repair together.
+priv const LOG_BYTES: u64 = 12_000
+priv const LOG_TRIES: u64 = 3
+/// The time between two looks doubles after each problem with GitHub, up to 16 times the normal time.
+priv const MAX_BACKOFF: u64 = 4
+
+/// When the watcher looks at a job again. It is not saved: after a restart, the watcher looks again soon.
+@derive(Copy)
+priv struct Timer {
+    next: u64 = 0
+    /// Problems with GitHub in a row.
+    fails: u64 = 0
+    /// How many times in a row all checks passed.
+    calm: u64 = 0
+}
+
+/// Leaves the worker: the PR is open and the watcher continues.
+pub fn start_watch(mut s: Shift) needs { Rig } fails { Halt } {
+    park_box(s.id(), s.box())?
+    s.alive = false
+    s.rec.pushed_at = now_ms()
+    s.rec.ci = []
+    s.rec.ci_failed_at = 0
+    s.rec.ci_log_tries = 0
+    s.put("ci.txt", "")?
+    s.rec.job.status = WATCHING
+    s.enter(WATCH, "Waits for the CI checks")
+}
+
+/// Gives the CI logs to the agent. The worker runs it when the job gets its turn.
+pub fn stage_repair(mut s: Shift) needs { Rig } fails { Halt } {
+    if !s.wake_box()? { return }
+    s.rec.check_fails = 0
+    s.rec.quiet_turns = 0
+    s.back_to_work("CI failed", s.get("ci.txt"))?
+}
+
+/// Looks at the CI of each job that watches, until the app closes.
+pub fn watch_loop() needs { Rig } {
+    let timers: Map<str, Timer> = Map.new()
+    while !Desk.is_closing() {
+        for rec in Desk.watching() {
+            let id = rec.job.id.clone()
+            let now = std.sys.Clock.now()
+            let poll = Desk.config().poll_ms * 1_000_000
+            let t = timers.lookup(id) ?? Timer { next: now + poll }
+            if rec.answer is .Some(_) || now >= t.next {
+                let r = rec.clone()
+                try {
+                    look(mut r, mut t)?
+                    t.fails = 0
+                } catch {
+                    GhError { .. } => {
+                        t.fails = std.num.min(t.fails + 1, MAX_BACKOFF)
+                        t.calm = 0
+                        say_now(mut r, "GitHub does not answer. Factory tries again.")
+                    }
+                    Halt.Over { note } => finish(mut r, note)
+                    // `Waiting`: a card is open. `Closing`: the next start continues.
+                    _ => ()
+                }
+                t.next = std.sys.Clock.now() + (poll << t.fails)
+            }
+            timers.insert(id, t)
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn say_now(mut r: Rec, text: str) needs { Desk } {
+    if r.job.now == text { return }
+    r.job.now = text.clone()
+    Desk.save(r)
+}
+
+/// Ends the job. The PR stays as it is.
+priv fn finish(mut r: Rec, note: str) needs { Rig } {
+    if Desk.watching().any({ w => w.job.id == r.job.id }) { tell_stage(r.job.id, WATCH, "pass", note) }
+    r.job.status = DONE
+    r.job.now = note.clone()
+    r.job.ended_at = .Some(now_ms())
+    r.asked = ""
+    r.answer = .None
+    Desk.save(r)
+    clean_up(r.job.id) catch { _ => () }
+}
+
+/// Sends the job to the queue for a repair.
+priv fn repair(mut r: Rec) needs { Desk } {
+    r.ci_rounds += 1
+    r.job.status = QUEUED
+    r.job.now = "CI failed. The job waits for its turn."
+    Desk.save(r)
+}
+
+/// One look at the PR and its checks.
+priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
+    if take_answer(mut r, FOR_CI) is .Some(a) {
+        if a.choice != "again" { fail Halt.Over { note: "The pull request is open. Its CI fails, and you left it as it is." } }
+        r.ci_rounds = 0
+        r.ci_log_tries = 0
+        if read_or_empty(ci_file(r)) != "" {
+            repair(mut r)
+            return
+        }
+        Desk.save(r)
+    }
+    let cfg = Desk.config()
+    let url = r.job.pr_url.clone().unwrap_or("")
+    let v = gh_json(cfg, "", ["pr", "view", url, "--json", "state,headRefOid,baseRefOid,statusCheckRollup"])?
+    let state = str_at(v, "state")
+    if state == "MERGED" { fail Halt.Over { note: "The pull request is merged" } }
+    if state == "CLOSED" { fail Halt.Over { note: "A person closed the pull request" } }
+    let head = str_at(v, "headRefOid")
+    if head == "" { fail GhError { why: "GitHub gave no commit." } }
+    let checks: Vec<CiCheck> = []
+    if head == r.head() {
+        checks = read_rollup(v)
+    } else if !is_any(head, r.pushed) && !(r.job.kind == "pr" && head == r.base_sha) {
+        // An older commit of Factory is normal: GitHub needs some seconds after a push.
+        fail Halt.Over { note: MOVED }
+    }
+    // Work on a PR must make its checks pass, so there the base is the branch that gets the PR.
+    let base = if r.job.kind == "pr" { str_at(v, "baseRefOid") } else { r.base_sha.clone() }
+    let known: Vec<str> = if checks.any({ c => c.state is .Fail }) { base_failures(cfg, r.job.repo, base)? } else { [] }
+    show_checks(mut r, checks, known)?
+    if r.ci_failed_at == 0 && r.ci.any({ c => c.status == "fail" }) {
+        r.ci_failed_at = now_ms()
+        Desk.save(r)
+    }
+
+    let now = now_ms()
+    let fail_age = if r.ci_failed_at == 0 { 0 } else { now - std.num.min(now, r.ci_failed_at) }
+    let next = Next.of(checks, known, now - std.num.min(now, r.pushed_at), fail_age, WatchTimes.of(cfg.poll_ms))
+    t.calm = if next is .AllPass { t.calm + 1 } else { 0 }
+    match next {
+        .Wait => ()
+        .Nothing => no_checks(cfg, r)?
+        // GitHub can add a check some seconds after the others end, so Factory looks two times.
+        .AllPass => if t.calm >= 2 { fail Halt.Over { note: pass_note(checks) } }
+        .Broken => {
+            broken(mut r)?
+            return
+        }
+        .Person => fail Halt.Over { note: "The pull request is open. A CI check waits for a person." }
+        .TooLong => fail Halt.Over { note: "The pull request is open. Its CI still runs after 60 minutes." }
+    }
+    let total = checks.len()
+    let ready: u64 = 0
+    for c in checks {
+        if !(c.state is .Pending) { ready += 1 }
+    }
+    say_now(mut r, if total == 0 { "Waits for the CI checks" } else { "CI runs: $ready of $total checks are complete" })
+}
+
+priv fn pass_note(checks: [CiCheck]) -> str {
+    if checks.any({ c => c.state is .Fail }) {
+        "The pull request is open. CI fails only where it failed before."
+    } else if checks.any({ c => c.state is .Ended }) {
+        "The pull request is open. Some CI checks were cancelled."
+    } else {
+        "The pull request is open and its CI passes"
+    }
+}
+
+/// Ends the watch of a PR with no checks, unless a workflow did not start its checks yet.
+priv fn no_checks(cfg: Config, r: Rec) needs { Rig } fails { Halt, GhError } {
+    let v = gh_json(cfg, "", ["api", "repos/${r.job.repo}/actions/runs?head_sha=${r.head()}&per_page=50"])?
+    if v.get_view("workflow_runs") is .Some(list) {
+        let waits = false
+        for i in 0..list.len() {
+            let .Some(w) = list.at_view(i) else { continue }
+            if str_at(w, "conclusion") == "action_required" { fail Halt.Over { note: "The pull request is open. Its CI waits for the approval of a person." } }
+            if str_at(w, "status") != "completed" { waits = true }
+        }
+        if waits && now_ms() < r.pushed_at + WatchTimes.of(cfg.poll_ms).all { return }
+    }
+    fail Halt.Over { note: "The pull request is open. It has no CI checks." }
+}
+
+/// The names of the checks that fail on the base commit.
+priv fn base_failures(cfg: Config, repo: str, sha: str) -> Vec<str> needs { Rig } fails { Halt, GhError } {
+    if sha == "" { return [] }
+    let runs = gh_json(cfg, "", ["api", "repos/$repo/commits/$sha/check-runs?per_page=100"])?
+    failed_names(runs, gh_json(cfg, "", ["api", "repos/$repo/commits/$sha/status?per_page=100"])?)
+}
+
+/// Tells the user about each check that changed.
+priv fn show_checks(mut r: Rec, checks: [CiCheck], known: [str]) needs { Rig } fails { Halt } {
+    let seen: Vec<CiSeen> = []
+    let logs: u64 = 0
+    let changed = false
+    for c in checks {
+        let name = c.title()
+        let status = match c.state {
+            .Pending | .Person => "run"
+            .Pass | .Ended => "pass"
+            .Fail => if is_any(c.name, known) { "known" } else { "fail" }
+        }
+        let now = CiSeen { name: name.clone(), status }
+        let same = false
+        for o in r.ci {
+            if o.name == name && o.status == now.status {
+                same = true
+                now.log = o.log.clone()
+            }
+        }
+        // A log that was not ready before can be ready now.
+        if now.status == "fail" && now.log == "" && logs < MAX_LOGS {
+            now.log = read_log(r.job.repo, c)?
+            changed = changed || now.log != ""
+        }
+        if now.log != "" { logs += 1 }
+        if !same {
+            tell_check(r.job.id, "ci", Step { name, command: c.url.clone() }, now.status, c.ms, now.log)
+            changed = true
+        }
+        seen.push(move now)
+    }
+    r.ci = move seen
+    if changed { Desk.save(r) }
+}
+
+/// The clean end of the log of a failed check, or "" if there is no log.
+priv fn read_log(repo: str, c: CiCheck) -> str needs { Rig } fails { Halt } {
+    let job = actions_job(c.url, repo)
+    if job == "" { return "" }
+    let cfg = Desk.config()
+    let r = run(Run { argv: [cfg.gh.clone(), "run", "view", "--repo", repo.clone(), "--job", job.clone(), "--log-failed"], timeout_ms: 120_000, keep: 4_000_000 })?
+    // `gh run view` needs the complete run. The API gives the log of one job earlier.
+    if !r.ok() || r.text().trim() == "" { r = run(Run { argv: [cfg.gh.clone(), "api", "repos/$repo/actions/jobs/$job/logs"], timeout_ms: 120_000, keep: 4_000_000 })? }
+    if !r.ok() { return "" }
+    failed_part(clean_log(r.text()), LOG_BYTES)
+}
+
+priv fn ci_file(r: Rec) -> str needs { Desk } { "${Desk.config().job_dir(r.job.id)}/ci.txt" }
+
+/// Starts a repair, or opens the card if there were enough repairs or if there is no log.
+priv fn broken(mut r: Rec) needs { Rig } fails { Halt } {
+    let failed: Vec<CiSeen> = [c.clone() for c in r.ci if c.status == "fail"]
+    let logs: Vec<CiSeen> = [c.clone() for c in failed if c.log != ""]
+    let names = std.text.join([one_line(c.name) for c in failed], ", ")
+    if logs.is_empty() {
+        r.ci_log_tries += 1
+        if r.ci_log_tries < LOG_TRIES {
+            Desk.save(r)
+            return
+        }
+        ask_ci(mut r, "CI fails, but Factory cannot read the log", names, "")?
+        return
+    }
+    let text = ""
+    for c in logs { text.push(log_block(c.name, last_part(c.log, LOG_BYTES / logs.len()))) }
+    write_private(ci_file(r), ci_message(names, text)) catch { std.sys.IoError { .. } => return }
+    if r.ci_rounds >= MAX_REPAIRS { ask_ci(mut r, "CI still fails after ${r.ci_rounds} repairs", names, last_part(logs[0].log, 4000))? }
+    repair(mut r)
+}
+
+priv fn ask_ci(mut r: Rec, title: str, names: str, evidence: str) needs { Rig } fails { Halt } {
+    ask_user(mut r, Card {
+        kind: "trouble", title: title.clone(), body: "The pull request is open. Failed: $names.", evidence: evidence.clone(),
+        options: [Choice { id: "leave", label: "Leave the PR as it is", recommended: true }, Choice { id: "again", label: "Try again" }],
+    }, FOR_CI)?
+}
+
+/// Opens the card when the agent made no new change for a CI failure.
+pub fn ask_same(mut s: Shift) needs { Rig } fails { Halt } {
+    park_box(s.id(), s.box())?
+    s.alive = false
+    tell_stage(s.id(), CHECK, "fail", "The agent made no new change")
+    s.rec.job.stage = WATCH
+    let names = std.text.join([one_line(c.name) for c in s.rec.ci if c.status == "fail"], ", ")
+    ask_ci(mut s.rec, "CI fails, but the agent found nothing to change", names, first_part(s.rec.summary, 2000))?
+}

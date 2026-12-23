@@ -63,3 +63,45 @@ test "stop ends a queued job at once and tells the worker about a job that works
         assert Desk.open_jobs().is_empty() && !Desk.stop("j9")
     }
 }
+
+test "a job that watches does not hold the queue, and a stop wins over the watcher" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let _ = Desk.add(LINK)
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        rec.job.status = WATCHING
+        Desk.save(rec)
+        assert Desk.watching().len() == 1 && Desk.open_jobs().len() == 2
+        let .Some(next) = Desk.take() else { fail NotFound {} }
+        assert next.job.id == "j2"
+        assert Desk.stop("j1") && Desk.take_trash() == ["j1"] && Desk.watching().is_empty()
+        // The watcher has an old copy. Its save and its card change nothing.
+        Desk.save(rec)
+        Desk.open_card(mut rec, Card { kind: "trouble", title: "CI" }, FOR_CI)
+        assert Desk.watching().is_empty() && Desk.state_json().contains("\"inbox\":[{\"id\"") == Desk.state_json().contains("\"kind\":\"key\"")
+        assert Desk.open_jobs() == ["j2"]
+    }
+}
+
+test "an answer about the CI goes to the watcher and not to the queue" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let _ = Desk.add(LINK)
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        Desk.open_card(mut rec, Card { kind: "trouble", title: "CI", options: [Choice { id: "leave", label: "Leave" }] }, FOR_CI)
+        let .Some(open) = rec.card else { fail NotFound {} }
+        assert Desk.reply(open.id, "leave", "").is_ok() && Desk.take() is .None
+        let w = Desk.watching()
+        assert w.len() == 1 && w[0].asked == FOR_CI
+    }
+}
+
+test "a record of an older version is read" {
+    let old = "{\"job\":{\"id\":\"j1\",\"kind\":\"issue\",\"repo\":\"a/b\",\"number\":4,\"title\":\"t\",\"url\":\"u\",\"status\":\"waiting\",\"stage\":\"work\",\"now\":\"n\",\"turns\":3,\"cost_usd\":0.1,\"model\":\"deepseek-flash\",\"files\":0,\"added\":0,\"removed\":0,\"created_at\":5,\"started_at\":6,\"ended_at\":null,\"pr_url\":null,\"error\":null},\"card\":null,\"asked\":\"\",\"answer\":null,\"base_branch\":\"main\",\"base_sha\":\"s\",\"push_repo\":\"a/b\",\"branch\":\"\",\"commit\":\"\",\"installs\":[{\"name\":\"npm\",\"command\":\"npm ci\"}],\"checks\":[],\"known\":[],\"accepted\":[],\"approved\":[],\"check_fails\":0,\"entered\":true,\"reviews\":0,\"review_notes\":[],\"title\":\"\",\"summary\":\"\",\"quiet_turns\":0,\"work_ms\":1,\"max_turns\":120,\"max_cost\":1.0,\"max_ms\":3600000}"
+    let rec: Rec = std.json.decode<Rec>(old)?
+    assert rec.job.turns == 3 && rec.pushed.is_empty() && rec.installs[0].fallback == ""
+}
+
+test "the search path has the usual folders at its end" {
+    let p = full_path("/usr/bin:/x", "/h")
+    assert p.starts_with("/usr/bin:/x:/h/.local/bin:") && p.count("/usr/bin") == 1 && p.contains(":/usr/local/bin")
+}

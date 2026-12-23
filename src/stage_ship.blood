@@ -9,7 +9,9 @@ pub fn pr_text(r: Rec) -> str {
     let out = "${quiet(r.summary)}\n\n**Checks**\n\n"
     if r.checks.is_empty() { out.push("Factory found no checks in this repository, so nothing tested this change automatically.\n") }
     for c in r.checks {
-        let result = if is_any(c.name, r.known) {
+        let result = if is_any(c.name, r.slow) {
+            "did not end in ${BASE_SECONDS / 60} minutes before this change, so Factory did not use it"
+        } else if is_any(c.name, r.known) {
             "fails, and it failed before this change too"
         } else if is_any(c.name, r.accepted) {
             "**fails with this change**"
@@ -18,6 +20,7 @@ pub fn pr_text(r: Rec) -> str {
         }
         out.push("- `${c.command}`: $result\n")
     }
+    for m in r.skipped { out.push("- `$m`: failed, so not all dependencies were installed\n") }
     if !r.review_notes.is_empty() {
         out.push("\n**Remarks from the automatic review**\n\n")
         for n in r.review_notes { out.push("- ${quiet(n)}\n") }
@@ -27,7 +30,8 @@ pub fn pr_text(r: Rec) -> str {
     out
 }
 
-/// Makes the commit in the clean clone, if an earlier period did not make it.
+/// Makes the commit in the clean clone, if an earlier period did not make it. After the first push
+/// the parent is the last commit that Factory pushed.
 priv fn commit(mut s: Shift) needs { Rig } fails { Halt } {
     let id = s.id()
     let head = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
@@ -35,6 +39,7 @@ priv fn commit(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = parse_patch(s.patch()) catch { BadPatch { message } => fail Halt.Failed { why: "The patch is not valid: $message." } }
     let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Factory cannot reset the clone")?
     let _ = git_or_fail(s.cfg, id, ["apply", "--index", "--whitespace=nowarn", "${s.dir()}/patch.diff"], "The change does not apply to the clean clone")?
+    if s.rec.head() != "" { let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--soft", s.rec.head()], "Factory cannot use the last commit")? }
     s.put("commit.txt", "${s.rec.title}\n\n${s.rec.summary}\n")?
     let args: Vec<str> = []
     if git(s.cfg, id, ["config", "user.email"])?.text().trim() == "" { args = ["-c", "user.name=Factory", "-c", "user.email=factory@localhost"] }
@@ -44,13 +49,53 @@ priv fn commit(mut s: Shift) needs { Rig } fails { Halt } {
     s.save()
 }
 
-priv fn push(mut s: Shift) needs { Rig } fails { Halt } {
+/// What Factory does before a push, from the commit that the remote branch has.
+@derive(Copy, std.Eq, std.Show)
+pub enum PushPlan { Push, Done, Moved }
+
+/// `expected` is the commit that the branch must have, or "" for a new branch.
+pub fn PushPlan.of(remote: str, expected: str, commit: str) -> PushPlan {
+    if remote == commit { .Done } else if remote == expected { .Push } else { .Moved }
+}
+
+/// The commit that Factory expects on the branch: its own last push, or the base of a PR.
+priv fn expected_head(r: Rec) -> str {
+    if r.head() != "" { r.head() } else if r.job.kind == "pr" { r.base_sha.clone() } else { "" }
+}
+
+priv fn push(mut s: Shift) needs { Rig } fails { Halt, GhError } {
     let id = s.id()
     if s.rec.branch == "" {
         s.rec.branch = if s.rec.job.kind == "pr" { s.rec.base_branch.clone() } else { free_branch(s.cfg, id, "factory/${s.rec.job.number}-${slug_of(s.rec.job.title)}")? }
         s.save()
     }
-    let _ = git_or_fail(s.cfg, id, ["push", "origin", "HEAD:refs/heads/${s.rec.branch}"], "Factory cannot push the branch ${s.rec.branch}")?
+    if !can_push(s)? { return }
+    let r = git(s.cfg, id, ["push", "origin", "HEAD:refs/heads/${s.rec.branch}"])?
+    if r.ok() { return }
+    // Another push can come between the look and the push. GitHub refuses the push of Factory then.
+    if can_push(s)? { fail GhError { why: r.trouble() } }
+}
+
+/// False if the commit is on GitHub already. Ends the job if another person changed the branch.
+priv fn can_push(s: Shift) -> bool needs { Rig } fails { Halt, GhError } {
+    let remote = remote_head(s.cfg, s.id(), s.rec.branch)?
+    match PushPlan.of(remote, expected_head(s.rec), s.rec.commit) {
+        .Push => true
+        .Done => false
+        .Moved => {
+            if s.rec.head() != "" { fail Halt.Over { note: MOVED } }
+            fail Halt.Failed { why: "Another person changed the branch ${s.rec.branch} while Factory worked. Nothing was pushed. Drop the link again." }
+        }
+    }
+}
+
+pub const MOVED: str = "Another person changed the branch. Factory does not touch it."
+
+priv fn ask_github(mut s: Shift, title: str, body: str, why: str) needs { Rig } fails { Halt } {
+    ask_user(mut s.rec, Card {
+        kind: "access", title: title.clone(), body: body.clone(), evidence: why.clone(),
+        options: [option("again", "Try again"), option("stop", "Stop the job")],
+    }, FOR_ACCESS)?
 }
 
 pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
@@ -58,28 +103,39 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     let job = s.rec.job.clone()
     commit(mut s)?
     s.now("Pushes the branch")
-    push(mut s)?
-    s.now("Opens the pull request")
+    try { push(mut s)? } catch {
+        GhError { why } => ask_github(mut s, "Factory cannot push the branch", "The change is ready. The branch is ${s.rec.branch}.", why)?
+        _ => ?
+    }
+    if job.pr_url is .None {
+        s.now("Opens the pull request")
+        s.rec.job.pr_url = .Some(publish(mut s, job)?)
+        s.save()
+    }
+    let commit_now = s.rec.commit.clone()
+    s.rec.pushed.push(commit_now)
+    s.rec.commit = ""
+    s.put("pushed.diff", s.patch())?
+    s.pass("")
+    start_watch(mut s)?
+}
+
+/// Opens the PR, or adds the comment to an existing PR. Gives its URL.
+priv fn publish(mut s: Shift, job: Job) -> str needs { Rig } fails { Halt } {
     s.put("pr.md", pr_text(s.rec))?
     let file = "${s.dir()}/pr.md"
-    let url = try {
+    try {
         if job.kind == "pr" {
             comment_pr(s.cfg, job, file)?
-            job.url.clone()
-        } else {
-            let old = find_pr(s.cfg, job, s.rec.branch)?
-            if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, file)? }
+            return job.url.clone()
         }
+        let old = find_pr(s.cfg, job, s.rec.branch)?
+        if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, file)? }
     } catch {
         GhError { why } => {
-            ask_user(mut s.rec, Card {
-                kind: "access", title: "Factory cannot open the pull request", body: "The branch ${s.rec.branch} is on GitHub.", evidence: why,
-                options: [option("again", "Try again"), option("stop", "Stop the job")],
-            }, FOR_ACCESS)?
+            ask_github(mut s, "Factory cannot open the pull request", "The branch ${s.rec.branch} is on GitHub.", why)?
             ""
         }
         _ => ?
     }
-    s.rec.job.pr_url = .Some(url)
-    s.pass("")
 }

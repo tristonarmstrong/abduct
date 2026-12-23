@@ -10,8 +10,37 @@ pub struct Config {
     pub web: str
     /// The folder with the `Containerfile`.
     pub box_dir: str
+    /// The name of the box image. It has the hash of the `Containerfile`, so a change gives a new image.
+    pub box_image: str = BOX_IMAGE
+    /// The search path for programs. A desktop menu can give a short one.
+    pub path: str = ""
+    /// The time between two looks at the CI. The other times of the watch come from it.
+    pub poll_ms: u64 = 30_000
     pub open_ui: bool
+    pub work: Thinking = Thinking {}
+    pub review: Thinking = Thinking {}
 }
+
+/// How much the model can think in one kind of call.
+@derive(std.Eq, std.Show)
+pub struct Thinking {
+    pub effort: str = "max"
+    /// The largest answer in tokens. The thinking is a part of the answer.
+    pub max_tokens: u64 = 256_000
+}
+
+/// The settings `base` with the values from the environment, if they are valid.
+pub fn Thinking.with(base: Thinking, effort: str, max_tokens: str) -> Thinking {
+    let good = effort != "" && effort.len() < 20
+    for i in 0..effort.len() {
+        if !std.text.is_ascii_alnum(effort.byte(i)) { good = false }
+    }
+    let max = std.num.parse_u64(max_tokens) ?? 0
+    Thinking { effort: if good { effort.clone() } else { base.effort.clone() }, max_tokens: if max > 0 { max } else { base.max_tokens } }
+}
+
+priv const WORK_THINKING: Thinking = Thinking {}
+priv const REVIEW_THINKING: Thinking = Thinking {}
 
 pub const BOX_IMAGE: str = "localhost/factory-box"
 
@@ -35,6 +64,8 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
     let conf = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     let root = find_root()
+    let effort = std.sys.Env.var("FACTORY_EFFORT") ?? ""
+    let max_tokens = std.sys.Env.var("FACTORY_MAX_TOKENS") ?? ""
     let port = std.num.parse_u64(std.sys.Env.var_non_empty("FACTORY_PORT") ?? "4666") ?? 4666
     Config {
         home: std.sys.Env.var_non_empty("FACTORY_HOME") ?? "$data/factory",
@@ -42,10 +73,32 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         port: if port > 0 && port < 65536 { port.to_u16() } else { 4666u16 },
         model_url: model_url_of(std.sys.Env.var_non_empty("FACTORY_MODEL_URL") ?? DEFAULT_URL),
         gh: std.sys.Env.var_non_empty("FACTORY_GH") ?? "gh",
-        web: std.sys.Env.var_non_empty("FACTORY_WEB") ?? "$root/web",
+        web: std.sys.Env.var_non_empty("FACTORY_WEB") ?? "$root/web2",
         box_dir: "$root/box",
+        box_image: "$BOX_IMAGE:${box_tag(read_or_empty("$root/box/Containerfile"))}",
+        path: full_path(std.sys.Env.var("PATH") ?? "", home),
+        poll_ms: std.num.max(std.num.parse_u64(std.sys.Env.var("FACTORY_POLL_MS") ?? "") ?? 30_000, 50),
         open_ui: !((std.sys.Env.var("FACTORY_NO_OPEN") ?? "") == "1"),
+        work: WORK_THINKING.with(effort, max_tokens),
+        review: REVIEW_THINKING.with(effort, max_tokens),
     }
+}
+
+/// `path` with the usual program folders at its end.
+pub fn full_path(path: str, home: str) -> str {
+    let out = [p.clone() for p in path.split(":") if p != ""]
+    for p in ["$home/.local/bin", "$home/bin", "/usr/local/bin", "/usr/bin", "/bin", "/home/linuxbrew/.linuxbrew/bin"] {
+        if !is_any(p, out) { out.push(p.clone()) }
+    }
+    std.text.join(out, ":")
+}
+
+/// The complete path of a program, or `.None`.
+pub fn Config.find(c: Config, program: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in c.path.split(":") {
+        if dir.starts_with("/") && (std.sys.Fs.exists("$dir/$program") ?? false) { return .Some("$dir/$program") }
+    }
+    .None
 }
 
 /// The project folder: the first folder above the program that has `box/Containerfile`.

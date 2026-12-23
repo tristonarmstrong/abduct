@@ -1,0 +1,30 @@
+namespace factory
+
+test "text that looks like a secret is removed" {
+    assert redact("token ghp_0123456789abcdefghijABCDEFGHIJ012345 ok") == "token [removed] ok"
+    assert redact("KEY=sk-0123456789abcdef0123") == "KEY=[removed]"
+    assert redact("Authorization: Bearer abcdefghijkl") == "Authorization: Bearer [removed]"
+    assert redact("db_password: 'hunter2hunter2'") == "db_password: '[removed]'"
+    assert redact("\"api_key\": \"0123456789abcdef\",") == "\"api_key\": \"[removed]\","
+    assert redact("clone https://me:pass@example.com/a é") == "clone https://[removed]@example.com/a é"
+}
+
+test "normal log text stays" {
+    for t in [
+        "Unexpected token: identifier in src/parser.ts:12:3", "expected 4 but got 5", "commit 2d107f137191b2c89b36998034017627a48fbf34",
+        "see https://github.com/a/b/issues/1 and https://x.y/z@2", "Error: sk-short é", "AssertionError [ERR_ASSERTION]: password: missing",
+    ] { assert redact(t) == t }
+}
+
+test "a log of gh becomes short and clean" {
+    let log = "test\tRun pytest\t2026-12-23T01:02:03.4567890Z \u{1b}[31mFAILED\u{1b}[0m a.py\ntest\tRun pytest\t2026-12-23T01:02:03.4567890Z -----BEGIN RSA PRIVATE KEY-----\ntest\tRun pytest\t2026-12-23T01:02:04.4567890Z MIIabc\ntest\tRun pytest\t2026-12-23T01:02:04.4567890Z -----END RSA PRIVATE KEY-----\ntest\tPost\t2026-12-23T01:02:05.4567890Z bye\n"
+    assert clean_log(log) == "== Run pytest ==\nFAILED a.py\n[removed]\n[removed]\n== Post ==\nbye\n"
+    assert clean_log("test\tUNKNOWN STEP\t\u{feff}2026-12-23T01:02:03.4567890Z one\n") == "one\n"
+    assert clean_log("2026-12-23T01:02:03.4567890Z one\ntwo\n") == "one\ntwo\n"
+}
+
+test "the part of a log before its last error stays" {
+    let log = "a\n##[error]first\nb\n##[error]Process completed with exit code 1.\nPost job\n"
+    assert failed_part(log, 100) == "a\n##[error]first\nb\n##[error]Process completed with exit code 1."
+    assert failed_part("a\nbcd\n", 3) == "cd"
+}

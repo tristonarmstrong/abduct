@@ -260,3 +260,9 @@ pub fn patch_of_files(text: [u8], paths: [str]) -> str {
     }
     std.text.from_utf8_lossy(out.view_of())
 }
+
+/// The patch of one file without its first lines, from the first `@@`. A binary file gives "".
+pub fn hunks_of(patch: str) -> str {
+    let at = patch.find("\n@@ ") catch { NotFound { .. } => return "" }
+    patch[at + 1..].clone()
+}

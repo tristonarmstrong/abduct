@@ -89,16 +89,18 @@ priv fn drop_middle(mut r: Ran, keep: u64) {
 
 /// Runs a child to its end.
 pub fn run(r: Run) -> Ran needs { Rig } fails { Halt } {
-    run_live(r, { _ => () })?
+    run_live(r, { _ => true })?
 }
 
 /// Runs a child to its end and passes each part of its output to `on_part` when it arrives.
-/// `on_part` also gets an empty part when there is no output for a short time.
-pub fn run_live(r: Run, on_part: [u8] -> ()) -> Ran needs { Rig } fails { Halt } {
+/// `on_part` also gets an empty part when there is no output for a short time. If it gives false, the child ends.
+pub fn run_live(r: Run, on_part: [u8] -> bool) -> Ran needs { Rig } fails { Halt } {
     check_halt(r.job)?
     let started = std.sys.Clock.now()
-    let cmd = std.sys.command("env")
+    let cmd = std.sys.command("/usr/bin/env")
     for i in 1..ENV.len() { cmd.args.push(ENV[i].clone()) }
+    let path = Desk.config().path
+    if path != "" { cmd.args.push("PATH=$path") }
     for a in r.argv { cmd.args.push(a.clone()) }
     cmd.cwd = r.cwd.clone()
     let options = std.sys.SpawnOptions.piped()
@@ -132,7 +134,11 @@ pub fn run_live(r: Run, on_part: [u8] -> ()) -> Ran needs { Rig } fails { Halt }
         let got: Option<u64> = try { .Some(child.read_stdout_within(mut part, SLICE_NS)?) } catch {
             std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.TimedOut { .None } else { .Some(0) }
         }
-        on_part(part.view_of())
+        if !on_part(part.view_of()) {
+            child.abort()
+            ran.ms = (std.sys.Clock.now() - started) / 1_000_000
+            return ran
+        }
         if got is .Some(n) {
             if n == 0 { break }
             ran.out.push_bytes(part.view_of())

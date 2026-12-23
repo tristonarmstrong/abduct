@@ -3,7 +3,7 @@
 namespace factory
 
 priv const MAX_ROUNDS: u64 = 3
-priv const APPLY: str = "cd /work && { git update-index -q --refresh; git apply --index --whitespace=nowarn -; }"
+pub const APPLY: str = "cd /work && { git update-index -q --refresh; git apply --index --whitespace=nowarn -; }"
 
 pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
     if take_answer(mut s.rec, FOR_DIFF) is .Some(a) {
@@ -32,6 +32,7 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
         s.back_to_work("There is no change", "Error: you changed no files. If the issue needs no change, use ask and explain why.")?
         return
     }
+    if s.rec.head() != "" && s.patch() == s.bytes("pushed.diff") { ask_same(mut s)? }
     if !check_clean(mut s)? { return }
     let flags = not_approved(broken_rules(files), s.rec.approved)
     if !flags.is_empty() { ask_diff(mut s, flags)? }
@@ -40,6 +41,11 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
 
 priv fn to_review(mut s: Shift) needs { Desk } {
     s.pass(if s.rec.checks.is_empty() { "There are no checks" } else { "The checks pass" })
+    if s.rec.head() != "" {
+        // The PR is open. The review was before its first push.
+        s.enter(SHIP, "Pushes the repair")
+        return
+    }
     s.enter(REVIEW, "Reviews the change")
 }
 
@@ -75,7 +81,7 @@ priv fn check_clean(mut s: Shift) -> bool needs { Rig } fails { Halt } {
     s.put("failed.txt", std.text.join(failed, "\n"))?
     ask_user(mut s.rec, Card {
         kind: "trouble", title: "The checks still fail after ${s.rec.check_fails} tries", body: "Failed: $names.", evidence: last_part(report, 4000),
-        options: [option("again", "Let it try again"), Choice { id: "ship", label: "Open the draft PR with these failures" }, option("stop", "Stop the job")],
+        options: [option("again", "Let it try again"), Choice { id: "ship", label: if s.rec.head() == "" { "Open the draft PR with these failures" } else { "Push with these failures" } }, option("stop", "Stop the job")],
         input: .Some(Input { label: "Advice for the agent", placeholder: "Optional" }),
     }, FOR_CHECKS)?
     false
@@ -139,11 +145,12 @@ pub fn read_review(text: str) -> Option<Vec<str>> {
 
 pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = take_answer(mut s.rec, FOR_BALANCE)
+    take_budget(mut s.rec)
     let patch = std.text.from_utf8_lossy(s.patch())
     let lines = [system_message(REVIEWER), user_message(review_message(s.get("task.md"), patch))]
     let problems: Option<Vec<str>> = .None
     for _ in 0..2 {
-        let r = ask_model(mut s.rec, s.rec.job.model.clone(), lines, "")?
+        let r = ask_model(mut s.rec, s.rec.job.model.clone(), s.cfg.review, lines, "")?
         s.save()
         problems = read_review(r.content)
         if problems is .Some(_) { break }

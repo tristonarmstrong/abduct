@@ -16,6 +16,8 @@ priv const SETTLE: str = """
     """
 
 priv const INSTALL_SECONDS: u64 = 1200
+/// A check on the base has less time. A check that needs more is too slow to be useful.
+pub const BASE_SECONDS: u64 = 600
 priv const CHECK_SECONDS: u64 = 900
 
 /// Reads the top folder of the clean clone. It does not follow symlinks.
@@ -26,6 +28,7 @@ priv fn read_tree(dir: str) -> Tree needs { std.sys.Fs } {
         package_json: read_repo_file("$dir/package.json"),
         composer_json: read_repo_file("$dir/composer.json"),
         makefile: read_repo_file("$dir/Makefile"),
+        pyproject: read_repo_file("$dir/pyproject.toml"),
     }
 }
 
@@ -40,67 +43,152 @@ pub struct CheckRun {
     pub step: Step
     pub ok: bool
     pub output: str
+    pub code: i64 = 0
 }
+
+/// True if `pytest` found no tests, so it is not a check of this repository.
+pub fn CheckRun.has_no_tests(c: CheckRun) -> bool { c.code == 5 && c.step.command.contains("pytest") }
 
 /// Runs the checks in a container and shows each result. `known` checks do not block.
 pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { Rig } fails { Halt } {
     let out: Vec<CheckRun> = []
     let id = s.id()
     for step in s.rec.checks.clone() {
+        if is_any(step.name, s.rec.slow) { continue }
         s.now(if base { "Runs ${step.name} before the change" } else { "Runs ${step.name}" })
-        tell_check(id, step, "run", 0, "")
-        let r = run(command_in_box(id, name, step.command, CHECK_SECONDS))?
-        let text = if is_time_over(r.code) { "${r.text()}\n(time limit)" } else { r.text() }
+        tell_check(id, "box", step, "run", 0, "")
+        let seconds = if base { BASE_SECONDS } else { CHECK_SECONDS }
+        let r = run(command_in_box(id, name, step.command, seconds))?
+        let late = r.timed_out || is_time_over(r.code)
+        let text = if late { "${r.text()}\n(time limit: ${seconds / 60} minutes)" } else { r.text() }
         let status = if r.ok() { "pass" } else if base || is_any(step.name, s.rec.known) || is_any(step.name, s.rec.accepted) { "known" } else { "fail" }
-        tell_check(id, step, status, r.ms, text)
-        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text })
+        tell_check(id, "box", step, status, r.ms, text)
+        if base && late {
+            s.rec.slow.push(step.name.clone())
+            tell_note(id, "The check ${step.name} did not end in ${seconds / 60} minutes. Factory does not use it for this job.")
+        }
+        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code })
     }
     out
+}
+
+/// Runs one install step, and its fallback if it fails. True if one of them works.
+priv fn install(mut s: Shift, name: str, step: Step, number: u64) -> bool needs { Rig } fails { Halt } {
+    let id = s.id()
+    s.now("Installs the dependencies")
+    let r = run_shown(command_in_box(id, name, step.command, INSTALL_SECONDS), "install-$number", "bash", "Installs the dependencies with ${step.name}", step.command)?
+    if r.ok() { return true }
+    let output = r.text()
+    if step.fallback != "" {
+        let again = run_shown(command_in_box(id, name, step.fallback, INSTALL_SECONDS), "install-$number-again", "bash", "Tries a different way with ${step.name}", step.fallback)?
+        if again.ok() {
+            tell_note(id, "The normal install with ${step.name} failed. A different way worked: ${step.fallback}")
+            return true
+        }
+        output = "${last_part(output, 1500)}\n\n$$ ${step.fallback}\n${again.text()}"
+        r = again
+    }
+    if step.optional {
+        tell_note(id, "This step failed, but the work can continue: ${step.command}")
+        return true
+    }
+    s.put("install.txt", last_part(if is_time_over(r.code) { "$output\n(time limit: ${INSTALL_SECONDS / 60} minutes)" } else { output }, 4000))?
+    false
+}
+
+/// Makes the base image from the clean clone: the repository with its dependencies. The clone must
+/// be at the base commit. If an install fails, a card opens. Its answer comes back to this function.
+priv fn make_base(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let cfg = s.cfg.clone()
+    let first = setup_box(cfg, id)
+    let open = false
+    if take_answer(mut s.rec, FOR_INSTALL) is .Some(a) && a.choice == "skip" && s.rec.installed < s.rec.installs.len() {
+        let step = s.rec.installs[s.rec.installed].clone()
+        s.rec.skipped.push(step.command)
+        // The container still has the part of the dependencies that worked.
+        open = revive_box(id, first)?
+        if open { s.rec.installed += 1 }
+    }
+    if !open {
+        s.rec.installed = 0
+        start_box(cfg, id, first, cfg.box_image, .Setup)?
+        must(Run { argv: ["podman", "cp", "${clone_dir(cfg, id)}/.", "$first:$WORKDIR"], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot copy the code to the box")?
+        must(in_box(id, first, PREPARE, []), "Factory cannot prepare the box")?
+    }
+    while s.rec.installed < s.rec.installs.len() {
+        let step = s.rec.installs[s.rec.installed].clone()
+        let number = s.rec.installed + 1
+        if !is_any(step.command, s.rec.skipped) && !install(mut s, first, step, number)? {
+            ask_user(mut s.rec, Card {
+                kind: "trouble", title: "Factory cannot install the dependencies", body: "This command failed: ${step.command}. Without the dependencies, the agent cannot test its work.",
+                evidence: s.get("install.txt"),
+                options: [option("again", "Try again"), Choice { id: "skip", label: "Continue without these dependencies" }, option("stop", "Stop the job")],
+            }, FOR_INSTALL)?
+        }
+        s.rec.installed += 1
+    }
+    must(Run { timeout_ms: 300_000, ..in_box(id, first, SETTLE, []) }, "Factory cannot prepare the box")?
+    // The work continues in a copy that has no network. The check stage uses the same copy later.
+    must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot save the box")?
+    remove_box(id, first)?
+}
+
+/// Makes the work container again after a push: the base with the last patch.
+pub fn rebuild_box(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let cfg = s.cfg.clone()
+    s.now("Makes the container again")
+    ensure_box_image(cfg, id)?
+    if !has_image(base_image(cfg, id))? {
+        let _ = git_or_fail(cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Factory cannot reset the clone")?
+        let _ = git_or_fail(cfg, id, ["clean", "--quiet", "-ffdx"], "Factory cannot clean the clone")?
+        make_base(mut s)?
+    }
+    start_box(cfg, id, s.box(), base_image(cfg, id), .Off)?
+    let patch = s.patch()
+    if !patch.is_empty() { must(Run { stdin: patch, timeout_ms: 120_000, ..in_box(id, s.box(), APPLY, []) }, "Factory cannot put the change in the container")? }
 }
 
 pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
     let id = s.id()
     let cfg = s.cfg.clone()
-    s.alive = false
-    s.h = History {}
-    s.rec.check_fails = 0
-    s.rec.reviews = 0
-    s.rec.quiet_turns = 0
-    s.rec.commit = ""
-    clean_job(cfg, id)?
-    std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove old messages." } }
-    ensure_box_image(cfg, id)?
-    s.now("Gets the code")
-    s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch)?
-    let plan = Plan.of(read_tree(clone_dir(cfg, id)))
-    s.rec.installs = plan.installs.clone()
-    s.rec.checks = plan.checks.clone()
-
-    let first = setup_box(cfg, id)
-    start_box(cfg, id, first, BOX_IMAGE, .Setup)?
-    must(Run { argv: ["podman", "cp", "${clone_dir(cfg, id)}/.", "$first:$WORKDIR"], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot copy the code to the box")?
-    must(in_box(id, first, PREPARE, []), "Factory cannot prepare the box")?
-    let number: u64 = 0
-    for step in s.rec.installs.clone() {
-        number += 1
-        s.now("Installs the dependencies")
-        let r = run_shown(command_in_box(id, first, step.command, INSTALL_SECONDS), "install-$number", "bash", "Installs the dependencies with ${step.name}", step.command)?
-        if !r.ok() { tell_note(id, "The dependencies did not install completely. The work continues.") }
+    // With an answer about an install, the clone and the setup container are ready.
+    if s.rec.asked != FOR_INSTALL || s.rec.answer is .None || !has_clone(s)? {
+        s.alive = false
+        s.h = History {}
+        s.rec.check_fails = 0
+        s.rec.reviews = 0
+        s.rec.quiet_turns = 0
+        s.rec.commit = ""
+        s.rec.slow = []
+        clean_job(cfg, id)?
+        std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove old messages." } }
+        ensure_box_image(cfg, id)?
+        s.now("Gets the code")
+        s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch)?
+        let plan = Plan.of(read_tree(clone_dir(cfg, id)))
+        s.rec.installs = plan.installs.clone()
+        s.rec.checks = plan.checks.clone()
     }
-    must(in_box(id, first, SETTLE, []), "Factory cannot prepare the box")?
-    // The work continues in a copy that has no network. The check stage uses the same copy later.
-    must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot save the box")?
-    remove_box(id, first)?
+    make_base(mut s)?
     start_box(cfg, id, s.box(), base_image(cfg, id), .Off)?
 
     let checks = run_checks(mut s, s.box(), true)?
+    for c in checks {
+        if c.has_no_tests() { s.rec.checks.retain { x => x != c.step } }
+    }
     s.rec.known = [c.step.name.clone() for c in checks if !c.ok]
-    must(in_box(id, s.box(), SETTLE, []), "Factory cannot prepare the box")?
+    must(Run { timeout_ms: 300_000, ..in_box(id, s.box(), SETTLE, []) }, "Factory cannot prepare the box")?
     s.alive = true
     s.h = History.load(s.messages_file())
     s.h.add(system_message(SYSTEM))?
-    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known)))?
+    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.slow, s.rec.skipped)))?
     let count = s.rec.checks.len()
     s.pass(if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" })
     s.enter(WORK, "Reads the code")
+}
+
+priv fn has_clone(s: Shift) -> bool needs { Rig } fails { Halt } {
+    s.rec.base_sha != "" && (std.sys.Fs.exists(clone_dir(s.cfg, s.id())) ?? false) && git(s.cfg, s.id(), ["rev-parse", "HEAD"])?.text().trim() == s.rec.base_sha
 }

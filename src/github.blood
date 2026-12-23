@@ -24,7 +24,7 @@ pub fn gh(cfg: Config, job: str, args: [str]) -> Ran needs { Rig } fails { Halt 
     run(Run { argv, job: job.clone(), timeout_ms: 90_000 })?
 }
 
-priv fn gh_json(cfg: Config, job: str, args: [str]) -> std.json.Value needs { Rig } fails { Halt, GhError } {
+pub fn gh_json(cfg: Config, job: str, args: [str]) -> std.json.Value needs { Rig } fails { Halt, GhError } {
     let r = gh(cfg, job, args)?
     if !r.ok() { fail GhError { why: r.trouble() } }
     std.json.Value.parse_bytes(r.out.view_of()) catch {

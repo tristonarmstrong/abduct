@@ -1,14 +1,32 @@
 #!/usr/bin/env python3
-"""A fake `gh` for the tests. It reads $FAKE_GH/data.json and records writes in $FAKE_GH/writes.jsonl."""
-import json, os, sys
+"""A fake `gh` for the tests. It reads $FAKE_GH/data.json and records writes in $FAKE_GH/writes.jsonl.
+
+`ci` in the data has one list of checks for each push of Factory. A check has a `name`, a `conclusion` (or
+`status`) and a `log`. The last list also counts for later pushes. `base_ci` has the checks of the base."""
+import json, os, re, subprocess, sys
 
 root = os.environ["FAKE_GH"]
 args = sys.argv[1:]
 data = json.load(open(f"{root}/data.json"))
+what = args[:2]
+if data.get("offline") and what != ["auth", "status"]:
+    sys.exit("error connecting to api.github.com")
 
 
 def flag(name):
     return args[args.index(name) + 1] if name in args else ""
+
+
+def writes():
+    try:
+        return [json.loads(l) for l in open(f"{root}/writes.jsonl")]
+    except FileNotFoundError:
+        return []
+
+
+def created():
+    """The PRs that Factory opened: 99, 100 and so on."""
+    return [w["args"] for w in writes() if w["args"][:2] == ["pr", "create"]]
 
 
 def record():
@@ -17,11 +35,44 @@ def record():
         f.write(json.dumps({"args": args, "body": body}) + "\n")
 
 
-what = args[:2]
+def git(*a):
+    return subprocess.run(["git", "-C", f"{root}/../git/acme/calc.git", *a], capture_output=True, text=True).stdout.strip()
+
+
+def ci_round(sha):
+    rounds = data.get("ci", [[{"name": "test", "conclusion": "SUCCESS"}]])
+    n = int(git("rev-list", "--count", f"main..{sha}") or 1) - 1
+    return min(n, len(rounds) - 1), rounds
+
+
+def watched():
+    """The PR with its head and its checks."""
+    number = int(args[2].split("/")[-1])
+    if number >= 99:
+        create = created()[number - 99]
+        branch = create[create.index("--head") + 1]
+    else:
+        branch = "repair-add"
+    head = git("rev-parse", branch)
+    n, rounds = ci_round(head)
+    checks = []
+    for i, c in enumerate(rounds[n]):
+        if "context" in c:
+            checks.append({"__typename": "StatusContext", **c})
+            continue
+        status = c.get("status", "COMPLETED")
+        checks.append({"__typename": "CheckRun", "name": c["name"], "workflowName": "CI", "status": status, "conclusion": c.get("conclusion", ""),
+                       "startedAt": "2026-12-23T01:00:00Z", "completedAt": "2026-12-23T01:00:05Z",
+                       "detailsUrl": f"https://github.com/acme/calc/actions/runs/5/job/{n * 100 + i + 1}"})
+    return {"state": data.get("pr_state", "OPEN"), "headRefOid": head, "baseRefOid": git("rev-parse", "main"), "statusCheckRollup": checks}
+
+
 if what == ["auth", "status"]:
     pass
 elif what == ["repo", "view"]:
     print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
+elif what == ["pr", "view"] and "statusCheckRollup" in flag("--json"):
+    print(json.dumps(watched()))
 elif what in (["issue", "view"], ["pr", "view"]):
     item = data.get(args[0], {}).get(args[2])
     if item is None:
@@ -32,12 +83,29 @@ elif what == ["pr", "list"]:
 elif what == ["pr", "create"]:
     record()
     print("Warning: 1 uncommitted change")
-    print("https://github.com/acme/calc/pull/99")
+    print(f"https://github.com/acme/calc/pull/{98 + len(created())}")
 elif what == ["pr", "comment"]:
     record()
     print("https://github.com/acme/calc/pull/8#issuecomment-1")
+elif what == ["run", "view"]:
+    job = int(flag("--job")) - 1
+    log = data["ci"][job // 100][job % 100].get("log")
+    if log is None:
+        sys.exit("HTTP 410: the log is gone")
+    for line in log.split("\n"):
+        print(f"test\tUNKNOWN STEP\t2026-12-23T01:02:03.4567890Z {line}")
 elif args[0] == "api":
-    print(json.dumps(data.get("review_comments", [])))
+    path = args[1]
+    if re.search(r"/commits/[0-9a-f]{40}/check-runs", path):
+        print(json.dumps({"check_runs": [{"name": c["name"], "status": "completed", "conclusion": c["conclusion"].lower()} for c in data.get("base_ci", [])]}))
+    elif re.search(r"/commits/[0-9a-f]{40}/status", path):
+        print(json.dumps({"statuses": []}))
+    elif "/actions/runs?" in path:
+        print(json.dumps({"workflow_runs": data.get("runs", [])}))
+    elif "/logs" in path:
+        sys.exit("HTTP 404: Not Found")
+    else:
+        print(json.dumps(data.get("review_comments", [])))
 elif what in (["pr", "checks"], ["pr", "diff"]):
     pass
 else:

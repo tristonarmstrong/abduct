@@ -38,7 +38,7 @@ Overrides for tests: `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_
 | Stage | Who | What |
 |---|---|---|
 | `read` | code | `gh` reads the issue or PR, its comments and its links. Code checks: open, not done by another open PR, push access. |
-| `setup` | code | Clean clone. Container from `localhost/factory-box`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
+| `setup` | code | Clean clone. Public submodules. Container from `localhost/factory-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
 | `work` | agent | Free tool loop: understand, reproduce, change, test. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | model, new context | Reads the issue and the diff only. Answers `ok` or a list of problems. Problems go back to `work` one time. |
@@ -78,11 +78,12 @@ The CI checks use the `check` event with the field `where: "ci"`. Local checks h
 
 - Models: `deepseek-flash` first. After 2 failed check rounds, `deepseek-v4-pro`.
 - Send `reasoning_content` back on every assistant message, always. Keep the message prefix stable for the cache.
-- Tools: `bash {command, timeout_s}`, `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`. All tools run through `podman exec`, also `read` and `edit`.
+- Tools: `bash {title, command, timeout_s}` (`title` is a short sentence for the user), `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`. All tools run through `podman exec`, also `read` and `edit`.
 - One tool result has 12 KB maximum (head and tail).
 - A turn with no tool call is not success: remind 2 times, then open a card. The same call 3 times: remind. 5 times: open a card.
-- Limits for one job: 120 turns, 1.00 USD, 60 minutes of work. At a limit, open a `budget` card.
-- Retry 429, 500, 503, 504 with backoff (5 tries). 401 opens a `key` card. 402 opens a card that says the balance is empty.
+- Limits for one job: 300 turns, 1.00 USD, 3 hours of work. The model thinks for a long time, and Factory never cuts an answer while data arrives (300 s idle limit, 60 minutes for one answer).
+- Thinking: `reasoning_effort` and `max_tokens` are set for each kind of call. An answer that ends with `length`, repeats itself, is empty or contains tool calls as text is not stored. Factory asks again. At a limit, open a `budget` card.
+- Retry 429, 500, 503, 504 with backoff (5 retries). 401 opens a `key` card. 402 opens a card that says the balance is empty.
 - Comments from users who are not repository members or collaborators are marked as untrusted in the prompt.
 
 ## HTTP API

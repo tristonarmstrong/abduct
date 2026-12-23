@@ -105,7 +105,7 @@ class MockModel:
                 delta({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
         frames.append(": keep-alive\n\n")
         usage = {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
-        delta({}, "tool_calls" if got["calls"] else "stop", usage)
+        delta({}, got.get("finish") or ("tool_calls" if got["calls"] else "stop"), usage)
         if not got.get("hang"):
             frames.append("data: [DONE]\n\n")
         raw = "".join(frames).encode()
