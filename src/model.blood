@@ -202,11 +202,14 @@ pub fn check_cost(mut rec: Rec) needs { Rig } fails { Halt } {
 
 /// Reads the answer to the budget card.
 pub fn take_budget(mut rec: Rec) {
-    if take_answer(mut rec, FOR_BUDGET) is .Some(_) {
-        rec.max_turns = rec.job.turns + LIMIT_TURNS
-        rec.max_cost = rec.job.cost_usd + LIMIT_COST
-        rec.max_ms = rec.work_ms + LIMIT_MS
-    }
+    if take_answer(mut rec, FOR_BUDGET) is .Some(_) { fresh_budget(mut rec) }
+}
+
+/// Gives the job its complete budget again. What it used until now stays in the record.
+pub fn fresh_budget(mut rec: Rec) {
+    rec.max_turns = rec.job.turns + LIMIT_TURNS
+    rec.max_cost = rec.job.cost_usd + LIMIT_COST
+    rec.max_ms = rec.work_ms + LIMIT_MS
 }
 
 /// The first option of a card is the recommended one, unless the card says something else.

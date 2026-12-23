@@ -15,6 +15,7 @@ A job has a mode. `work` is the mode that Abduct always had. `review` reads a pu
 - An issue link is always `work`.
 - For a PR link the user chooses. `POST /api/drop` `{url, mode}`. `mode` is `work` or `review`. A PR link with no mode gives 400 `{error, choose: true}`: the UI then asks. An issue link with `review` gives 400 `{error}`.
 - `Job.mode`: `work` or `review`. An old job file with no mode is `work`.
+- A link that has an open job with the same mode gives that job. A PR can have one open job for each mode.
 - `Job.verdict`: "" until the review ends, then `ready`, `conditions`, `blocked` or `open` (the review did not finish).
 
 ## Stages of a review
@@ -38,7 +39,7 @@ A job has a mode. `work` is the mode that Abduct always had. `review` reads a pu
 
 - `severity`: `hard` (data loss, security hole, broken flow, significant defect), `soft` (a real, moderate concern), `nice` (small improvement).
 - `place`: `this` (this PR) or `later` (a follow-up PR).
-- `proof`: `shown` (the command failed with the PR, and did not fail on the base), `old` (it fails on the base too), `none` (no command can show it).
+- `proof`: `shown` (the command failed with the PR, and did not fail on the base), `old` (it fails on the base too), `none` (no command can show it). With `none`, `output` has the reason.
 - `path` can be "" and `line` can be 0.
 - A `hard` finding with the proof `old` becomes `soft` and `later`: the PR did not cause it.
 - 12 findings maximum. Text has one paragraph.
@@ -67,11 +68,11 @@ Options: `post` "Post the review", `fix` "Fix these" (only if there is a finding
 
 `POST /api/answer` `{card, choice, text, skip}`: `skip` is a list of finding ids that the user removed. It counts for `post` and `fix`. An unknown id gives 400. `fix` with no finding left gives 400.
 
-- `post`: one GitHub review with the event `COMMENT`, on the reviewed commit. A finding with a line of the diff is a comment on that line. The others are in the text. If GitHub refuses the lines, all findings go into the text. A hidden mark makes sure that there is never a second review. The job is `done`, `now` is "The review is on GitHub", and `pr_url` is the PR.
+- `post`: one GitHub review with the event `COMMENT`, on the reviewed commit. A finding with a line of the diff is a comment on that line. The others are in the text. If the PR has newer commits, the text says which commit it is about. If GitHub refuses the lines, all findings go into the text. A hidden mark makes sure that there is never a second review. The job is `done`, `now` is "The review is on GitHub", and `pr_url` is the PR.
 - `fix`: the same job changes to the mode `work`, starts again at `read`, and has the findings that the user kept as its task. The event `note` says so. The job keeps its costs.
 - `keep`: the job is `done`, and `now` is "The review is ready".
 
-The verdict in the text on GitHub counts only the findings that the user kept.
+The verdict in the text on GitHub counts only the findings that the user kept, and the failed checks. If the user removed a finding, the sentences of the model (`text` and `not_tested`) are not there, because they can tell something about it.
 
 ## The text on GitHub
 
@@ -89,7 +90,7 @@ The verdict in the text on GitHub counts only the findings that the user kept.
 👽 Reviewed by Abduct. A person chose what to post.
 ```
 
-Empty groups are not there. `**Ready with conditions.**` and `**Ready to merge.**` are the other verdicts. A `later` finding says "(follow-up PR)".
+Empty groups are not there. `**Ready with conditions.**` and `**Ready to merge.**` are the other verdicts, and `**The review is not complete.**` for `open`. The titles of the card are the same. The first line names the checks that fail and are not `known`. A `later` finding says "(follow-up PR)", and a finding with the proof `none` says "(no command shows it)". A comment on a line starts with the severity: `**Hard blocker: Short title.**`.
 
 ## Limits
 

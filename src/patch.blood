@@ -225,6 +225,39 @@ pub fn parse_patch(text: [u8]) -> Vec<FilePatch> fails { BadPatch } {
     out
 }
 
+/// Lines of the new version of a file that a diff shows. GitHub accepts a comment only on such a line.
+@derive(std.Eq, std.Show)
+pub struct Span {
+    pub path: str
+    pub from: u64
+    pub count: u64
+}
+
+/// The parts of the new files that `text` shows. This reads the diff of a pull request, so it also
+/// accepts renames, and it ends at the first line that is not valid.
+pub fn new_spans(text: [u8]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let l = Lines {}
+    let path = ""
+    while next_line(mut l, text) is .Some(span) {
+        let line = text[span.0..span.1]
+        if starts(line, "diff --git ") { path = "" }
+        if starts(line, "+++ b/") { path = std.text.from_utf8_lossy(line[6..]).trim_end() }
+        if !starts(line, "@@ ") { continue }
+        try {
+            let header = text_of(line)?
+            let s = Section { file: FilePatch { path: path.clone() } }
+            read_hunk(mut s, mut l, text, header)?
+            let range = header.split(" ")[2].clone()
+            let from = std.num.parse_u64(range[1..].clone().split(",")[0]) ?? 0
+            if path != "" && from > 0 { out.push(Span { path: path.clone(), from, count: range_count(range)? }) }
+        } catch {
+            BadPatch { .. } => break
+        }
+    }
+    out
+}
+
 /// The number of files, new lines and removed lines.
 @derive(Copy, std.Eq, std.Show)
 pub struct Totals {

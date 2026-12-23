@@ -123,8 +123,15 @@ priv fn install(mut s: Shift, name: str, step: Step, number: u64) -> bool needs 
     false
 }
 
+/// Puts the container of a review at the merge base and keeps the files of the PR, so that the PR is the
+/// change that is not committed. It is then the same as a container with the work of Abduct.
+priv const TO_BASE: str = """
+    cd /work && git reset --quiet --soft "$$1"
+    """
+
 /// Makes the base image from the clean clone: the repository with its dependencies. The clone must
-/// be at the base commit. If an install fails, a card opens. Its answer comes back to this function.
+/// be at the base commit, or at the commit of the PR for a review. If an install fails, a card opens.
+/// Its answer comes back to this function.
 priv fn make_base(mut s: Shift) needs { Rig } fails { Halt } {
     let id = s.id()
     let cfg = s.cfg.clone()
@@ -156,6 +163,7 @@ priv fn make_base(mut s: Shift) needs { Rig } fails { Halt } {
         s.rec.installed += 1
     }
     must(Run { timeout_ms: 300_000, ..in_box(id, first, SETTLE, []) }, "Abduct cannot prepare the box")?
+    if s.rec.job.is_review() { must(in_box(id, first, TO_BASE, [s.rec.base_sha.clone()]), "Abduct cannot prepare the box")? }
     // The work continues in a copy that has no network. The check stage uses the same copy later.
     must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Abduct cannot save the box")?
     remove_box(id, first)?
@@ -197,12 +205,17 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot remove old messages." } }
         ensure_box_image(cfg, id)?
         s.now("Gets the code")
-        s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch)?
+        if s.rec.job.is_review() { get_pr(mut s)? } else { s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch, 0)? }
         let plan = Plan.of(read_tree(clone_dir(cfg, id)))
         s.rec.installs = plan.installs.clone()
         s.rec.checks = plan.checks.clone()
     }
     make_base(mut s)?
+    if s.rec.job.is_review() {
+        s.pass(count_text(s.rec.checks.len()))
+        s.enter(CHECK, "Checks the pull request")
+        return
+    }
     start_box(cfg, id, s.box(), base_image(cfg, id), .Off)?
 
     let checks = run_checks(mut s, s.box(), true)?
@@ -214,12 +227,64 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
     s.alive = true
     s.h = History.load(s.messages_file())
     s.h.add(system_message(SYSTEM))?
-    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.slow, s.rec.skipped)))?
-    let count = s.rec.checks.len()
-    s.pass(if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" })
+    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.slow, s.rec.skipped, !s.rec.fixes.is_empty())))?
+    s.pass(count_text(s.rec.checks.len()))
     s.enter(WORK, "Reads the code")
 }
 
+priv fn count_text(count: u64) -> str { if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" } }
+
+priv const DIFF_ARGS: [str; 14] = [
+    "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--submodule=short",
+    "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", "--inter-hunk-context=0", "--diff-algorithm=myers", "--no-relative",
+]
+
+/// Gets the code of a pull request for a review. `patch.diff` is the change since the merge base, in the
+/// form that GitHub shows, and `files.txt` has one line for each file. Nobody applies this patch.
+priv fn get_pr(mut s: Shift) needs { Rig } fails { Halt } {
+    let id = s.id()
+    let cfg = s.cfg.clone()
+    let head = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch, s.rec.job.number)?
+    let base = git_or_fail(cfg, id, ["rev-parse", "refs/remotes/origin/${s.rec.base_branch}"], "Abduct cannot read the clone")?
+    // The clone has only a part of the history, so GitHub gives the merge base.
+    let r = gh(cfg, id, ["api", "repos/${s.rec.job.repo}/compare/$base...$head", "--jq", ".merge_base_commit.sha"])?
+    let from = r.text().trim()
+    if !r.ok() || !is_commit(from) { fail Halt.Failed { why: "Abduct cannot find the base of the pull request: ${last_part(r.trouble(), 400)}" } }
+    if !git(cfg, id, ["cat-file", "-e", "$from^{commit}"])?.ok() {
+        let _ = git_or_fail(cfg, id, ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", from.clone()], "Abduct cannot get the base of the pull request")?
+    }
+    s.rec.base_sha = from.clone()
+    s.rec.code = PrReview { can_fix: s.rec.code.can_fix, commit: head.clone() }
+
+    let args = DIFF_ARGS.to_vec()
+    for a in ["--numstat", "-z", from.clone(), head.clone(), "--"] { args.push(a.clone()) }
+    let files = read_numstat(git_or_fail(cfg, id, args, "Abduct cannot read the change")?)
+    if files.is_empty() { fail Halt.Failed { why: "The pull request has no changes." } }
+    s.put("files.txt", std.text.join([f.line() for f in files], "\n"))?
+    let t = Totals.of(files)
+    s.rec.job.files = t.files
+    s.rec.job.added = t.added
+    s.rec.job.removed = t.removed
+
+    args = DIFF_ARGS.to_vec()
+    for a in [from, head, "--"] { args.push(a.clone()) }
+    let d = git(cfg, id, args)?
+    if !d.ok() { fail Halt.Failed { why: "Abduct cannot read the change: ${last_part(d.trouble(), 400)}" } }
+    let text = d.out.view_of()
+    // The reviewer has the complete change in its container.
+    if d.cut { tell_note(id, "The change is very large. Abduct shows only its first part.") }
+    s.put("patch.diff", if d.cut { text[..text.len() / 2] } else { text })?
+}
+
+/// True for the complete name of a commit.
+priv fn is_commit(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
 priv fn has_clone(s: Shift) -> bool needs { Rig } fails { Halt } {
-    s.rec.base_sha != "" && (std.sys.Fs.exists(clone_dir(s.cfg, s.id())) ?? false) && git(s.cfg, s.id(), ["rev-parse", "HEAD"])?.text().trim() == s.rec.base_sha
+    s.rec.base_sha != "" && (std.sys.Fs.exists(clone_dir(s.cfg, s.id())) ?? false) && git(s.cfg, s.id(), ["rev-parse", "HEAD"])?.text().trim() == (if s.rec.job.is_review() { s.rec.code.commit.clone() } else { s.rec.base_sha.clone() })
 }

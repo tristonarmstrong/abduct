@@ -11,3 +11,9 @@ test "the session cookie is found and compared" {
     assert cookie_value("a=1; abduct=xyz; b=2", "abduct") == "xyz" && cookie_value("xabduct=1", "abduct") == ""
     assert same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("", "") && !same_secret("a", "ab")
 }
+
+test "a pull request needs a mode, and an issue is always work" {
+    assert mode_problem(.Issue, "") == "" && mode_problem(.Issue, MODE_WORK) == "" && mode_problem(.Issue, MODE_REVIEW) != ""
+    assert mode_problem(.Pr, "") != "" && mode_problem(.Pr, MODE_WORK) == "" && mode_problem(.Pr, MODE_REVIEW) == ""
+    assert mode_problem(.Pr, "fly") != ""
+}

@@ -89,6 +89,17 @@ pub fn History.add(mut h: History, line: str) needs { std.sys.Fs } fails { Halt 
     let _ = h.note(line)
 }
 
+/// True if a call of the last answer of the model gave an error.
+pub fn History.has_new_error(h: History) -> bool {
+    let i = h.lines.len()
+    while i > 0 && h.lines[i - 1].starts_with("{\"role\":\"tool\"") {
+        i -= 1
+        let v = std.json.Value.parse(h.lines[i]) catch { std.json.Bad { .. } => return false }
+        if str_at(v, "content").starts_with("Error: ") { return true }
+    }
+    false
+}
+
 /// Adds the result of a call, with a reminder if the model repeats itself.
 pub fn History.finish(mut h: History, call: Call, text: str, more: str) needs { std.sys.Fs } fails { Halt } {
     let out = head_and_tail(text, MAX_RESULT)

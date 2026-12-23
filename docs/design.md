@@ -21,13 +21,13 @@ This file is the contract between the backend (`src/`), the UI (`web/`) and the 
 - `gh` and `git`: child processes on the host. Hooks are off (`core.hooksPath=/dev/null`).
 - `podman`: one container for each job, plus one clean container for the check stage.
 
-One job runs at a time. Others wait in the queue.
+One job runs at a time. Others wait in the queue. A job with an open card does not hold the queue.
 
 ## Files
 
 - `~/.config/abduct/key`: DeepSeek key, mode 0600. `DEEPSEEK_API_KEY` overrides it.
 - `~/.local/share/abduct/token`: session token, mode 0600.
-- `~/.local/share/abduct/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `shots/` (screenshots), `repo/` (clean clone).
+- `~/.local/share/abduct/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `review.jsonl` (history of the reviewer), `shots/` (screenshots), `repo/` (clean clone).
 
 After a restart, a job that was `working` starts again from its last saved message, or from the start of its stage if its container is gone.
 
@@ -56,6 +56,8 @@ Diff rules that open a card: an existing test file changes or disappears; a file
 Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so.
 
 A job for a PR link can also be a code review, with its own stages. See `design-code-review.md`.
+
+The image of a review has the code of the PR with its dependencies. In it, HEAD is the merge base and the change of the PR is not committed, as in a container with the work of Abduct. `git reset --hard` gives the old code, also for binary files. So a proof, a `known` check and a picture of the old code use the dependencies of the PR.
 
 ## Screenshots
 
@@ -123,8 +125,8 @@ Each request must have `Host: 127.0.0.1:<port>`. `GET /?k=<token>` sets an `Http
 | `GET /api/jobs/<id>` | `{job: Job, events: [Event]}` |
 | `GET /api/jobs/<id>/diff` | the current patch, `text/plain` |
 | `GET /api/jobs/<id>/shots/<file>.png` | a screenshot, `image/png`. `<file>` is a name from the event `shots` |
-| `POST /api/drop` `{url}` | `{job}`, or 400 `{error}` with a sentence for the user |
-| `POST /api/answer` `{card, choice, text}` | `{ok: true}` |
+| `POST /api/drop` `{url, mode}` | `{job}`, or 400 `{error}` with a sentence for the user. `mode` is `work` or `review`. A PR link with no `mode` gives 400 `{error, choose: true}` |
+| `POST /api/answer` `{card, choice, text, skip}` | `{ok: true}` |
 | `POST /api/stop` `{job}` | `{ok: true}` |
 | `GET /api/events` | SSE. Each frame is `event: e` and `data: Event` |
 
@@ -133,12 +135,12 @@ The client loads `/api/state`, then opens the SSE stream. When the stream breaks
 ### Job
 
 ```json
-{"id":"j12","kind":"issue","repo":"owner/name","number":42,"title":"...","url":"https://github.com/...",
+{"id":"j12","kind":"issue","mode":"work","verdict":"","repo":"owner/name","number":42,"title":"...","url":"https://github.com/...",
  "status":"queued","stage":"read","now":"Runs the tests","turns":0,"cost_usd":0.0,"model":"deepseek-flash",
  "files":0,"added":0,"removed":0,"created_at":1798000000000,"started_at":null,"ended_at":null,"pr_url":null,"error":null}
 ```
 
-`kind`: `issue`, `pr`. `status`: `queued`, `working`, `watching` (the PR is open and CI runs; `pr_url` is set), `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. Times are Unix ms.
+`kind`: `issue`, `pr`. `mode`: `work`, `review`. `verdict`: see `design-code-review.md`. `status`: `queued`, `working`, `watching` (the PR is open and CI runs; `pr_url` is set), `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. Times are Unix ms.
 
 ### Card
 
@@ -147,7 +149,7 @@ The client loads `/api/state`, then opens the SSE stream. When the stream breaks
  "options":[{"id":"a","label":"ISO 8601","recommended":true}],"input":null,"created_at":1798000000000}
 ```
 
-`kind`: `question`, `key`, `diff`, `access`, `budget`, `trouble`. `job` can be null. `input` is null or `{"label","placeholder","secret"}`. `choice` is an option id, or `"text"` when the user writes an answer. Every card of kind `question` also accepts `"text"`.
+`kind`: `question`, `key`, `diff`, `access`, `budget`, `trouble`, `review`. A card of the kind `review` has the field `review`, and its answer can have `skip`: see `design-code-review.md`. `job` can be null. `input` is null or `{"label","placeholder","secret"}`. `choice` is an option id, or `"text"` when the user writes an answer. Every card of kind `question` also accepts `"text"`.
 
 ### Event
 
@@ -165,6 +167,7 @@ Each event has `seq`, `job` (or null), `at`, `type`. Types:
 | `edit` | `call`, `path`, `added`, `removed`, `patch` | yes |
 | `check` | `where` (`box`, `ci`), `name`, `command`, `status` (`run`, `pass`, `fail`, `known`), `ms`, `tail` | yes |
 | `shots` | `views`: a list of `caption`, `before`, `after` (file names, or empty), `fresh` (the old code does not have this view), `same` (both pictures are equal) | yes |
+| `finding`, `verdict` | the result of a code review: see `design-code-review.md` | yes |
 | `note` | `text` | yes |
 | `card` | `value: Card` | yes |
 | `ready` | `value: {model, gh, podman, box}` (replace the old one) | no |

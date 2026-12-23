@@ -73,6 +73,20 @@ pub fn tell_shots(job: str, s: Shots) needs { Desk } {
     Desk.emit(job, "shots", std.json.encode(ShotsBody { views }), true)
 }
 
+@derive(std.Json)
+priv struct FindingBody { value: Finding }
+
+@derive(std.Json)
+priv struct VerdictBody { verdict: str, text: str, not_tested: str, commit: str }
+
+/// A finding of a code review. It replaces an old one with the same id.
+pub fn tell_finding(job: str, f: Finding) needs { Desk } { Desk.emit(job, "finding", std.json.encode(FindingBody { value: f.clone() }), true) }
+
+/// The result of a code review.
+pub fn tell_verdict(job: str, verdict: str, r: PrReview) needs { Desk } {
+    Desk.emit(job, "verdict", std.json.encode(VerdictBody { verdict: verdict.clone(), text: r.text.clone(), not_tested: r.not_tested.clone(), commit: r.commit.clone() }), true)
+}
+
 /// Collects small parts of text, and sends them together. A part never ends inside a character.
 pub struct Batch {
     priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()

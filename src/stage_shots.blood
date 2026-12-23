@@ -1,4 +1,4 @@
-/// The first step of `ship`: pictures of the views that the change touches. An agent with a new context
+/// The first step of `ship`, and the last step of the review of a pull request: pictures of the views that the change touches. An agent with a new context
 /// writes one script. Abduct runs it in a clean container with the change and in one with the old code.
 /// Nothing here stops the job: without pictures, the PR has one sentence with the reason.
 namespace abduct
@@ -61,11 +61,13 @@ pub fn take_shots(mut s: Shift) needs { Rig } fails { Halt } {
 
 /// True if a changed file can change what a user sees. No model decides this.
 priv fn can_see(s: Shift) -> bool needs { std.sys.Fs } {
-    let files = parse_patch(s.patch()) catch { BadPatch { .. } => return false }
-    for f in files {
-        match seen_of(f.path) {
+    let paths = if s.rec.job.is_review() { [l.split("\t")[0].clone() for l in s.get("files.txt").lines()] } else {
+        [f.path.clone() for f in parse_patch(s.patch()) catch { BadPatch { .. } => return false }]
+    }
+    for p in paths {
+        match seen_of(p) {
             .Yes => return true
-            .Maybe => if has_page(clone_dir(s.cfg, s.id()), f.path) { return true }
+            .Maybe => if has_page(clone_dir(s.cfg, s.id()), p) { return true }
             .No => ()
         }
     }
@@ -91,7 +93,7 @@ priv fn direct(mut s: Shift) -> ShotsEnd needs { Rig } fails { Halt } {
     let id = s.id()
     let name = check_box(s.cfg, id)
     s.now(TAKES)
-    start_box(s.cfg, id, name, base_image(s.cfg, id), .Off)?
+    start_old(s, name)?
     let _ = run_script(s, name, "before", SCRIPT_SECONDS)?
     let views = s.rec.shots.views.clone()
     let n: u64 = 0

@@ -8,9 +8,9 @@ fn test_config() -> Config {
 
 test "a dropped link becomes one job, and the worker gets it one time" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
-        let first = Desk.add(LINK)
+        let first = Desk.add(LINK, MODE_WORK)
         assert first.contains("\"id\":\"j1\"") && first.contains("\"started_at\":null")
-        assert Desk.add(LINK) == first
+        assert Desk.add(LINK, MODE_WORK) == first
         let .Some(rec) = Desk.take() else { fail NotFound {} }
         assert rec.job.status == WORKING
         assert Desk.take() is .None
@@ -19,17 +19,17 @@ test "a dropped link becomes one job, and the worker gets it one time" {
 
 test "a card waits for an answer and then the job continues first" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
-        let _ = Desk.add(LINK)
+        let _ = Desk.add(LINK, MODE_WORK)
         let .Some(rec) = Desk.take() else { fail NotFound {} }
-        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 }, MODE_WORK)
         let card = Card { kind: "question", title: "Which?", options: [Choice { id: "a", label: "A" }] }
         Desk.open_card(mut rec, card, FOR_ASK)
         assert rec.job.status == WAITING
         let .Some(open) = rec.card else { fail NotFound {} }
-        assert Desk.reply(open.id, "z", "").is_err()
-        assert Desk.reply("c99", "a", "").is_err()
-        assert Desk.reply(open.id, "a", "").is_ok()
-        assert Desk.reply(open.id, "a", "").is_err()
+        assert Desk.reply(open.id, "z", "", []).is_err()
+        assert Desk.reply("c99", "a", "", []).is_err()
+        assert Desk.reply(open.id, "a", "", []).is_ok()
+        assert Desk.reply(open.id, "a", "", []).is_err()
         let .Some(next) = Desk.take() else { fail NotFound {} }
         assert next.job.id == "j1" && next.asked == FOR_ASK
         let .Some(answer) = next.answer else { fail NotFound {} }
@@ -40,8 +40,8 @@ test "a card waits for an answer and then the job continues first" {
 test "a missing key opens a card and the key never goes to the state" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
         assert Desk.state_json().contains("\"kind\":\"key\"") && Desk.state_json().contains("\"model\":false")
-        assert Desk.reply("c1", "text", "bad key").is_err()
-        assert Desk.reply("c1", "text", "sk-1234567890").is_ok()
+        assert Desk.reply("c1", "text", "bad key", []).is_err()
+        assert Desk.reply("c1", "text", "sk-1234567890", []).is_ok()
         assert Desk.key() == "sk-1234567890"
         assert Desk.state_json().contains("\"inbox\":[]") && Desk.state_json().contains("\"model\":true")
         assert !Desk.state_json().contains("sk-1234")
@@ -50,8 +50,8 @@ test "a missing key opens a card and the key never goes to the state" {
 
 test "stop ends a queued job at once and tells the worker about a job that works" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
-        let _ = Desk.add(LINK)
-        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        let _ = Desk.add(LINK, MODE_WORK)
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 }, MODE_WORK)
         assert Desk.stop("j2") && Desk.take_trash() == ["j2"]
         let .Some(rec) = Desk.take() else { fail NotFound {} }
         assert Desk.halted("j1") is .None
@@ -66,8 +66,8 @@ test "stop ends a queued job at once and tells the worker about a job that works
 
 test "a job that watches does not hold the queue, and a stop wins over the watcher" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
-        let _ = Desk.add(LINK)
-        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+        let _ = Desk.add(LINK, MODE_WORK)
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 }, MODE_WORK)
         let .Some(rec) = Desk.take() else { fail NotFound {} }
         rec.job.status = WATCHING
         Desk.save(rec)
@@ -85,11 +85,11 @@ test "a job that watches does not hold the queue, and a stop wins over the watch
 
 test "an answer about the CI goes to the watcher and not to the queue" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
-        let _ = Desk.add(LINK)
+        let _ = Desk.add(LINK, MODE_WORK)
         let .Some(rec) = Desk.take() else { fail NotFound {} }
         Desk.open_card(mut rec, Card { kind: "trouble", title: "CI", options: [Choice { id: "leave", label: "Leave" }] }, FOR_CI)
         let .Some(open) = rec.card else { fail NotFound {} }
-        assert Desk.reply(open.id, "leave", "").is_ok() && Desk.take() is .None
+        assert Desk.reply(open.id, "leave", "", []).is_ok() && Desk.take() is .None
         let w = Desk.watching()
         assert w.len() == 1 && w[0].asked == FOR_CI
     }
@@ -99,6 +99,7 @@ test "a record of an older version is read" {
     let old = "{\"job\":{\"id\":\"j1\",\"kind\":\"issue\",\"repo\":\"a/b\",\"number\":4,\"title\":\"t\",\"url\":\"u\",\"status\":\"waiting\",\"stage\":\"work\",\"now\":\"n\",\"turns\":3,\"cost_usd\":0.1,\"model\":\"deepseek-flash\",\"files\":0,\"added\":0,\"removed\":0,\"created_at\":5,\"started_at\":6,\"ended_at\":null,\"pr_url\":null,\"error\":null},\"card\":null,\"asked\":\"\",\"answer\":null,\"base_branch\":\"main\",\"base_sha\":\"s\",\"push_repo\":\"a/b\",\"branch\":\"\",\"commit\":\"\",\"installs\":[{\"name\":\"npm\",\"command\":\"npm ci\"}],\"checks\":[],\"known\":[],\"accepted\":[],\"approved\":[],\"check_fails\":0,\"entered\":true,\"reviews\":0,\"review_notes\":[],\"title\":\"\",\"summary\":\"\",\"quiet_turns\":0,\"work_ms\":1,\"max_turns\":120,\"max_cost\":1.0,\"max_ms\":3600000}"
     let rec: Rec = std.json.decode<Rec>(old)?
     assert rec.job.turns == 3 && rec.pushed.is_empty() && rec.installs[0].fallback == ""
+    assert rec.job.mode == MODE_WORK && rec.job.verdict == "" && rec.code.findings.is_empty() && rec.fixes.is_empty()
 }
 
 test "the search path has the usual folders at its end" {
@@ -111,8 +112,8 @@ test "a job that was active in three crashes fails, and other jobs continue" {
         let crashed = test_config()
         crashed.after_crash = true
         provide { Desk.Live(test_config(), "sk-0123456789") } {
-            let _ = Desk.add(LINK)
-            let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 })
+            let _ = Desk.add(LINK, MODE_WORK)
+            let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 }, MODE_WORK)
         }
         for n in 0..3 {
             provide { Desk.Live(crashed, "sk-0123456789") } {
@@ -131,5 +132,34 @@ test "a job that was active in three crashes fails, and other jobs continue" {
             let .Some(rec) = Desk.take() else { fail NotFound {} }
             assert rec.job.id == "j2" && rec.crashes == 0
         }
+    }
+}
+
+priv fn finding(id: str) -> Finding { Finding { id: id.clone(), severity: HARD, place: THIS, title: "T", text: "X." } }
+
+test "the same pull request can have one job for each mode" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let link = Link { kind: .Pr, repo: "a/b", number: 5 }
+        let first = Desk.add(link, MODE_REVIEW)
+        assert first.contains("\"mode\":\"review\"") && first.contains("\"verdict\":\"\"") && Desk.add(link, MODE_REVIEW) == first
+        assert Desk.add(link, MODE_WORK).contains("\"id\":\"j2\"")
+    }
+}
+
+test "a review card accepts only the findings that it has, and it does not hold the queue" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, http.SseHub.None, Desk.Live(test_config(), "") } {
+        let _ = Desk.add(Link { kind: .Pr, repo: "a/b", number: 5 }, MODE_REVIEW)
+        let _ = Desk.add(LINK, MODE_WORK)
+        let .Some(rec) = Desk.take() else { fail NotFound {} }
+        let review = ReviewCard { verdict: BLOCKED, not_tested: "", commit: "c", findings: [finding("f1"), finding("f2")] }
+        Desk.open_card(mut rec, Card { kind: "review", title: "T", options: [option("post", "Post"), option("fix", "Fix")], review: .Some(review) }, FOR_REVIEW)
+        let .Some(open) = rec.card else { fail NotFound {} }
+        let .Some(other) = Desk.take() else { fail NotFound {} }
+        assert other.job.id == "j2"
+        assert Desk.reply(open.id, "post", "", ["f3"]).is_err() && Desk.reply(open.id, "fix", "", ["f1", "f2"]).is_err()
+        assert Desk.reply(open.id, "fix", "", ["f2"]).is_ok()
+        let .Some(next) = Desk.take() else { fail NotFound {} }
+        let .Some(answer) = next.answer else { fail NotFound {} }
+        assert answer.choice == "fix" && answer.skip == ["f2"] && next.card is .None
     }
 }

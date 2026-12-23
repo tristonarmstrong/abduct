@@ -16,16 +16,20 @@ priv const COOKIE: str = "abduct"
 priv const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
 
 @derive(std.Json)
-priv struct DropBody { url: str }
+priv struct DropBody { url: str, mode: str = "" }
 
 @derive(std.Json)
-priv struct AnswerBody { card: str, choice: str, text: str = "" }
+priv struct AnswerBody { card: str, choice: str, text: str = "", skip: Vec<str> = [] }
 
 @derive(std.Json)
 priv struct StopBody { job: str }
 
 @derive(std.Json)
 priv struct ErrorBody { error: str }
+
+/// The UI must ask the user for the mode.
+@derive(std.Json)
+priv struct ChooseBody { error: str, choose: bool }
 
 pub layer Site(token: str): http.Exchange needs { Desk, http.SseHub, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -135,11 +139,14 @@ priv fn answer(req: http.Request) -> http.Response needs { Desk, std.sys.Fs } {
         R_DROP => {
             let body = std.json.decode<DropBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }
             let link = Link.parse(body.url) catch { BadLink { message } => return problem(400, message) }
-            json_text(200, "{\"job\":${Desk.add(link)}}")
+            let why = mode_problem(link.kind, body.mode)
+            if link.kind is .Pr && body.mode == "" { return json_text(400, std.json.encode(ChooseBody { error: why, choose: true })) }
+            if why != "" { return problem(400, why) }
+            json_text(200, "{\"job\":${Desk.add(link, if body.mode == "" { MODE_WORK } else { body.mode })}}")
         }
         R_ANSWER => {
             let body = std.json.decode<AnswerBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }
-            match Desk.reply(body.card, body.choice, body.text) {
+            match Desk.reply(body.card, body.choice, body.text, body.skip) {
                 .Ok(_) => done()
                 .Err(why) => problem(400, why)
             }
@@ -150,6 +157,15 @@ priv fn answer(req: http.Request) -> http.Response needs { Desk, std.sys.Fs } {
         }
         R_FILE => static_file(std.bytes.to_str(req.path()) ?? "")
         _ => problem(404, "There is no such page.")
+    }
+}
+
+/// Why a link of this kind cannot have this mode, or "".
+pub fn mode_problem(kind: LinkKind, mode: str) -> str {
+    if !is_any(mode, ["", MODE_WORK, MODE_REVIEW]) { return "The mode is not valid." }
+    match kind {
+        .Issue => if mode == MODE_REVIEW { "Abduct can review only a pull request." } else { "" }
+        .Pr => if mode == "" { "Choose what Abduct does with this pull request: work or a review." } else { "" }
     }
 }
 

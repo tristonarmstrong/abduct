@@ -7,25 +7,54 @@ priv const MAX_REVIEW_COST: f64 = 0.15
 /// The reviewer knows about the end when this many steps or this much time is left.
 priv const LAST_TURNS: u64 = 6
 priv const LAST_MS: u64 = 120_000
-priv const PROOF_SECONDS: u64 = 120
+pub const PROOF_SECONDS: u64 = 120
 /// An answer with this many tokens costs about 0.08 USD, so one answer cannot use the complete budget.
 priv const TEST_THINKING: Thinking = Thinking { effort: "high", max_tokens: 64_000 }
 
 /// The end of a review. `why` is empty if the reviewer gave a verdict.
-priv struct Outcome {
-    problems: Vec<Problem> = []
-    dropped: u64 = 0
-    why: str = ""
+pub struct Outcome {
+    pub problems: Vec<Problem> = []
+    pub dropped: u64 = 0
+    pub why: str = ""
+    /// The result of the review of a pull request. Its findings are in the record.
+    pub text: str = ""
+    pub not_tested: str = ""
+}
+
+/// What is different between the reviewer of the work of Abduct and the reviewer of a pull request.
+pub struct Reviewer {
+    pub system: str
+    pub tools: str
+    pub thinking: Thinking
+    pub turns: u64
+    pub ms: u64
+    pub cost: f64
+    /// The reviewer must end when it used this much of `cost`.
+    pub cost_warning: f64
+    /// The sentence for the user.
+    pub now: str
+    /// The call that ends the review.
+    pub last: str
+    /// The end of a sentence about a limit.
+    pub result: str
 }
 
 pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = take_answer(mut s.rec, FOR_BALANCE)
     take_budget(mut s.rec)
+    if s.rec.job.is_review() {
+        review_pr(mut s)?
+        return
+    }
     if s.cfg.review_mode == REVIEW_BLIND {
         blind_review(mut s)?
         return
     }
-    let end = test_change(mut s)?
+    let who = Reviewer {
+        system: TESTER, tools: REVIEW_TOOLS_JSON, thinking: TEST_THINKING, turns: MAX_REVIEW_TURNS, ms: s.cfg.review_ms, cost: MAX_REVIEW_COST,
+        cost_warning: MAX_REVIEW_COST, now: "Tests the change", last: "verdict", result: "and gave no result",
+    }
+    let end = review_loop(mut s, who, test_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known))?
     remove_box(s.id(), review_box(s.cfg, s.id()))?
     if end.why != "" {
         s.rec.review_notes = [end.why.clone()]
@@ -57,16 +86,34 @@ pub fn Shift.reset_review(mut s: Shift) {
     s.rec.review_turns = 0
     s.rec.review_ms = 0
     s.rec.review_cost = 0.0
+    s.rec.code.findings = []
 }
 
 /// Starts a clean container with the change. False if the change does not apply.
 pub fn start_changed(s: Shift, name: str) -> bool needs { Rig } fails { Halt } {
     start_box(s.cfg, s.id(), name, base_image(s.cfg, s.id()), .Off)?
+    // The image of a review has the files of the PR already.
+    if s.rec.job.is_review() { return true }
     run(Run { stdin: s.patch(), timeout_ms: 120_000, ..in_box(s.id(), name, APPLY, []) })?.ok()
 }
 
-/// The loop of the reviewer: one model answer, then its calls, until it calls `verdict` or reaches a limit.
-priv fn test_change(mut s: Shift) -> Outcome needs { Rig } fails { Halt } {
+/// Starts a clean container with the code before the change.
+pub fn start_old(s: Shift, name: str) needs { Rig } fails { Halt } {
+    start_box(s.cfg, s.id(), name, base_image(s.cfg, s.id()), .Off)?
+    if s.rec.job.is_review() && !run(in_box(s.id(), name, "cd /work && git reset --quiet --hard", []))?.ok() {
+        fail Halt.Failed { why: "Abduct cannot make a copy of the old code." }
+    }
+}
+
+/// True if the image of a review is there. If a person removed it, the job starts again from `setup`.
+pub fn Shift.has_copy(mut s: Shift) -> bool needs { Rig } fails { Halt } {
+    if has_image(base_image(s.cfg, s.id()))? { return true }
+    s.enter(SETUP, "Starts again")
+    false
+}
+
+/// The loop of a reviewer: one model answer, then its calls, until it calls `who.last` or reaches a limit.
+pub fn review_loop(mut s: Shift, who: Reviewer, first: str) -> Outcome needs { Rig } fails { Halt } {
     let id = s.id()
     let name = review_box(s.cfg, id)
     let file = "${s.dir()}/review.jsonl"
@@ -78,35 +125,37 @@ priv fn test_change(mut s: Shift) -> Outcome needs { Rig } fails { Halt } {
         s.put("review.jsonl", "")?
         if !start_changed(s, name)? { return Outcome { why: "The review could not start." } }
         h = History.load(file)
-        h.add(system_message(TESTER))?
-        h.add(user_message(test_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known)))?
+        h.add(system_message(who.system))?
+        h.add(user_message(first))?
     }
     let quiet: u64 = 0
     loop {
         check_halt(id)?
         let from = std.sys.Clock.now()
-        if s.rec.review_ms >= s.cfg.review_ms { return Outcome { why: "The review reached its time limit and gave no result." } }
+        if s.rec.review_ms >= who.ms { return Outcome { why: "The review reached its time limit ${who.result}." } }
         if !h.pending.is_empty() {
             let call = h.pending[0].clone()
-            if do_review_call(mut s, mut h, name, call)? is .Some(end) { return end.clone() }
+            if do_review_call(mut s, mut h, who, name, call)? is .Some(end) { return end.clone() }
         } else {
-            if s.rec.review_turns >= MAX_REVIEW_TURNS { return Outcome { why: "The review reached its limit of $MAX_REVIEW_TURNS steps and gave no result." } }
-            if s.rec.review_cost >= MAX_REVIEW_COST { return Outcome { why: COST_OVER } }
+            if s.rec.review_turns >= who.turns { return Outcome { why: "The review reached its limit of ${who.turns} steps ${who.result}." } }
+            if s.rec.review_cost >= who.cost { return Outcome { why: "The review reached its cost limit ${who.result}." } }
             if h.same >= SAME_STOP { return Outcome { why: NO_RESULT } }
             if h.model_spoke_last {
                 quiet += 1
                 if quiet > MAX_QUIET { return Outcome { why: NO_RESULT } }
-                h.add(user_message("You did not call a tool. Test the change with bash, or call verdict."))?
+                h.add(user_message("You did not call a tool. Test the change with bash, or call ${who.last}."))?
             }
-            s.now("Tests the change")
+            s.now(who.now)
             let before = s.rec.job.cost_usd
-            let leash = Leash { ms: s.cfg.review_ms.saturating_sub(s.rec.review_ms), cost: before + MAX_REVIEW_COST - s.rec.review_cost }
-            let r = ask_model(mut s.rec, FLASH, TEST_THINKING, h.lines, REVIEW_TOOLS_JSON, .Some(leash))?
+            let leash = Leash { ms: who.ms.saturating_sub(s.rec.review_ms), cost: before + who.cost - s.rec.review_cost }
+            let r = ask_model(mut s.rec, FLASH, who.thinking, h.lines, who.tools, .Some(leash))?
             s.rec.review_cost += s.rec.job.cost_usd - before
             s.rec.review_turns += 1
+            // The steps of a review are the only steps of its job.
+            if s.rec.job.is_review() { s.rec.job.turns += 1 }
             if r.late {
                 s.save()
-                return Outcome { why: if s.rec.review_cost >= MAX_REVIEW_COST { COST_OVER } else { "The review reached its time limit and gave no result." } }
+                return Outcome { why: "The review reached its ${if s.rec.review_cost >= who.cost { "cost" } else { "time" }} limit ${who.result}." }
             }
             if r.content.trim() != "" { tell_say(id, r.content.trim()) }
             if !r.calls.is_empty() { quiet = 0 }
@@ -117,19 +166,20 @@ priv fn test_change(mut s: Shift) -> Outcome needs { Rig } fails { Halt } {
     }
 }
 
-priv const COST_OVER: str = "The review reached its cost limit and gave no result."
 priv const NO_RESULT: str = "The review gave no clear result."
 
-/// Runs one call of the reviewer. A verdict gives the outcome.
-priv fn do_review_call(mut s: Shift, mut h: History, name: str, call: Call) -> Option<Outcome> needs { Rig } fails { Halt } {
+/// Runs one call of a reviewer. The last call gives the outcome.
+priv fn do_review_call(mut s: Shift, mut h: History, who: Reviewer, name: str, call: Call) -> Option<Outcome> needs { Rig } fails { Halt } {
+    let left_ms = who.ms.saturating_sub(s.rec.review_ms)
+    let late = s.rec.review_turns + LAST_TURNS >= who.turns || left_ms <= LAST_MS || s.rec.review_cost >= who.cost_warning
+    let more = if late { "\n(The review ends soon. Call ${who.last} now with what you know.)" } else { "" }
+    if s.rec.job.is_review() { return do_pr_call(mut s, mut h, name, call, left_ms, more)? }
     let what = ReviewCall.of(call) catch {
         BadCall { message } => {
             h.finish(call, "Error: $message", "")?
             return .None
         }
     }
-    let left_ms = s.cfg.review_ms.saturating_sub(s.rec.review_ms)
-    let more = if s.rec.review_turns + LAST_TURNS >= MAX_REVIEW_TURNS || left_ms <= LAST_MS { "\n(The review ends soon. Call verdict now with what you know.)" } else { "" }
     match what {
         .Verdict { problems, dropped } => return .Some(Outcome { problems: problems.clone(), dropped })
         .Look { tool } => look_call(mut s, mut h, name, call, tool, left_ms, more, "")?
@@ -157,7 +207,7 @@ pub fn look_call(mut s: Shift, mut h: History, name: str, call: Call, tool: Tool
             tell_end(id, call.id, r.ok(), r.ms, r.text())
             h.finish(call, if r.text() == "" { "(no lines)" } else { r.text() }, more)?
         }
-        // `ReviewCall.of` and `ShotsCall.of` give no other tool.
+        // `ReviewCall.of`, `PrCall.of` and `ShotsCall.of` give no other tool.
         _ => h.finish(call, "Error: use bash or read.", more)?
     }
 }

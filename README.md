@@ -32,6 +32,7 @@ Abduct is a software factory that runs on your own computer. Give it a link to a
 - 🔒 **Sealed work.** The agent has no network, no secrets and no access to your folders.
 - ✅ **Code decides.** Tests, lint and diff rules decide if the work passes. The model does not.
 - 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
+- 🧐 **Code review.** Drop a PR link and choose a review. You get a verdict and findings, and you decide what goes to GitHub.
 - 📸 **Screenshots.** If the change is visible in a browser, the PR has a table with pictures from before and after it.
 - 🔁 **CI repair.** Abduct follows the CI of the PR and repairs failed checks, 2 times at most.
 - 💾 **Safe restart.** Jobs continue after a restart or a crash.
@@ -73,6 +74,15 @@ To add Abduct to the menu of your desktop, run `desktop/install.sh`. To remove i
 2. Drop a link to a GitHub issue on the window. You need push access to the repository.
 3. Wait. The first job builds the work box, which takes some minutes.
 4. Read the draft PR.
+
+### Review a pull request
+
+1. Drop a link to a pull request and choose the review. You need no push access.
+2. Wait. The agent reads the PR and its issues, and tests the code. It runs a command to prove each finding. The limits are 60 steps, 20 minutes and 0.30 USD.
+3. Read the card. Remove the findings that you do not want.
+4. Post the review as one comment review, let Abduct fix the findings, or keep the review private.
+
+A review never approves, blocks or merges a PR. [`docs/design-code-review.md`](docs/design-code-review.md) has the details.
 
 To stop Abduct, press `Ctrl+C`. If you started it from the menu, run `pkill -INT -x abduct`. When you close the window, Abduct continues to run.
 
@@ -287,7 +297,7 @@ Abduct needs no settings. These variables are for tests and special cases.
 | `ABDUCT_EFFORT` | `max` | How much the model thinks |
 | `ABDUCT_MAX_TOKENS` | `256000` | Largest answer in tokens |
 | `ABDUCT_REVIEW` | `tools` | `tools`, `blind` (the reviewer sees only the diff) or `off` |
-| `ABDUCT_REVIEW_MS` | `600000` | Time limit of the review |
+| `ABDUCT_REVIEW_MS` | `600000` | Time limit of the review. For the review of a pull request, the default is `1200000`. |
 | `ABDUCT_SHOTS` | | `off` takes no screenshots |
 | `ABDUCT_SHOTS_MS` | `480000` | Time limit of the agent that takes the screenshots |
 | `ABDUCT_POLL_MS` | `30000` | Time between two looks at the CI |

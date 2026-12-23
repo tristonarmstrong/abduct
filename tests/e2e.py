@@ -18,7 +18,7 @@ ISSUE = {
 PR = {
     "number": 8, "title": "Repair add", "state": "OPEN", "author": {"login": "bo"}, "body": "Repairs add.", "comments": [],
     "reviews": [{"author": {"login": "ann"}, "authorAssociation": "MEMBER", "body": "add is still wrong"}],
-    "headRefName": "repair-add", "headRepository": {"name": "calc"}, "headRepositoryOwner": {"login": "acme"},
+    "baseRefName": "main", "headRefName": "repair-add", "headRepository": {"name": "calc"}, "headRepositoryOwner": {"login": "acme"},
     "isCrossRepository": False, "maintainerCanModify": True,
 }
 FILES = {
@@ -49,17 +49,18 @@ def wait(check, what, seconds=90):
 class App:
     """One Abduct in its own folder, with its own fake GitHub."""
 
-    def __init__(self, answer, key=KEY, web=None, files=None, env=None, program=None, **github):
+    def __init__(self, answer, key=KEY, web=None, files=None, env=None, program=None, change=None, **github):
         self.dir = tempfile.mkdtemp(prefix="abduct-e2e-")
         self.home, self.config = f"{self.dir}/home", f"{self.dir}/config"
         self.model, self.web = MockModel(answer), web
+        self.change = change
         self.files, self.env, self.program = {**FILES, **(files or {})}, env or {}, program or f"{ROOT}/out/abduct"
         self.remote = f"{self.dir}/git/acme/calc.git"
         self.events, self.proc = [], None
         self.make_repo()
         os.mkdir(f"{self.dir}/gh")
         self.data = {}
-        self.github(issue={"7": ISSUE, "9": {**ISSUE, "number": 9, "title": "Second"}}, pr={"8": PR}, **github)
+        self.github(issue={"7": ISSUE, "9": {**ISSUE, "number": 9, "title": "Second"}}, **{"pr": {"8": PR}, **github})
         if key:
             os.mkdir(self.config)
             open(f"{self.config}/key", "w").write(key)
@@ -88,7 +89,17 @@ class App:
         env = {**os.environ, "GIT_CONFIG_GLOBAL": f"{self.dir}/gitconfig", "GIT_CONFIG_NOSYSTEM": "1"}
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "Start"], ["branch", "repair-add"]):
             subprocess.run(["git", "-C", src, *args], check=True, env=env)
+        if self.change:
+            # The base branch gets a commit after the start of the PR, so its last commit is not the merge base.
+            for branch, files in (("repair-add", self.change), ("main", {"later.txt": "later\n"})):
+                subprocess.run(["git", "-C", src, "checkout", "-q", branch], check=True, env=env)
+                for name, text in files.items():
+                    os.makedirs(os.path.dirname(f"{src}/{name}"), exist_ok=True)
+                    open(f"{src}/{name}", "wb").write(text if isinstance(text, bytes) else text.encode())
+                for args in (["add", "-A"], ["commit", "-qm", "Change"]):
+                    subprocess.run(["git", "-C", src, *args], check=True, env=env)
         subprocess.run(["git", "clone", "-q", "--bare", src, self.remote], check=True, env=env)
+        self.git("update-ref", "refs/pull/8/head", "repair-add")
 
     def start(self):
         env = {**os.environ, "ABDUCT_HOME": self.home, "ABDUCT_CONFIG": self.config, "ABDUCT_PORT": str(self.port),
@@ -150,8 +161,8 @@ class App:
         status, _, data = self.ask("POST", path, body)
         return status, json.loads(data)
 
-    def drop(self, url="https://github.com/acme/calc/issues/7"):
-        status, got = self.post("/api/drop", url=url)
+    def drop(self, url="https://github.com/acme/calc/issues/7", mode="work"):
+        status, got = self.post("/api/drop", url=url, **({"mode": mode} if "/pull/" in url else {}))
         assert status == 200, got
         return got["job"]["id"]
 
@@ -173,8 +184,8 @@ class App:
     def card(self, kind, seconds=90):
         return wait(lambda: next((c for c in self.state()["inbox"] if c["kind"] == kind), None), f"card {kind}", seconds)
 
-    def answer(self, card, choice, text=""):
-        status, got = self.post("/api/answer", card=card["id"], choice=choice, text=text)
+    def answer(self, card, choice, text="", skip=()):
+        status, got = self.post("/api/answer", card=card["id"], choice=choice, text=text, skip=list(skip))
         assert status == 200 and got == {"ok": True}, got
 
     def seen(self, type, **match):
@@ -1332,6 +1343,250 @@ export default function App() {
     assert app.pushed()[1] == ["src/App.jsx", "src/app.css"]
     if os.environ.get("E2E_KEEP"):
         shutil.copytree(app.dir, os.environ["E2E_KEEP"] + "-vite", dirs_exist_ok=True, symlinks=True)
+
+
+# Reviews of a pull request
+
+PR_URL = "https://github.com/acme/calc/pull/8"
+# The PR adds half(), which is wrong for odd numbers. add() was wrong before.
+HALF = {"calc.py": FILES["calc.py"] + "\n\ndef half(a):\n    return a // 2\n", "logo.bin": bytes(range(256)) * 9}
+SHOWN = "python3 -c 'import calc; h = getattr(calc, \"half\", None); assert h is None or h(3) == 1.5, \"token=ghp_0123456789abcdefghijABCDEFGHIJ0123\"'"
+
+
+def problem(command="", **more):
+    return call("finding", **{"severity": "hard", "place": "this", "title": "half() drops the rest @bob", "text": "half(3) gives 1. See #7 and https://x.example.", "fix": "Use / and not //.",
+                              "path": "calc.py", "line": 10, **({"command": command} if command else {"no_command": "It needs a printer"}), **more})
+
+
+END = say(call("finish", text="The PR adds half(). It is wrong for odd numbers", not_tested="The printer"))
+FOUND = [say(problem(SHOWN)), END]
+
+
+def test_pr_review(t):
+    """A PR link as a review: each finding has a proof, code decides the verdict, and the user posts a part of it."""
+    seen = []
+
+    def review(n, body):
+        seen.append(last(body))
+        return [
+            say(call("bash", title="Looks", command="git diff HEAD --stat; git status --short; ls; git stash -q; ls; grep -c half calc.py; git stash pop -q; grep -c half calc.py; ls /sys/class/net"), call("edit", path="a", old="", new="")),
+            say(problem("true"), problem("nofly"), problem("if"), problem(severity="huge")),
+            say(problem("python3 -c 'import calc; assert calc.half(3) == 1.5'")),
+            say(problem(SHOWN, id="f1"), problem("python3 -c 'import calc; assert calc.add(2, 3) == 5'", title="add() is wrong", line=2, path="calc.py")),
+            say(problem(title="The printer stops", severity="soft", path="", line=0), problem(title="Far away", severity="nice", path="tests/test_calc.py", line=1), problem("true"), call("finish", text="Early", not_tested="")),
+            END][n]
+    app = t.app(script(say(FIX), say(DONE)), change=HALF, closes=["https://github.com/acme/calc/issues/7"])
+    app.model.pr_review = review
+    status, got = app.post("/api/drop", url=PR_URL)
+    assert status == 400 and got["choose"] is True and got["error"], got
+    for url, mode in ((PR_URL, "fly"), ("https://github.com/acme/calc/issues/7", "review")):
+        status, got = app.post("/api/drop", url=url, mode=mode)
+        assert status == 400 and got["error"] and "choose" not in got, got
+    job = app.drop(PR_URL + "/files", "review")
+    card = app.card("review")
+
+    first = app.model.reviews()[0]
+    task = last(first)
+    assert first["reasoning_effort"] == "max" and first["model"] == "deepseek-flash" and "add is still wrong" in task and "gives -1. It must give 5" in task, task
+    assert "calc.py\t+4 -0" in task and "logo.bin\tbinary" in task and "+    return a // 2" in task and "later.txt" not in task and "python3 -m pytest" in task, task
+    looked = first and [m["content"] for m in app.model.reviews()[1]["messages"] if m["role"] == "tool"]
+    assert "2 files changed" in looked[0] and looked[0].split().count("logo.bin") >= 2 and "\n0\n" in looked[0] and "\n2\n" not in looked[0] and "no tool with the name edit" in looked[1], looked
+    refused = [m["content"] for m in app.model.reviews()[2]["messages"] if m["role"] == "tool"][2:]
+    assert "does not show the problem" in refused[0] and "did not run to its end" in refused[1] and "bash cannot read" in refused[2] and "severity must be" in refused[3], refused
+    assert "Stored as f1. The proof is old" in seen[3] and "has no attribute 'half'" in seen[3] and "AssertionError" in seen[3], seen[3]
+    assert "Stored as f2. The proof is old" in seen[4] and "finish must be the last call" in seen[5]
+
+    j = app.job(job)
+    assert (j["mode"], j["status"], j["stage"], j["verdict"], j["turns"]) == ("review", "waiting", "report", "blocked", 6) and (j["files"], j["added"], j["removed"]) == (2, 4, 0), j
+    review = card["review"]
+    findings = {f["id"]: f for f in review["findings"]}
+    assert [(f["id"], f["severity"], f["place"], f["proof"]) for f in review["findings"]] == [("f1", "hard", "this", "shown"), ("f2", "soft", "later", "old"), ("f3", "soft", "this", "none"), ("f4", "nice", "this", "none")], findings
+    assert "token=[removed]" in findings["f1"]["output"] and findings["f1"]["command"] == SHOWN and findings["f3"]["output"] == "It needs a printer"
+    head = app.git("rev-parse", "refs/pull/8/head").strip()
+    assert review["commit"] == head and review["not_tested"] == "The printer" and review["verdict"] == "blocked" and card["title"] == "Not ready to merge" and "adds half()" in card["body"]
+    assert [(o["id"], o["recommended"]) for o in card["options"]] == [("post", True), ("fix", False), ("keep", False)]
+    assert [e["value"]["id"] for e in app.seen("finding")] == ["f1", "f1", "f2", "f3", "f4"] and app.seen("verdict", verdict="blocked", commit=head)
+    assert [(e["stage"], e["status"]) for e in app.seen("stage")] == [(s, e) for s in ("read", "setup", "check", "review") for e in ("start", "pass")] + [("report", "start")]
+    assert not app.writes() and not app.containers() and not app.images()
+
+    # The open card does not hold the queue.
+    app.until(app.drop(), "done")
+    writes = len(app.writes())
+    assert app.post("/api/answer", card=card["id"], choice="post", text="", skip=["f9"])[0] == 400
+    app.answer(card, "post", skip=["f3"])
+    j = app.until(job, "done")
+    assert j["pr_url"] == PR_URL and j["now"] == "The review is on GitHub"
+    [post] = app.writes()[writes:]
+    [one] = post["comments"]
+    assert post["event"] == "COMMENT" and post["commit_id"] == head and (one["path"], one["line"], one["side"]) == ("calc.py", 10, "RIGHT"), post
+    assert one["body"].startswith("**Hard blocker: half() drops the rest @\u200bbob.** half(3) gives 1.") and "#7" not in one["body"] and "https://" not in one["body"], one
+    assert "**Soft blockers**\n- **add() is wrong.**" in post["body"] and "`calc.py:2`" in post["body"] and "(follow-up PR)" in post["body"], post
+    assert post["body"].startswith("**Not ready to merge.**\n") and "printer" not in json.dumps(post).lower() and "`tests/test_calc.py:1`" in post["body"] and "**Hard blockers**" not in post["body"] and "ghp_" not in json.dumps(post), post["body"]
+    assert "Reviewed by Abduct" in post["body"] and app.git("rev-parse", "repair-add").strip() == head
+    app.nothing_left()
+    app.no_key_leaks()
+
+
+def test_pr_review_keep(t):
+    """A review with no findings, with a check that failed before too, and with screenshots for the user. Nothing goes to GitHub."""
+    change = {"site/style.css": STYLE.replace("8px 20px", "14px 40px"), "logo.png": b"\x89PNG\r\n" + bytes(300)}
+    app = t.app(None, files={**SITE, "tests/test_old.py": "def test_old():\n    assert False\n"}, change=change)
+    app.model.shots = lambda n, body: finish(ONE, VIEWS[:1])
+    job = app.drop(PR_URL, "review")
+    card = app.card("review", 120)
+    assert card["review"]["findings"] == [] and card["review"]["verdict"] == "ready" and [(o["id"], o["recommended"]) for o in card["options"]] == [("post", False), ("keep", True)], card
+    assert [e["status"] for e in app.seen("check")] == ["run", "fail", "known"] and "fails with the old code too" in last(app.model.reviews()[0])
+    [shots] = app.seen("shots")
+    [view] = shots["views"]
+    pictures = [app.ask("GET", f"/api/jobs/{job}/shots/{view[k]}") for k in ("before", "after")]
+    assert [p[0] for p in pictures] == [200, 200] and pictures[0][2] != pictures[1][2] and not view["same"], view
+    assert b"14px 40px" in app.ask("GET", f"/api/jobs/{job}/diff")[2]
+    app.answer(card, "keep")
+    j = app.until(job, "done")
+    assert j["now"] == "The review is ready" and j["pr_url"] is None and j["verdict"] == "ready" and not app.writes()
+    app.nothing_left()
+
+
+def test_pr_review_fix(t):
+    """The user wants the findings solved: the same job becomes work, and pushes to the branch of the PR."""
+    fix = call("edit", path="calc.py", old="a // 2", new="a / 2")
+    app = t.app(script(say(fix), say(DONE)), change=HALF)
+    app.model.pr_review = script(say(problem(SHOWN), problem(title="Only an idea", severity="nice")), END)
+    job = app.drop(PR_URL, "review")
+    card = app.card("review")
+    before = app.job(job)
+    assert app.post("/api/answer", card=card["id"], choice="fix", text="", skip=["f1", "f2"])[0] == 400
+    app.answer(card, "fix", skip=["f2"])
+    j = app.until(job, "done")
+    assert j["mode"] == "work" and j["verdict"] == "" and j["cost_usd"] > before["cost_usd"] > 0 and j["turns"] == before["turns"] + 2 and (j["files"], j["added"], j["removed"]) == (1, 1, 1), j
+    task = app.model.work()[0]["messages"][1]["content"]
+    assert task.startswith("Solve the findings of a code review") and "half(3) gives 1" in task and "Only an idea" not in task and "getattr(calc" in task, task
+    assert app.git("show", "repair-add:calc.py").endswith("return a / 2\n") and app.git("rev-list", "--count", "main~1..repair-add").strip() == "2"
+    [note_] = app.writes()
+    assert note_["args"][:3] == ["pr", "comment", "8"]
+    stages = [e["stage"] for e in app.seen("stage", status="pass")]
+    assert stages == ["read", "setup", "check", "review", "report", "read", "setup", "work", "check", "review", "ship", "watch"], stages
+    rec = json.load(open(f"{app.home}/jobs/{job}/job.json"))
+    assert rec["max_turns"] == before["turns"] + 300 and rec["code"]["findings"] == [] and abs(rec["max_cost"] - before["cost_usd"] - 1) < 1e-9
+    app.nothing_left()
+
+
+def test_pr_review_fork(t):
+    """A PR from a fork, a repository with no push access, and a failed check. The review works, but there is no fix."""
+    fork = {**PR, "isCrossRepository": True, "headRepositoryOwner": {"login": "bo"}, "maintainerCanModify": True, "isDraft": True}
+    broken = {**HALF, "tests/test_half.py": "from calc import half\n\n\ndef test_half():\n    assert half(3) == 1.5\n"}
+    app = t.app(None, change=broken, permission="READ", pr={"8": fork})
+    app.git("update-ref", "-d", "refs/heads/repair-add")
+    job = app.drop(PR_URL, "review")
+    card = app.card("review")
+    assert card["review"]["verdict"] == "conditions" and card["title"] == "Ready with conditions" and "These checks fail" in card["body"] and [o["id"] for o in card["options"]] == ["post", "keep"], card
+    assert "1 failed" in last(app.model.reviews()[0]) and [e["status"] for e in app.seen("check")] == ["run", "fail"]
+    app.answer(card, "keep")
+    app.until(job, "done")
+    app.stop()
+    # A finding and a fork that nobody else can change.
+    app = t.app(None, change=HALF, pr={"8": {**fork, "maintainerCanModify": False, "headRepository": None}})
+    app.model.pr_review = script(*FOUND)
+    app.drop(PR_URL, "review")
+    assert [o["id"] for o in app.card("review")["options"]] == ["post", "keep"]
+    app.stop()
+    # The PR of the user in the fork of the user.
+    app = t.app(None, change=HALF, permission="READ", fork_permission="ADMIN", pr={"8": fork})
+    app.model.pr_review = script(*FOUND)
+    app.drop(PR_URL, "review")
+    assert [o["id"] for o in app.card("review")["options"]] == ["post", "fix", "keep"]
+
+
+def test_pr_review_limits(t):
+    """At a limit, the findings until then stay, and the verdict is open. A hard finding still blocks."""
+    much = {"prompt_tokens": 1000, "completion_tokens": 260_000, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
+    look = lambda n: say(call("bash", title="Looks", command=f"echo {n}"))
+    soft = say(problem(SHOWN, severity="soft"))
+    cases = {
+        "cost limit": ({}, lambda n, body: [soft, {**look(n), "usage": much}][n], 2, "open"),
+        "time limit": ({"ABDUCT_REVIEW_MS": "8000"}, lambda n, body: soft if n == 0 else {**say(text="Hm"), "hang": True}, 2, "open"),
+        "60 steps": ({}, lambda n, body: say(problem(SHOWN)) if n == 0 else look(n), 60, "blocked"),
+    }
+    for want, (env, review, count, verdict) in cases.items():
+        app = t.app(None, change=HALF, env=env)
+        app.model.pr_review = review
+        app.drop(PR_URL, "review")
+        card = app.card("review", 120)
+        assert want in card["body"] and "before it was complete" in card["body"] and card["review"]["verdict"] == verdict and len(card["review"]["findings"]) == 1, card
+        assert len(app.model.reviews()) == count, (want, len(app.model.reviews()))
+        assert want != "60 steps" or "Call finish now" in last(app.model.reviews()[-1])
+        app.stop()
+
+
+def test_pr_review_post(t):
+    """GitHub refuses lines or an old commit, loses its answer, or is down. There is never a second review."""
+    for mode in ("lines", "commit", "lost", "down"):
+        app = t.app(None, change=HALF, post=mode)
+        app.model.pr_review = script(*FOUND)
+        job = app.drop(PR_URL, "review")
+        card = app.card("review")
+        head = card["review"]["commit"]
+        if mode == "commit":
+            push_as_person(app, "repair-add")
+            app.git("update-ref", "refs/pull/8/head", "repair-add")
+        app.answer(card, "post")
+        if mode == "down":
+            card = app.card("access")
+            assert "post the review" in card["title"] and not app.writes()
+            app.github(post="")
+            app.answer(card, "again")
+        app.until(job, "done")
+        [post] = app.writes()
+        assert bool(post["comments"]) == (mode in ("lost", "down")) and ("- **half() drops" in post["body"]) != bool(post["comments"]), post
+        assert ("newer commits" in post["body"]) == (mode == "commit") and (post["commit_id"] == head) == (mode != "commit") and "`calc.py:10`" in post["body"] or post["comments"], post
+        app.nothing_left()
+        app.stop()
+
+
+def test_pr_review_restart(t):
+    """The program is killed during the review, with the card open, and after the review went to GitHub."""
+    def review(n, body):
+        if n == 1 and not killed:
+            return {**say(text="wait"), "hang": True}
+        return [say(problem(SHOWN)), say(problem(SHOWN)), END][n]
+    killed = []
+    app = t.app(None, change=HALF, post="lost")
+    app.model.pr_review = review
+    job = app.drop(PR_URL, "review")
+    wait(lambda: len(app.model.reviews()) == 2, "the second turn of the review")
+    killed.append(1)
+    app.kill()
+    app.start()
+    card = app.card("review")
+    assert [f["id"] for f in card["review"]["findings"]] == ["f1"] and [len(r["messages"]) for r in app.model.reviews()] == [2, 4, 4, 6]
+    app.kill()
+    app.start()
+    assert app.card("review") == card and app.job(job)["status"] == "waiting"
+    # Another try after a crash finds the review by its mark.
+    app.answer(card, "post")
+    app.until(job, "done")
+    file = f"{app.home}/jobs/{job}/job.json"
+    app.stop()
+    rec = json.load(open(file))
+    rec["job"] |= {"status": "working", "stage": "report", "ended_at": None}
+    assert rec["code"]["tried"] and rec["code"]["choice"] == "post"
+    json.dump(rec, open(file, "w"))
+    app.start()
+    app.until(job, "done")
+    assert len(app.writes()) == 1
+    # Stop with an open card, and an old record with no mode.
+    job = app.drop(PR_URL, "review")
+    app.card("review")
+    assert app.post("/api/stop", job=job) == (200, {"ok": True})
+    assert app.until(job, "stopped")["verdict"] == "blocked" and not app.state()["inbox"]
+    app.stop()
+    rec = json.load(open(file))
+    for key in ("mode", "verdict"):
+        del rec["job"][key]
+    del rec["code"], rec["fixes"]
+    json.dump(rec, open(file, "w"))
+    app.start()
+    assert [(j["mode"], j["verdict"]) for j in app.state()["jobs"]] == [("work", ""), ("review", "blocked")]
 
 
 class Case:

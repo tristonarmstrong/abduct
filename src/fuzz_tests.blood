@@ -92,6 +92,11 @@ test "random logs, patches and calls do not stop their readers" (seed: u64) {
         let _ = patch_of_files(text, ["x"])
         let _ = try parse_patch("diff --git a/x b/x\n$text")
         let _ = LineDiff.of(text, soup(mut r, r.below(100)))
+        let _ = new_spans("+++ b/x\n$text")
+        let _ = Totals.of(read_numstat(text.replace(" ", "\t").replace("\n", "\0")))
+        let _ = diff_part(text, r.below(50), r.below(200))
+        let _ = safe_text(text, 100)
+        let _ = try PrCall.of(Call { id: "a", name: "finding", args: "{\"severity\":\"soft\",\"place\":\"this\",\"title\":${std.json.encode(text)},\"text\":${std.json.encode(text)},\"line\":${r.next()},\"command\":${std.json.encode(text)}}" })
         for name in ["bash", "read", "edit", "ask", "done"] {
             let args = "{\"command\":${std.json.encode(text)},\"path\":\"x\",\"start\":${r.next()},\"end\":${r.below(3)},\"timeout_s\":${r.next()},\"title\":${std.json.encode(text)}}"
             let _ = try Tool.of(Call { id: "a", name: name.clone(), args })

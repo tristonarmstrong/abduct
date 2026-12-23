@@ -1,0 +1,295 @@
+/// The review of a pull request: its findings, its verdict, and its text on GitHub. The findings come
+/// from a model, so nothing here trusts them. The stages are in `stage_code_review.blood`.
+namespace abduct
+
+pub const HARD: str = "hard"
+pub const SOFT: str = "soft"
+pub const NICE: str = "nice"
+/// The place of the fix: this pull request, or a later one.
+pub const THIS: str = "this"
+pub const LATER: str = "later"
+/// The command fails with the pull request and not with the old code.
+pub const SHOWN: str = "shown"
+/// The command fails with the old code too.
+pub const OLD: str = "old"
+/// There is no command.
+pub const NONE: str = "none"
+
+pub const READY: str = "ready"
+pub const CONDITIONS: str = "conditions"
+pub const BLOCKED: str = "blocked"
+/// The review did not finish.
+pub const OPEN: str = "open"
+
+pub const MAX_FINDINGS: u64 = 12
+
+/// One problem in a pull request.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Finding {
+    pub id: str = ""
+    pub severity: str
+    pub place: str
+    pub title: str
+    pub text: str
+    pub fix: str = ""
+    pub path: str = ""
+    pub line: u64 = 0
+    pub proof: str = NONE
+    pub command: str = ""
+    /// The last part of the output of the command, or the reason why there is no command.
+    pub output: str = ""
+}
+
+/// The state of the review of a pull request.
+@derive(std.Json)
+pub struct PrReview {
+    /// The reviewed commit.
+    pub commit: str = ""
+    /// Abduct can push to the branch of the pull request.
+    pub can_fix: bool = false
+    /// Checks that fail with the pull request and not with the old code.
+    pub failed: Vec<str> = []
+    pub findings: Vec<Finding> = []
+    /// The work of the reviewer is over.
+    pub ended: bool = false
+    /// The reviewer called `finish`.
+    pub finished: bool = false
+    pub text: str = ""
+    pub not_tested: str = ""
+    /// What the user chose in the card, and the findings that the user removed.
+    pub choice: str = ""
+    pub skip: Vec<str> = []
+    /// Abduct tried to post the review, so it can be on GitHub.
+    pub tried: bool = false
+}
+
+/// The part of a card that shows a review.
+@derive(std.Json)
+pub struct ReviewCard {
+    pub verdict: str
+    pub not_tested: str
+    pub commit: str
+    pub findings: Vec<Finding>
+}
+
+/// The verdict comes from the findings and the checks. The model does not decide it.
+pub fn verdict_of(findings: [Finding], finished: bool, checks_fail: bool) -> str {
+    if findings.any({ f => f.severity == HARD }) { return BLOCKED }
+    if !finished { return OPEN }
+    if checks_fail || findings.any({ f => f.severity == SOFT && f.place == THIS }) { CONDITIONS } else { READY }
+}
+
+pub fn verdict_title(verdict: str) -> str {
+    match verdict {
+        "blocked" => "Not ready to merge"
+        "conditions" => "Ready with conditions"
+        "ready" => "Ready to merge"
+        _ => "The review is not complete"
+    }
+}
+
+/// The findings that the user kept.
+pub fn PrReview.kept(r: PrReview) -> Vec<Finding> { [f.clone() for f in r.findings if !is_any(f.id, r.skip)] }
+
+/// Why the user cannot give this answer with these removed findings, or "".
+pub fn bad_skip(findings: [Finding], choice: str, skip: [str]) -> str {
+    for id in skip {
+        if !findings.any({ f => f.id == id }) { return "There is no finding with the id $id." }
+    }
+    if choice == "fix" && !findings.any({ f => !is_any(f.id, skip) }) { return "Keep at least one finding to fix." }
+    ""
+}
+
+/// Records what the command showed. The pull request did not cause an old problem, so that one cannot block it.
+pub fn Finding.prove(mut f: Finding, proof: str, output: str) {
+    f.proof = proof.clone()
+    f.output = last_part(clean_log(output).trim(), 2000)
+    if proof == OLD && f.severity == HARD {
+        f.severity = SOFT.clone()
+        f.place = LATER.clone()
+    }
+}
+
+/// Stores a finding and gives its id. A finding with the same id or the same title replaces the old one.
+/// `.None` if there are too many.
+pub fn PrReview.put(mut r: PrReview, finding: Finding) -> Option<str> {
+    let f = finding.clone()
+    for i in 0..r.findings.len() {
+        if r.findings[i].id == f.id || (f.id == "" && r.findings[i].title == f.title) {
+            f.id = r.findings[i].id.clone()
+            r.findings[i] = f.clone()
+            return .Some(f.id)
+        }
+    }
+    if r.findings.len() >= MAX_FINDINGS { return .None }
+    f.id = "f${r.findings.len() + 1}"
+    r.findings.push(f.clone())
+    .Some(f.id)
+}
+
+/// What one run of a proof says.
+@derive(Copy, std.Eq, std.Show)
+pub enum ProofRun {
+    Fails
+    Passes
+    /// The command did not run to its end, so it says nothing.
+    Broken
+}
+
+pub fn ProofRun.of(r: Ran) -> ProofRun {
+    if r.code == 0 { return .Passes }
+    // 125 is a failure of podman, 126 and 127 are a command that cannot start.
+    if r.code < 0 || r.timed_out || is_time_over(r.code) || (r.code >= 125 && r.code <= 127) { .Broken } else { .Fails }
+}
+
+// The calls of the reviewer
+
+@derive(std.Eq, std.Show)
+pub enum PrCall {
+    /// `Bash` or `Read`.
+    Look { tool: Tool }
+    Found { finding: Finding }
+    Finish { text: str, not_tested: str }
+}
+
+/// Text from the model that can go to GitHub: one line with no secrets.
+priv fn clean_line(v: std.json.Value, key: str, max: u64) -> str { redact(plain_line(str_at(v, key), max)) }
+
+pub fn PrCall.of(call: Call) -> PrCall fails { BadCall } {
+    if call.name == "bash" || call.name == "read" { return .Look { tool: Tool.of(call)? } }
+    if call.name != "finding" && call.name != "finish" { fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read, finding or finish." } }
+    let v = std.json.Value.parse(call.args) catch { std.json.Bad { .. } => fail BadCall { message: "The arguments are not valid JSON. Send the call again with valid JSON." } }
+    if !v.is_object() { fail BadCall { message: "The arguments must be a JSON object." } }
+    let text = clean_line(v, "text", 1200)
+    if text == "" { fail BadCall { message: "The argument text is missing. It must be a string." } }
+    if call.name == "finish" { return .Finish { text, not_tested: clean_line(v, "not_tested", 400) } }
+
+    let f = Finding {
+        id: str_at(v, "id").trim(), severity: str_at(v, "severity"), place: str_at(v, "place"), title: clean_line(v, "title", 120), text,
+        fix: clean_line(v, "fix", 600), line: number_at(v, "line", 0), command: str_at(v, "command").trim(),
+    }
+    if f.title == "" { fail BadCall { message: "The argument title is missing. It must be a string." } }
+    if !is_any(f.severity, [HARD, SOFT, NICE]) { fail BadCall { message: "severity must be hard, soft or nice." } }
+    if !is_any(f.place, [THIS, LATER]) { fail BadCall { message: "place must be this or later." } }
+    let path = str_at(v, "path")
+    if path.trim() != "" { f.path = repo_path(path)? }
+    if f.path == "" { f.line = 0 }
+    if f.command.contains("\0") || f.command.len() > MAX_SCRIPT { fail BadCall { message: "The command is too long or has a NUL character." } }
+    if f.command == "" {
+        f.output = clean_line(v, "no_command", 400)
+        if f.output == "" { fail BadCall { message: "Give command. If no command can show the problem, give the reason in no_command." } }
+    }
+    .Found { finding: f }
+}
+
+// The change
+
+/// One file of a change, from `git diff --numstat -z`.
+pub fn read_numstat(text: str) -> Vec<FilePatch> {
+    let out: Vec<FilePatch> = []
+    let parts = text.split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let words = parts[i].split("\t")
+        i += 1
+        if words.len() < 3 { continue }
+        let path = parts[i - 1][words[0].len() + words[1].len() + 2..].clone()
+        // A file with a new name has its old and its new name after this part.
+        if path == "" && i + 1 < parts.len() {
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        out.push(FilePatch { path: one_line(path), added: std.num.parse_u64(words[0]) ?? 0, removed: std.num.parse_u64(words[1]) ?? 0, binary: words[0] == "-" })
+    }
+    out
+}
+
+/// The line about a file for the reviewer.
+pub fn FilePatch.line(f: FilePatch) -> str { "${f.path}\t${if f.binary { "binary" } else { "+${f.added} -${f.removed}" }}" }
+
+/// A part of a diff that is small enough for a prompt: the start of each file, until `max` bytes.
+pub fn diff_part(diff: str, max_file: u64, max: u64) -> str {
+    if diff.len() <= max { return diff.clone() }
+    let out = ""
+    let absent: u64 = 0
+    // A line of a file never starts with this text, because it has a mark before it.
+    for part in "\n$diff".split("\ndiff --git ") {
+        if part == "" { continue }
+        let text = if part.len() > max_file { "${first_part(part, max_file)}\n... (the rest of this file is not here)" } else { part.clone() }
+        if out.len() + text.len() > max { absent += 1 } else { out.push("diff --git $text\n") }
+    }
+    if absent > 0 { out.push("... ($absent more files are not here)\n") }
+    out
+}
+
+// The text on GitHub
+
+/// Text from the model as complete sentences, or "".
+priv fn sentences(text: str) -> str {
+    if text == "" { return "" }
+    "${safe_text(text, 1300)}${if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") { "" } else { "." }}"
+}
+
+/// `text` as code in Markdown.
+priv fn code(text: str) -> str { "`${plain_line(text, 1000).replace("`", "'")}`" }
+
+/// The last words about a finding: its fix, and what the reader must know about it.
+priv fn Finding.ending(f: Finding) -> str {
+    let out = ""
+    if f.fix != "" { out.push(" ${sentences(f.fix)}") }
+    if f.proof == NONE { out.push(" (no command shows it)") }
+    if f.place == LATER { out.push(" (follow-up PR)") }
+    out
+}
+
+/// The finding in the list of the review.
+priv fn Finding.item(f: Finding) -> str {
+    let place = if f.path == "" { "" } else if f.line == 0 { " ${code(f.path)}." } else { " ${code("${f.path}:${f.line}")}." }
+    "- **${sentences(f.title)}** ${sentences(f.text)}$place${f.ending()}\n"
+}
+
+/// The finding as a comment on its line.
+pub fn Finding.comment(f: Finding) -> str {
+    let kind = if f.severity == HARD { "Hard blocker" } else if f.severity == SOFT { "Soft blocker" } else { "Nice-to-have" }
+    "**$kind: ${sentences(f.title)}** ${sentences(f.text)}${f.ending()}"
+}
+
+/// True if GitHub accepts a comment on the line of this finding.
+pub fn Finding.has_line(f: Finding, spans: [Span]) -> bool {
+    f.line > 0 && spans.any({ s => s.path == f.path && f.line >= s.from && f.line < s.from + s.count })
+}
+
+/// The mark that Abduct finds again. It is different for each review.
+pub fn review_mark(job: Job, commit: str) -> str { "abduct:review ${first_part(commit, 12)}-${job.created_at}" }
+
+/// The text of the review. `listed` has the findings that are not comments on lines. `moved` is true if
+/// the pull request has newer commits.
+pub fn review_text(job: Job, r: PrReview, listed: [Finding], moved: bool) -> str {
+    let out = "**${verdict_title(verdict_of(r.kept(), r.finished, !r.failed.is_empty()))}.**"
+    // The sentences of the model can tell something about a finding that the user removed.
+    if r.skip.is_empty() && r.text != "" { out.push(" ${sentences(r.text)}") }
+    if !r.failed.is_empty() { out.push(" These checks fail with this PR and not before it: ${std.text.join([code(n) for n in r.failed], ", ")}.") }
+    out.push("\n")
+    if moved { out.push("\nThis review is about the commit ${code(first_part(r.commit, 7))}. The PR has newer commits.\n") }
+    for group in [(HARD, "Hard blockers"), (SOFT, "Soft blockers"), (NICE, "Nice-to-have")] {
+        let items = [f.item() for f in listed if f.severity == group.0]
+        if !items.is_empty() { out.push("\n**${group.1}**\n${std.text.join(items, "")}") }
+    }
+    if r.skip.is_empty() && r.not_tested != "" { out.push("\n**Not tested:** ${sentences(r.not_tested)}\n") }
+    out.push("\n👽 Reviewed by Abduct. A person chose what to post.\n\n<!-- ${review_mark(job, r.commit)} -->\n")
+    out
+}
+
+/// The findings as data for the agent that solves them, or "".
+pub fn fixes_text(findings: [Finding]) -> str {
+    if findings.is_empty() { return "" }
+    let out = "<findings>\n"
+    for f in findings {
+        out.push("<finding severity=\"${f.severity}\" file=\"${quote_text(f.path)}\" line=\"${f.line}\">\n${quote_text(f.title)}\n${quote_text(f.text)}\n")
+        if f.fix != "" { out.push("Possible fix: ${quote_text(f.fix)}\n") }
+        if f.command != "" { out.push("This command fails while the problem is there:\n${quote_text(f.command)}\nIts output:\n${quote_text(f.output)}\n") }
+        out.push("</finding>\n")
+    }
+    out.push("</findings>\n")
+    out
+}

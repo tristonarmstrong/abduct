@@ -16,10 +16,10 @@ pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
     try {
         let access = read_access(s.cfg, job.id, job.repo)?
         if access.archived { fail Halt.Failed { why: "The repository ${job.repo} is archived." } }
-        let task = if job.kind == "pr" { read_pr(s.cfg, job)? } else { read_issue(s.cfg, job, access)? }
+        let task = if job.kind == "pr" { read_pr(s.cfg, job, access)? } else { read_issue(s.cfg, job, access)? }
         s.rec.job.title = one_line(task.title)
         if !task.is_open { fail Halt.Failed { why: "The ${if job.kind == "pr" { "PR" } else { "issue" }} is not open." } }
-        if !access.can_push && task.push_repo == job.repo {
+        if !job.is_review() && !access.can_push && task.push_repo == job.repo {
             ask_access(mut s, "You cannot push to ${job.repo}", "Abduct needs write access to open a PR. Ask the owner for access, then try again.", "")?
         }
         if task.other_pr != "" && !kept {
@@ -31,7 +31,8 @@ pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
         if !is_branch_name(task.base_branch) || !is_repo(task.push_repo) { fail GhError { why: "The repository has no default branch." } }
         s.rec.base_branch = task.base_branch.clone()
         s.rec.push_repo = task.push_repo.clone()
-        s.put("task.md", task.text)?
+        s.rec.code.can_fix = task.can_fix
+        s.put("task.md", "${task.text}${fixes_text(s.rec.fixes)}")?
     } catch {
         GhError { why } => ask_access(mut s, "Abduct cannot read ${job.repo}", "If gh is not signed in, run gh auth login in a terminal. Then try again.", why)?
         _ => ?

@@ -26,6 +26,8 @@ pub struct Config {
     pub review_mode: str = REVIEW_TOOLS
     /// The time limit of the review with tools.
     pub review_ms: u64 = 600_000
+    /// The time limit of the review of a pull request.
+    pub pr_review_ms: u64 = 1_200_000
     /// Takes screenshots for the PR.
     pub shots: bool = true
     /// The time limit of the agent that takes them.
@@ -85,6 +87,7 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     let effort = std.sys.Env.var("ABDUCT_EFFORT") ?? ""
     let max_tokens = std.sys.Env.var("ABDUCT_MAX_TOKENS") ?? ""
     let mode = std.sys.Env.var("ABDUCT_REVIEW") ?? ""
+    let review_ms = std.sys.Env.var("ABDUCT_REVIEW_MS") ?? ""
     let port = std.num.parse_u64(std.sys.Env.var_non_empty("ABDUCT_PORT") ?? "4666") ?? 4666
     Config {
         home: std.sys.Env.var_non_empty("ABDUCT_HOME") ?? "$data/abduct",
@@ -101,7 +104,8 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         work: WORK_THINKING.with(effort, max_tokens),
         review: REVIEW_THINKING.with(effort, max_tokens),
         review_mode: if is_any(mode, [REVIEW_OFF, REVIEW_BLIND]) { mode } else { REVIEW_TOOLS },
-        review_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_REVIEW_MS") ?? "") ?? 600_000, 1000, 86_400_000),
+        review_ms: std.num.clamp(std.num.parse_u64(review_ms) ?? 600_000, 1000, 86_400_000),
+        pr_review_ms: std.num.clamp(std.num.parse_u64(review_ms) ?? 1_200_000, 1000, 86_400_000),
         shots: (std.sys.Env.var("ABDUCT_SHOTS") ?? "") != "off",
         shots_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_SHOTS_MS") ?? "") ?? 480_000, 1000, 86_400_000),
     }

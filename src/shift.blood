@@ -93,7 +93,7 @@ priv const DIFF: str = """
     git -c core.fsmonitor=false -c core.quotePath=false diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$$1"
     """
 
-priv const MAX_PATCH: u64 = 4_000_000
+pub const MAX_PATCH: u64 = 4_000_000
 
 /// Reads the patch from the work container, checks it, and saves it for the user.
 pub fn Shift.take_patch(mut s: Shift) -> Vec<FilePatch> needs { Rig } fails { Halt, BadPatch } {

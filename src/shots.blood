@@ -178,10 +178,13 @@ pub fn is_view_name(name: str) -> bool {
 /// Characters that mean something in Markdown, in a table, in HTML or in a formula.
 priv const SPECIAL: str = "\\`*_{}[]<>#|~!&$"
 
-/// Text from the model as one cell of a table. It cannot make a link, name a person or name an issue.
-pub fn cell_text(text: str) -> str {
+/// Text from the model as one cell of a table.
+pub fn cell_text(text: str) -> str { safe_text(text, 300) }
+
+/// Text from the model as one line for GitHub. It cannot make a link, name a person or name an issue.
+pub fn safe_text(text: str, max: u64) -> str {
     let out = ""
-    for c in plain_line(text, 300).replace("://", ": //").replace("www.", "www .").chars() {
+    for c in plain_line(text, max).replace("://", ": //").replace("www.", "www .").replace("GH-", "GH\u{200b}-").replace("gh-", "gh\u{200b}-").chars() {
         if c < 128 && SPECIAL.contains(one_char(c)) { out.push("\\") }
         out.push_scalar(c)
         if c == '@' || c == '#' { out.push("\u{200b}") }

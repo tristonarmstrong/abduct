@@ -18,6 +18,7 @@ priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
                 "check" => stage_check(mut s)?
                 "review" => stage_review(mut s)?
                 "watch" => stage_repair(mut s)?
+                "report" => stage_report(mut s)?
                 _ => stage_ship(mut s)?
             }
         }

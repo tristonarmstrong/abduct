@@ -19,7 +19,9 @@ test "a history that is loaded again knows the calls with no result" {
         append_private("/x/m", "{\"role\":\"to")?
         let again = History.load("/x/m")
         assert again.lines.len() == 3 && again.pending == [Call { id: "b", name: "ask", args: "{}" }]
-        assert !again.model_spoke_last
+        assert !again.model_spoke_last && !again.has_new_error()
+        again.answer(Call { id: "b" }, "Error: no") ?? fail NotFound {}
+        assert again.has_new_error()
     }
 }
 

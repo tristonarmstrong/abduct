@@ -1,0 +1,194 @@
+/// The review of a pull request: the stage `review`, and the stage `report` with its card. A review never
+/// changes code, and nothing goes to GitHub before the user chooses it.
+namespace abduct
+
+/// The last answers of the reviewer need money too, so it knows about the end before it comes.
+priv const PR_REVIEW_COST: f64 = 0.30
+priv const PR_REVIEW_WARNING: f64 = 0.22
+/// An answer with this many tokens costs about 0.08 USD, so one answer cannot use the complete budget.
+priv const PR_THINKING: Thinking = Thinking { effort: "max", max_tokens: 64_000 }
+
+pub fn review_pr(mut s: Shift) needs { Rig } fails { Halt } {
+    if !s.has_copy()? { return }
+    if !s.rec.code.ended {
+        let who = Reviewer {
+            system: PR_REVIEWER, tools: PR_TOOLS_JSON, thinking: PR_THINKING, turns: 60, ms: s.cfg.pr_review_ms, cost: PR_REVIEW_COST,
+            cost_warning: PR_REVIEW_WARNING, now: "Reviews the pull request", last: "finish", result: "before it was complete",
+        }
+        let first = pr_message(s.get("task.md"), s.get("files.txt"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known, s.rec.skipped, s.get("check.txt"))
+        let end = review_loop(mut s, who, first)?
+        s.rec.code.ended = true
+        s.rec.code.finished = end.why == ""
+        s.rec.code.text = if end.why == "" { end.text.clone() } else { end.why.clone() }
+        s.rec.code.not_tested = end.not_tested.clone()
+        s.rec.job.verdict = verdict_of(s.rec.code.findings, s.rec.code.finished, !s.rec.code.failed.is_empty())
+        s.save()
+        tell_verdict(s.id(), s.rec.job.verdict, s.rec.code)
+        remove_box(s.id(), review_box(s.cfg, s.id()))?
+        remove_box(s.id(), check_box(s.cfg, s.id()))?
+    }
+    take_shots(mut s)?
+    s.pass(verdict_title(s.rec.job.verdict))
+    s.enter(REPORT, "Prepares the review")
+}
+
+/// Runs one call of the reviewer of a pull request. `finish` gives the outcome.
+pub fn do_pr_call(mut s: Shift, mut h: History, name: str, call: Call, left_ms: u64, more: str) -> Option<Outcome> needs { Rig } fails { Halt } {
+    let what = PrCall.of(call) catch {
+        BadCall { message } => {
+            h.finish(call, "Error: $message", more)?
+            return .None
+        }
+    }
+    match what {
+        .Look { tool } => look_call(mut s, mut h, name, call, tool, left_ms, more, "")?
+        .Found { finding } => {
+            let text = add_finding(mut s, finding, left_ms)?
+            h.finish(call, text, more)?
+        }
+        .Finish { text, not_tested } => {
+            // A finding of the same turn that is not stored would be lost.
+            if h.pending.len() == 1 && !h.has_new_error() { return .Some(Outcome { text: text.clone(), not_tested: not_tested.clone() }) }
+            h.finish(call, "Error: finish must be the last call, and the calls before it must be correct. Look at their results. Then call finish again.", more)?
+        }
+    }
+    .None
+}
+
+/// Proves a finding and stores it. Gives the answer for the reviewer.
+priv fn add_finding(mut s: Shift, finding: Finding, left_ms: u64) -> str needs { Rig } fails { Halt } {
+    let f = finding.clone()
+    if f.id != "" && !s.rec.code.findings.any({ o => o.id == f.id }) { return "Error: there is no finding with the id ${f.id}. Leave id out for a new finding." }
+    let out = "The proof is none, because there is no command."
+    if f.command != "" {
+        let name = check_box(s.cfg, s.id())
+        let limit = std.num.clamp(left_ms / 1000, 30, PROOF_SECONDS)
+        s.now("Proves a problem")
+        let _ = start_changed(s, name)?
+        let syntax = run(in_box(s.id(), name, "bash -n -c \"$$1\"", [f.command.clone()]))?
+        if !syntax.ok() { return "Error: the finding is not stored, because bash cannot read the command: ${syntax.trouble()}" }
+        let now = run_shown(command_in_box(s.id(), name, f.command, limit), "proof-${std.sys.Clock.now()}", "bash", "Runs the proof with the pull request", f.command)?
+        let seen = "With the pull request: ${status_text(now, limit)}\n${head_and_tail(now.text(), 3000)}"
+        match ProofRun.of(now) {
+            .Passes => return "Error: the finding is not stored, because the command does not show the problem. It must end with an exit code other than 0 while the problem is there.\n$seen"
+            .Broken => return "Error: the finding is not stored, because the command did not run to its end, so it proves nothing.\n$seen"
+            .Fails => ()
+        }
+        start_old(s, name)?
+        let old = run_shown(command_in_box(s.id(), name, f.command, limit), "proof-${std.sys.Clock.now()}-old", "bash", "Runs the proof with the old code", f.command)?
+        // If a program of the command is only in the pull request, the old code cannot have the problem.
+        let was = old.code != 0 && old.code != 126 && old.code != 127
+        f.prove(if was { OLD } else { SHOWN }, now.text())
+        out = "The proof is ${f.proof}.\n$seen\n\nWith the old code: ${status_text(old, limit)}\n${head_and_tail(old.text(), 3000)}"
+        if was { out.push("\n\nThe command fails with the old code too, so the problem counts as old. If it fails there only because the new code is absent, send the finding again with its id and a command that ends with 0 when the new code is absent.") }
+    }
+    let .Some(id) = s.rec.code.put(f) else { return "Error: the finding is not stored. The maximum is $MAX_FINDINGS. Replace a less important finding with its id, or call finish." }
+    f.id = id.clone()
+    s.save()
+    tell_finding(s.id(), f)
+    "Stored as $id. $out"
+}
+
+// The report
+
+pub fn stage_report(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_ACCESS)
+    if take_answer(mut s.rec, FOR_REVIEW) is .Some(a) {
+        s.rec.code.choice = a.choice.clone()
+        s.rec.code.skip = a.skip.clone()
+        s.save()
+    }
+    match s.rec.code.choice.clone() {
+        "post" => {
+            post_review(mut s)?
+            s.rec.job.pr_url = .Some(s.rec.job.url.clone())
+            fail Halt.Over { note: "The review is on GitHub" }
+        }
+        "fix" => start_fix(mut s)?
+        "keep" => fail Halt.Over { note: "The review is ready" }
+        _ => {
+            // The card can wait for a long time, and nothing after it needs the containers.
+            clean_up(s.id())?
+            let r = s.rec.code.clone()
+            let none = r.findings.is_empty()
+            let options: Vec<Choice> = [Choice { id: "post", label: "Post the review", recommended: !none }]
+            if !none && r.can_fix { options.push(Choice { id: "fix", label: "Fix these" }) }
+            options.push(Choice { id: "keep", label: "Keep it private", recommended: none })
+            let checks = if r.failed.is_empty() { "" } else { " These checks fail with the pull request and not before it: ${std.text.join(r.failed, ", ")}." }
+            let review = ReviewCard { verdict: s.rec.job.verdict.clone(), not_tested: r.not_tested.clone(), commit: r.commit.clone(), findings: r.findings.clone() }
+            ask_user(mut s.rec, Card { kind: "review", title: verdict_title(s.rec.job.verdict), body: "${r.text}$checks", options, review: .Some(review) }, FOR_REVIEW)?
+        }
+    }
+}
+
+/// The same job becomes work on the pull request, with the findings as its task. The costs stay.
+priv fn start_fix(mut s: Shift) needs { Rig } fails { Halt } {
+    let fixes = s.rec.code.kept()
+    s.pass("You chose to solve ${fixes.len()} of the findings")
+    tell_note(s.id(), "The review is over. Now Abduct solves ${if fixes.len() == 1 { "1 finding" } else { "${fixes.len()} findings" }} on the branch of the pull request.")
+    // `setup` resets what belongs to the stages after it.
+    s.rec.fixes = move fixes
+    s.rec.code = PrReview {}
+    s.rec.known = []
+    s.rec.job.mode = MODE_WORK.clone()
+    s.rec.job.verdict = ""
+    s.rec.job.files = 0
+    s.rec.job.added = 0
+    s.rec.job.removed = 0
+    fresh_budget(mut s.rec)
+    s.put("patch.diff", "")?
+    s.enter(READ, "Reads the PR")
+}
+
+@derive(std.Json)
+priv struct LineComment { path: str, line: u64, side: str, body: str }
+
+@derive(std.Json)
+priv struct ReviewPost { commit_id: str, event: str, body: str, comments: Vec<LineComment> }
+
+/// Puts the review on GitHub one time.
+priv fn post_review(mut s: Shift) needs { Rig } fails { Halt } {
+    s.now("Posts the review")
+    try {
+        if s.rec.code.tried && is_posted(s)? { return }
+        let r = s.rec.code.clone()
+        let head = str_at(gh_json(s.cfg, s.id(), ["pr", "view", "${s.rec.job.number}", "--repo", s.rec.job.repo.clone(), "--json", "headRefOid"])?, "headRefOid")
+        let moved = head != r.commit
+        let kept = r.kept()
+        let spans = new_spans(s.patch())
+        let comments = [LineComment { path: f.path.clone(), line: f.line, side: "RIGHT", body: f.comment() } for f in kept if f.has_line(spans)]
+        let others = [f.clone() for f in kept if !f.has_line(spans)]
+        s.rec.code.tried = true
+        s.save()
+        let all = review_text(s.rec.job, r, kept, moved)
+        let sent = send_review(s, ReviewPost { commit_id: r.commit.clone(), event: "COMMENT", body: review_text(s.rec.job, r, others, moved), comments })?
+        // GitHub creates nothing if it refuses a line, or a commit that a force-push removed.
+        if is_refused(sent) { sent = send_review(s, ReviewPost { commit_id: r.commit, event: "COMMENT", body: all.clone(), comments: [] })? }
+        if is_refused(sent) && moved { sent = send_review(s, ReviewPost { commit_id: head, event: "COMMENT", body: all, comments: [] })? }
+        // The review can be there after an error too.
+        if !sent.ok() && !is_posted(s)? { fail GhError { why: sent.trouble() } }
+    } catch {
+        GhError { why } => {
+            ask_user(mut s.rec, Card {
+                kind: "access", title: "Abduct cannot post the review", body: "The review is ready, but Abduct does not see it on GitHub.", evidence: why,
+                options: [option("again", "Try again"), option("stop", "Stop the job")],
+            }, FOR_ACCESS)?
+        }
+        _ => ?
+    }
+}
+
+priv fn reviews_path(s: Shift) -> str { "repos/${s.rec.job.repo}/pulls/${s.rec.job.number}/reviews" }
+
+priv fn send_review(s: Shift, post: ReviewPost) -> Ran needs { Rig } fails { Halt } {
+    run(Run { argv: [s.cfg.gh.clone(), "api", "--method", "POST", reviews_path(s), "--input", "-"], stdin: std.bytes.of_str(std.json.encode(post)), job: s.id(), timeout_ms: 90_000 })?
+}
+
+priv fn is_refused(r: Ran) -> bool { !r.ok() && r.err.contains("HTTP 422") }
+
+/// True if a review with the mark of this job is on GitHub.
+priv fn is_posted(s: Shift) -> bool needs { Rig } fails { Halt, GhError } {
+    let r = gh(s.cfg, s.id(), ["api", "--paginate", "${reviews_path(s)}?per_page=100", "--jq", ".[] | select((.body // \"\") | contains(\"${review_mark(s.rec.job, s.rec.code.commit)}\")) | .id"])?
+    if !r.ok() { fail GhError { why: r.trouble() } }
+    r.text().trim() != ""
+}

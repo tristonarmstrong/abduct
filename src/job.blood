@@ -5,6 +5,8 @@ namespace abduct
 pub struct Job {
     pub id: str
     pub kind: str
+    /// `MODE_WORK` or `MODE_REVIEW`.
+    pub mode: str = MODE_WORK
     pub repo: str
     pub number: u64
     pub title: str
@@ -23,8 +25,15 @@ pub struct Job {
     pub started_at: Option<u64> = .None
     pub ended_at: Option<u64> = .None
     pub pr_url: Option<str> = .None
+    /// The result of a code review: "" until the review ends, then a text from `verdict_of`.
+    pub verdict: str = ""
     pub error: Option<str> = .None
 }
+
+/// Abduct changes the code.
+pub const MODE_WORK: str = "work"
+/// Abduct reviews a pull request and changes nothing.
+pub const MODE_REVIEW: str = "review"
 
 pub const QUEUED: str = "queued"
 pub const WORKING: str = "working"
@@ -42,6 +51,9 @@ pub const CHECK: str = "check"
 pub const REVIEW: str = "review"
 pub const SHIP: str = "ship"
 pub const WATCH: str = "watch"
+pub const REPORT: str = "report"
+
+pub fn Job.is_review(j: Job) -> bool { j.mode == MODE_REVIEW }
 
 /// True when the job is over.
 pub fn Job.is_over(j: Job) -> bool {
@@ -73,6 +85,8 @@ pub struct Card {
     pub evidence: str = ""
     pub options: Vec<Choice> = []
     pub input: Option<Input> = .None
+    /// The result of a code review, only in a card of the kind `review`.
+    pub review: Option<ReviewCard> = .None
     pub created_at: u64 = 0
 }
 
@@ -91,6 +105,8 @@ pub fn Card.accepts(c: Card, choice: str, text: str) -> bool {
 pub struct Answer {
     pub choice: str
     pub text: str = ""
+    /// Ids of findings that the user removed.
+    pub skip: Vec<str> = []
 }
 
 /// Why a job stopped to wait. The stage that asked reads this together with the answer.
@@ -105,6 +121,7 @@ pub const FOR_DIFF: str = "diff"
 pub const FOR_CHECKS: str = "checks"
 pub const FOR_INSTALL: str = "install"
 pub const FOR_CI: str = "ci"
+pub const FOR_REVIEW: str = "review"
 
 /// The complete record of a job.
 @derive(std.Json)
@@ -143,6 +160,10 @@ pub struct Rec {
     pub title: str = ""
     pub summary: str = ""
     pub shots: Shots = Shots {}
+    /// The code review of a pull request.
+    pub code: PrReview = PrReview {}
+    /// Findings of a code review that this work must solve.
+    pub fixes: Vec<Finding> = []
     /// Turns in a row with no tool call.
     pub quiet_turns: u64 = 0
     pub work_ms: u64 = 0

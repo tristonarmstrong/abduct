@@ -28,8 +28,9 @@ pub fn git_or_fail(cfg: Config, job: str, args: [str], what: str) -> str needs {
 
 pub fn remote_url(repo: str) -> str { "https://github.com/$repo.git" }
 
-/// Makes a new clean clone of one branch and gives its commit.
-pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str) -> str needs { Rig } fails { Halt } {
+/// Makes a new clean clone of one branch and gives its commit. If `pr` is not 0, the files and the commit
+/// are the ones of this pull request, which can come from a fork.
+pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str, pr: u64) -> str needs { Rig } fails { Halt } {
     let dir = clone_dir(cfg, job)
     std.sys.Fs.remove_tree(dir) catch {
         std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot remove the old clone." }
@@ -37,6 +38,10 @@ pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str) -> str needs {
     let args = git_args(cfg, ["clone", "--depth=50", "--no-tags", "--single-branch", "--no-recurse-submodules", "--branch=$branch", "--", remote_url(repo), dir.clone()])
     let r = run_shown(Run { argv: args, job: job.clone(), timeout_ms: 900_000, merge: true }, "clone", "bash", "Gets the code", "git clone ${remote_url(repo)}")?
     if !r.ok() { fail Halt.Failed { why: "Abduct cannot clone $repo: ${last_part(r.trouble(), 400)}" } }
+    if pr > 0 {
+        let _ = git_or_fail(cfg, job, ["fetch", "--quiet", "--depth=50", "--no-tags", "--no-recurse-submodules", "origin", "refs/pull/$pr/head"], "Abduct cannot get the pull request")?
+        let _ = git_or_fail(cfg, job, ["checkout", "--quiet", "--detach", "--no-recurse-submodules", "FETCH_HEAD"], "Abduct cannot use the pull request")?
+    }
     if std.sys.Fs.exists("$dir/.gitmodules") ?? false { get_submodules(cfg, job)? }
     git_or_fail(cfg, job, ["rev-parse", "HEAD"], "Abduct cannot read the clone")?
 }

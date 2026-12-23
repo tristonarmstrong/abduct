@@ -18,10 +18,10 @@ pub shareable service Desk {
     /// The body of `GET /api/jobs/<id>`.
     fn job_json(id: str) -> Option<str>
     fn has_job(id: str) -> bool
-    /// Adds a job for `link`, or gives the open job for the same link. The result is JSON.
-    fn add(link: Link) -> str
-    /// Records an answer. A failure is a sentence for the user.
-    fn reply(card: str, choice: str, text: str) -> Result<(), str>
+    /// Adds a job for `link`, or gives the open job for the same link and mode. The result is JSON.
+    fn add(link: Link, mode: str) -> str
+    /// Records an answer. `skip` has the ids of findings that the user removed. A failure is a sentence for the user.
+    fn reply(card: str, choice: str, text: str, skip: Vec<str>) -> Result<(), str>
     fn stop(id: str) -> bool
     /// The next job to work on, or `.None`.
     fn take() -> Option<Rec>
@@ -74,8 +74,8 @@ pub layer Desk.Live(config: Config, env_key: str): Desk needs { std.sys.Fs, std.
     fn state_json() -> str { locked_state_json(state) }
     fn job_json(id: str) -> Option<str> { locked_job_json(state, id) }
     fn has_job(id: str) -> bool { locked_has_job(state, id) }
-    fn add(link: Link) -> str { locked_add(state, link) }
-    fn reply(card: str, choice: str, text: str) -> Result<(), str> { locked_reply(state, card, choice, text) }
+    fn add(link: Link, mode: str) -> str { locked_add(state, link, mode) }
+    fn reply(card: str, choice: str, text: str, skip: Vec<str>) -> Result<(), str> { locked_reply(state, card, choice, text, skip) }
     fn stop(id: str) -> bool { locked_stop(state, id) }
     fn take() -> Option<Rec> { locked_take(state) }
     fn save(rec: Rec) { locked_save(state, rec) }
@@ -100,8 +100,8 @@ priv fn locked_config(m: std.sync.Mutex<State>) -> Config { m.with { mut st => s
 priv fn locked_state_json(m: std.sync.Mutex<State>) -> str { m.with { mut st => state_text(st) } }
 priv fn locked_job_json(m: std.sync.Mutex<State>, id: str) -> Option<str> needs { std.sys.Fs } { m.with { mut st => job_text(st, id) } }
 priv fn locked_has_job(m: std.sync.Mutex<State>, id: str) -> bool { m.with { mut st => find(st, id) is .Some(_) } }
-priv fn locked_add(m: std.sync.Mutex<State>, link: Link) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => add_job(mut st, link) } }
-priv fn locked_reply(m: std.sync.Mutex<State>, card: str, choice: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => take_reply(mut st, card, choice, text) } }
+priv fn locked_add(m: std.sync.Mutex<State>, link: Link, mode: str) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => add_job(mut st, link, mode) } }
+priv fn locked_reply(m: std.sync.Mutex<State>, card: str, choice: str, text: str, skip: [str]) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => take_reply(mut st, card, choice, text, skip) } }
 priv fn locked_stop(m: std.sync.Mutex<State>, id: str) -> bool needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => stop_job(mut st, id) } }
 priv fn locked_take(m: std.sync.Mutex<State>) -> Option<Rec> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => take_next(mut st) } }
 priv fn locked_save(m: std.sync.Mutex<State>, rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => store(mut st, rec.clone()) } }
@@ -329,13 +329,13 @@ priv fn end_stopped(mut st: State, mut rec: Rec) needs { std.sys.Fs, std.sys.Clo
 
 pub fn default_title(j: Job) -> str { "${j.repo}#${j.number}" }
 
-priv fn add_job(mut st: State, link: Link) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+priv fn add_job(mut st: State, link: Link, mode: str) -> str needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
     let url = link.url()
     for r in st.recs {
-        if r.job.url == url && !r.job.is_over() { return std.json.encode(r.job) }
+        if r.job.url == url && r.job.mode == mode && !r.job.is_over() { return std.json.encode(r.job) }
     }
     let job = Job {
-        id: "j${st.next_job}", kind: link.kind.name(), repo: link.repo.clone(), number: link.number,
+        id: "j${st.next_job}", kind: link.kind.name(), mode: mode.clone(), repo: link.repo.clone(), number: link.number,
         title: "${link.repo}#${link.number}", url, created_at: now_ms(),
     }
     st.next_job += 1
@@ -425,17 +425,23 @@ priv fn requeue_for_key(mut st: State) needs { std.sys.Fs, std.sys.Clock, http.S
     }
 }
 
-priv fn take_reply(mut st: State, card: str, choice: str, text: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+priv fn take_reply(mut st: State, card: str, choice: str, text: str, skip: [str]) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
     if st.key_card is .Some(c) && c.id == card { return take_key(mut st, card, choice, text.trim()) }
     for i in 0..st.recs.len() {
         let .Some(c) = st.recs[i].card else { continue }
         if c.id != card { continue }
         if !c.accepts(choice, text) { return .Err("This card does not accept that answer.") }
+        if c.review is .Some(r) {
+            let why = bad_skip(r.findings, choice, skip)
+            if why != "" { return .Err(why) }
+        } else if !skip.is_empty() {
+            return .Err("This card has no findings.")
+        }
         let rec = st.recs[i].clone()
         let written = if choice == "text" || c.input is .Some(_) { text.trim() } else { "" }
         push_event(mut st, rec.job.id, "answered", std.json.encode(AnsweredBody { card: card.clone(), choice: choice.clone(), text: written.clone() }), true)
         rec.card = .None
-        rec.answer = .Some(Answer { choice: choice.clone(), text: written })
+        rec.answer = .Some(Answer { choice: choice.clone(), text: written, skip: skip.to_vec() })
         // An answer about the CI needs no work in the queue.
         rec.job.status = if rec.asked == FOR_CI { WATCHING } else { QUEUED }
         rec.job.now = "Continues with your answer"

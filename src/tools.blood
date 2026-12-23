@@ -26,7 +26,7 @@ priv fn need(v: std.json.Value, key: str) -> str fails { BadCall } {
 }
 
 /// A number, also when the model wrote it as text.
-priv fn number_at(v: std.json.Value, key: str, default: u64) -> u64 {
+pub fn number_at(v: std.json.Value, key: str, default: u64) -> u64 {
     let .Some(field) = v.get_view(key) else { return default }
     if field.as_u64() is .Some(n) { return n }
     if field.as_str() is .Some(s) { return std.num.parse_u64(s.trim()) ?? default }

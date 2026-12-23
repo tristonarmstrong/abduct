@@ -13,6 +13,8 @@ pub struct Task {
     pub push_repo: str = ""
     /// Another open PR that already closes this issue.
     pub other_pr: str = ""
+    /// Abduct can push to the branch of this PR.
+    pub can_fix: bool = false
 }
 
 /// `gh` failed. `why` is for the user.
@@ -119,12 +121,12 @@ pub fn linked_numbers(body: str, repo: str, own: u64) -> Vec<u64> {
 
 priv fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '/' }
 
-priv fn linked_text(cfg: Config, job: str, repo: str, body: str, own: u64) -> str needs { Rig } fails { Halt } {
+priv fn linked_text(cfg: Config, job: str, repo: str, body: str, own: u64, max: u64) -> str needs { Rig } fails { Halt } {
     let out = ""
     for n in linked_numbers(body, repo, own) {
         try {
             let v = gh_json(cfg, job, ["issue", "view", "$n", "--repo", repo.clone(), "--json", "title,body,state"])?
-            out.push("<linked number=\"$n\" state=\"${str_at(v, "state")}\">\n${quote_text(str_at(v, "title"))}\n${quote_text(first_part(str_at(v, "body"), 1500))}\n</linked>\n")
+            out.push("<linked number=\"$n\" state=\"${str_at(v, "state")}\">\n${quote_text(str_at(v, "title"))}\n${quote_text(first_part(str_at(v, "body"), max))}\n</linked>\n")
         } catch {
             GhError { .. } => ()
             _ => ?
@@ -139,7 +141,7 @@ pub fn read_issue(cfg: Config, job: Job, access: Access) -> Task needs { Rig } f
     let body = str_at(v, "body")
     let text = "<issue repository=\"${job.repo}\" number=\"${job.number}\" from=\"${quote_text(str_in(v, "author", "login"))}\">\n${quote_text(title)}\n\n${quote_text(first_part(body, MAX_BODY))}\n</issue>\n"
     text.push(comment_text(v, "comments", "comment"))
-    text.push(linked_text(cfg, job.id, job.repo, body, job.number)?)
+    text.push(linked_text(cfg, job.id, job.repo, body, job.number, 1500)?)
     Task {
         title, text, is_open: str_at(v, "state") == "OPEN", base_branch: access.default_branch.clone(),
         push_repo: job.repo.clone(), other_pr: open_closing_pr(cfg, job, v)?,
@@ -162,17 +164,19 @@ priv fn open_closing_pr(cfg: Config, job: Job, issue: std.json.Value) -> str nee
     ""
 }
 
-pub fn read_pr(cfg: Config, job: Job) -> Task needs { Rig } fails { Halt, GhError } {
+/// Reads a PR for work on it, or for a review. A review needs no push access.
+pub fn read_pr(cfg: Config, job: Job, access: Access) -> Task needs { Rig } fails { Halt, GhError } {
     let n = "${job.number}"
-    let v = gh_json(cfg, job.id, ["pr", "view", n.clone(), "--repo", job.repo.clone(), "--json", "number,title,body,author,state,comments,reviews,headRefName,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify"])?
+    let v = gh_json(cfg, job.id, ["pr", "view", n.clone(), "--repo", job.repo.clone(), "--json", "number,title,body,author,state,comments,reviews,baseRefName,headRefName,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify"])?
     let title = str_at(v, "title")
     let body = str_at(v, "body")
     let push_repo = job.repo.clone()
+    let can_fix = access.can_push
     if bool_at(v, "isCrossRepository") {
         push_repo = "${str_in(v, "headRepositoryOwner", "login")}/${str_in(v, "headRepository", "name")}"
-        if !bool_at(v, "maintainerCanModify") || !is_repo(push_repo) {
-            fail GhError { why: "The PR comes from a fork that does not permit changes from you." }
-        }
+        let open = bool_at(v, "maintainerCanModify") && is_repo(push_repo)
+        if !open && !job.is_review() { fail GhError { why: "The PR comes from a fork that does not permit changes from you." } }
+        can_fix = open && (access.can_push || can_push_to(cfg, job.id, push_repo)?)
     }
     let branch = str_at(v, "headRefName")
     if !is_branch_name(branch) { fail GhError { why: "The branch name of the PR is not valid." } }
@@ -186,10 +190,29 @@ pub fn read_pr(cfg: Config, job: Job) -> Task needs { Rig } fails { Halt, GhErro
     }
     let checks = gh(cfg, job.id, ["pr", "checks", n.clone(), "--repo", job.repo.clone()])?
     if checks.text().trim() != "" { text.push("<checks>\n${quote_text(first_part(checks.text(), 3000))}\n</checks>\n") }
+    let is_open = str_at(v, "state") == "OPEN"
+    if job.is_review() {
+        // The review gets the diff from the clone. The linked issues say what the PR must do.
+        text.push(linked_text(cfg, job.id, job.repo, "$body\n${closing_issues(cfg, job)?}", job.number, 8000)?)
+        return Task { title, text, is_open, base_branch: str_at(v, "baseRefName"), push_repo: job.repo.clone(), can_fix }
+    }
     let diff = gh(cfg, job.id, ["pr", "diff", n.clone(), "--repo", job.repo.clone()])?
     if diff.ok() { text.push("<diff_of_the_pull_request>\n${quote_text(first_part(diff.text(), 40_000))}\n</diff_of_the_pull_request>\n") }
-    text.push(linked_text(cfg, job.id, job.repo, body, job.number)?)
-    Task { title, text, is_open: str_at(v, "state") == "OPEN", base_branch: branch, push_repo, other_pr: "" }
+    text.push(linked_text(cfg, job.id, job.repo, body, job.number, 1500)?)
+    Task { title, text, is_open, base_branch: branch, push_repo, can_fix }
+}
+
+priv fn can_push_to(cfg: Config, job: str, repo: str) -> bool needs { Rig } fails { Halt } {
+    try { read_access(cfg, job, repo)?.can_push } catch {
+        GhError { .. } => false
+        _ => ?
+    }
+}
+
+/// The links of the issues that a PR closes, one for each line. An old `gh` cannot tell them.
+priv fn closing_issues(cfg: Config, job: Job) -> str needs { Rig } fails { Halt } {
+    let r = gh(cfg, job.id, ["pr", "view", "${job.number}", "--repo", job.repo.clone(), "--json", "closingIssuesReferences", "--jq", ".closingIssuesReferences[].url"])?
+    if r.ok() { r.text() } else { "" }
 }
 
 /// The last line of `text` that is a GitHub URL, or "".

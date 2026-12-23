@@ -8,6 +8,10 @@ priv const MAX_ROUNDS: u64 = 3
 pub const APPLY: str = "cd /work && { git update-index -q --refresh; git apply --index --whitespace=nowarn -; }"
 
 pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
+    if s.rec.job.is_review() {
+        check_pr(mut s)?
+        return
+    }
     if take_answer(mut s.rec, FOR_DIFF) is .Some(a) {
         answer_diff(mut s, a)?
         return
@@ -98,6 +102,36 @@ priv fn check_clean(mut s: Shift) -> bool needs { Rig } fails { Halt } {
         input: .Some(Input { label: "Advice for the agent", placeholder: "Optional" }),
     }, FOR_CHECKS)?
     false
+}
+
+/// Runs the checks on a pull request. A check that fails runs on the old code too. No result stops the review.
+priv fn check_pr(mut s: Shift) needs { Rig } fails { Halt } {
+    if !s.has_copy()? { return }
+    let id = s.id()
+    let name = check_box(s.cfg, id)
+    s.rec.known = []
+    s.rec.code.failed = []
+    let _ = start_changed(s, name)?
+    let bad = [r.clone() for r in run_checks(mut s, name, false)? if !r.ok]
+    if !bad.is_empty() { start_old(s, name)? }
+    let report = ""
+    for r in bad {
+        s.now("Runs ${r.step.name} on the old code")
+        let old = run(Run { keep: 4_000_000, ..command_in_box(id, name, r.step.command, BASE_SECONDS) })?
+        let fresh = if failed_tests(old.text(), true) is .Some(before) && failed_tests(r.output, false) is .Some(now) { new_failures(before, now) } else { [] }
+        if r.has_no_tests() || (!old.ok() && fresh.is_empty()) {
+            s.rec.known.push(r.step.name.clone())
+            tell_check(id, "box", r.step, "known", old.ms, r.output)
+            if r.has_no_tests() { s.rec.checks.retain { x => x != r.step } }
+            continue
+        }
+        s.rec.code.failed.push(r.step.name.clone())
+        report.push("$$ ${r.step.command}\n${head_and_tail(r.output, 5000)}\n\n")
+    }
+    remove_box(id, name)?
+    s.put("check.txt", clean_log(report))?
+    s.pass(if s.rec.checks.is_empty() { "There are no checks" } else if s.rec.code.failed.is_empty() { "The checks pass" } else { "Failed: ${std.text.join(s.rec.code.failed, ", ")}" })
+    s.enter(REVIEW, "Reviews the pull request")
 }
 
 // The diff rules

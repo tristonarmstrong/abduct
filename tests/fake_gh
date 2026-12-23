@@ -4,7 +4,9 @@
 `ci` in the data has one list of checks for each push of Abduct. A check has a `name`, a `conclusion` (or
 `status`) and a `log`. The last list also counts for later pushes. `base_ci` has the checks of the base.
 `attach` says what happens to pictures: "old" (a gh with no --attach), "lost" (the PR opens, but the answer is
-lost), or a list of words: a file with such a word in its name does not upload. This is how gh 2.104 does it."""
+lost), or a list of words: a file with such a word in its name does not upload. This is how gh 2.104 does it.
+`post` says what happens to a code review: "lines" (GitHub refuses comments on lines), "commit" (it refuses an old commit),
+"lost" (the review is there, but the answer is lost) or "down" (nothing is there)."""
 import json, os, re, shutil, subprocess, sys
 
 root = os.environ["FAKE_GH"]
@@ -35,6 +37,8 @@ def live(url):
     """The text of a PR that Abduct opened, or of the comment on a PR of a person."""
     n, out, count = int(url.split("/")[-1]), "", 98
     for w in writes():
+        if w["args"][0] == "api":
+            continue
         count += w["args"][:2] == ["pr", "create"]
         at = count if w["args"][1] == "create" else int(w["args"][2].split("/")[-1])
         if at == n:
@@ -68,6 +72,21 @@ def git(*a):
     return subprocess.run(["git", "-C", f"{root}/../git/acme/calc.git", *a], capture_output=True, text=True).stdout.strip()
 
 
+def post_review():
+    """Records a code review as GitHub does it, or refuses it."""
+    post, mode = json.load(sys.stdin), data.get("post", "")
+    assert post["event"] == "COMMENT" and post["body"]
+    if mode == "down":
+        sys.exit("error connecting to api.github.com")
+    if mode == "lines" and post["comments"] or mode == "commit" and post["commit_id"] != git("rev-parse", "refs/pull/8/head"):
+        sys.exit("gh: Unprocessable Entity (HTTP 422)")
+    with open(f"{root}/writes.jsonl", "a") as f:
+        f.write(json.dumps({"args": args, **post}) + "\n")
+    if mode == "lost":
+        sys.exit("gh: Bad Gateway (HTTP 502)")
+    print('{"id": 1}')
+
+
 def ci_round(sha):
     rounds = data.get("ci", [[{"name": "test", "conclusion": "SUCCESS"}]])
     n = int(git("rev-list", "--count", f"main..{sha}") or 1) - 1
@@ -99,7 +118,7 @@ def watched():
 if what == ["auth", "status"]:
     pass
 elif what == ["repo", "view"]:
-    print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
+    print(json.dumps({"viewerPermission": data.get("permission", "WRITE") if args[2] == "acme/calc" else data.get("fork_permission", "READ"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
 elif what == ["pr", "view"] and "statusCheckRollup" in flag("--json"):
     print(json.dumps(watched()))
 elif what == ["pr", "view"] and flag("--json") == "body":
@@ -107,6 +126,10 @@ elif what == ["pr", "view"] and flag("--json") == "body":
 elif what == ["pr", "view"] and flag("--json") == "comments":
     own = live(args[2])
     print(json.dumps({"comments": [{"body": b, "viewerDidAuthor": mine} for b, mine in ((own, True), *data.get("later", []), ("bo", False)) if b]}))
+elif what == ["pr", "view"] and flag("--json") == "headRefOid":
+    print(json.dumps({"headRefOid": git("rev-parse", "refs/pull/8/head")}))
+elif what == ["pr", "view"] and flag("--json") == "closingIssuesReferences":
+    print("\n".join(data.get("closes", [])))
 elif what in (["issue", "view"], ["pr", "view"]):
     item = data.get(args[0], {}).get(args[2])
     if item is None:
@@ -133,13 +156,20 @@ elif what == ["run", "view"]:
     for line in log.split("\n"):
         print(f"test\tUNKNOWN STEP\t2026-12-23T01:02:03.4567890Z {line}")
 elif args[0] == "api":
-    path = args[1]
+    path = next(a for a in args if a.startswith("repos/"))
     if re.search(r"/commits/[0-9a-f]{40}/check-runs", path):
         print(json.dumps({"check_runs": [{"name": c["name"], "status": "completed", "conclusion": c["conclusion"].lower()} for c in data.get("base_ci", [])]}))
     elif re.search(r"/commits/[0-9a-f]{40}/status", path):
         print(json.dumps({"statuses": []}))
     elif "/actions/runs?" in path:
         print(json.dumps({"workflow_runs": data.get("runs", [])}))
+    elif "/compare/" in path:
+        print(git("merge-base", *path.split("/")[-1].split("...")))
+    elif path.endswith("/pulls/8/reviews") and flag("--method") == "POST":
+        post_review()
+    elif path.endswith("/pulls/8/reviews?per_page=100"):
+        mark = re.search(r'contains\("(abduct:review .*?)"\)', flag("--jq"))[1]
+        print("\n".join("1" for w in writes() if w["args"][0] == "api" and mark in w["body"]))
     elif "/logs" in path:
         sys.exit("HTTP 404: Not Found")
     else:
