@@ -60,7 +60,7 @@ pub fn Shift.reset_review(mut s: Shift) {
 }
 
 /// Starts a clean container with the change. False if the change does not apply.
-priv fn start_changed(s: Shift, name: str) -> bool needs { Rig } fails { Halt } {
+pub fn start_changed(s: Shift, name: str) -> bool needs { Rig } fails { Halt } {
     start_box(s.cfg, s.id(), name, base_image(s.cfg, s.id()), .Off)?
     run(Run { stdin: s.patch(), timeout_ms: 120_000, ..in_box(s.id(), name, APPLY, []) })?.ok()
 }
@@ -122,7 +122,6 @@ priv const NO_RESULT: str = "The review gave no clear result."
 
 /// Runs one call of the reviewer. A verdict gives the outcome.
 priv fn do_review_call(mut s: Shift, mut h: History, name: str, call: Call) -> Option<Outcome> needs { Rig } fails { Halt } {
-    let id = s.id()
     let what = ReviewCall.of(call) catch {
         BadCall { message } => {
             h.finish(call, "Error: $message", "")?
@@ -133,27 +132,34 @@ priv fn do_review_call(mut s: Shift, mut h: History, name: str, call: Call) -> O
     let more = if s.rec.review_turns + LAST_TURNS >= MAX_REVIEW_TURNS || left_ms <= LAST_MS { "\n(The review ends soon. Call verdict now with what you know.)" } else { "" }
     match what {
         .Verdict { problems, dropped } => return .Some(Outcome { problems: problems.clone(), dropped })
-        .Look { tool } => match tool {
-            .Bash { command, seconds, title } => {
-                s.now(title)
-                tell_tool(id, call.id, "bash", title, command)
-                let limit = std.num.clamp(left_ms / 1000, 1, seconds)
-                let r = run_output(command_in_box(id, name, command, limit), call.id)?
-                tell_end(id, call.id, r.ok(), r.ms, r.text())
-                h.finish(call, "${status_text(r, limit)}\n${r.text()}", more)?
-            }
-            .Read { path, start, end } => {
-                s.now("Reads $path")
-                tell_tool(id, call.id, "read", "Reads $path", path)
-                let r = read_file(id, name, path, start, end)?
-                tell_end(id, call.id, r.ok(), r.ms, r.text())
-                h.finish(call, if r.text() == "" { "(no lines)" } else { r.text() }, more)?
-            }
-            // `ReviewCall.of` gives no other tool.
-            _ => h.finish(call, "Error: use bash, read or verdict.", more)?
-        }
+        .Look { tool } => look_call(mut s, mut h, name, call, tool, left_ms, more, "")?
     }
     .None
+}
+
+/// Runs a `bash` or `read` call of an agent that only looks at the change. `now` is the sentence for the
+/// user, or "" for the title of the call.
+pub fn look_call(mut s: Shift, mut h: History, name: str, call: Call, tool: Tool, left_ms: u64, more: str, now: str) needs { Rig } fails { Halt } {
+    let id = s.id()
+    match tool {
+        .Bash { command, seconds, title } => {
+            s.now(if now == "" { title } else { now })
+            tell_tool(id, call.id, "bash", title, command)
+            let limit = std.num.clamp(left_ms / 1000, 1, seconds)
+            let r = run_output(command_in_box(id, name, command, limit), call.id)?
+            tell_end(id, call.id, r.ok(), r.ms, r.text())
+            h.finish(call, "${status_text(r, limit)}\n${r.text()}", more)?
+        }
+        .Read { path, start, end } => {
+            s.now(if now == "" { "Reads $path" } else { now })
+            tell_tool(id, call.id, "read", "Reads $path", path)
+            let r = read_file(id, name, path, start, end)?
+            tell_end(id, call.id, r.ok(), r.ms, r.text())
+            h.finish(call, if r.text() == "" { "(no lines)" } else { r.text() }, more)?
+        }
+        // `ReviewCall.of` and `ShotsCall.of` give no other tool.
+        _ => h.finish(call, "Error: use bash or read.", more)?
+    }
 }
 
 /// Runs the command of each problem in a new clean container. Gives the text for the agent.

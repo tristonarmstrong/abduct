@@ -119,13 +119,16 @@ pub fn ReviewCall.of(call: Call) -> ReviewCall fails { BadCall } {
 }
 
 /// A title from the model: one line with no control characters, 80 characters at most.
-pub fn short_title(text: str) -> str {
+pub fn short_title(text: str) -> str { plain_line(text, 80) }
+
+/// One line from the model with no control characters, `max` characters at most.
+pub fn plain_line(text: str, max: u64) -> str {
     let out = ""
     let count: u64 = 0
     for c in one_line(text).chars() {
         // Control characters, and characters that change the direction of text.
         if c < 32 || (c >= 127 && c < 160) || (c >= 0x200e && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { continue }
-        if count == 80 { break }
+        if count == max { break }
         out.push_scalar(c)
         count += 1
     }

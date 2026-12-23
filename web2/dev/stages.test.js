@@ -1,7 +1,7 @@
 // bun test web2/dev
 import { describe, expect, test } from "bun:test";
 import { STAGES, labOf, levelOf, moveOf, noteOf, hearOf, sentenceOf } from "../stages.js";
-import { Log, actOf } from "../log.js";
+import { Log, actOf, shotList, shotUrl } from "../log.js";
 
 const T = 1000000;
 // "work+" starts, "work." passes, "work!" fails. One second between two events.
@@ -92,5 +92,19 @@ describe("the last actions", () => {
   test("an event that comes twice counts one time", () => { const log = new Log(); for (let i = 0; i < 2; i++) log.take({ seq: 5, at: T, type: "note", text: "a" }); expect(log.items.length).toBe(1); });
   test("steps know their visit", () => {
     const { log } = story(TO_WORK); log.take({ seq: 99, at: T, type: "note", text: "Found it: \n- one" }); expect(log.items[0].visit).toBe(2); expect(actOf(log.items[0]).text).toBe("Found it");
+  });
+});
+
+describe("the screenshots", () => {
+  const views = [{ caption: "A", before: "1-1-before.png", after: "1-1-after.png" }, { caption: "B", before: "", after: "1-2-after.png", fresh: true }, { caption: "C", before: "1-3-before.png", after: "1-3-after.png", same: true }];
+  test("only names of Abduct become a link", () => {
+    expect(shotUrl("j1", "1-2-after.png")).toBe("api/jobs/j1/shots/1-2-after.png");
+    for (const f of ["", null, "../x.png", "1-2-after.svg", "https://x/1-2-after.png"]) expect(shotUrl("j1", f)).toBe("");
+  });
+  test("a view that looks the same has one picture", () => { expect(shotList({ job: "j1", views }).map((p) => p.caption + " " + p.when)).toEqual(["A Before", "A After", "B After", "C Before and after"]); });
+  test("the log knows the newest ones", () => {
+    const { log } = story(TO_WORK); expect(log.shots).toBe(undefined);
+    log.take({ seq: 90, at: T, job: "j1", type: "shots", views: [] }); log.take({ seq: 91, at: T, job: "j1", type: "shots", views });
+    expect([log.shots.views.length, log.acts(1)[0].text]).toEqual([3, "Took the screenshots"]);
   });
 });

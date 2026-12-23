@@ -19,7 +19,7 @@ const waits = new Map(); // card id -> resolve
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms / speed));
 const enc = new TextEncoder();
 const frame = (e) => enc.encode(`event: e\ndata: ${JSON.stringify(e)}\n\n`);
-const savedTypes = new Set(["stage", "say", "tool", "tool_end", "edit", "check", "note", "card", "answered"]);
+const savedTypes = new Set(["stage", "say", "tool", "tool_end", "edit", "check", "note", "shots", "card", "answered"]);
 
 function emit(job, type, fields = {}, at = Date.now()) {
   const e = { seq: (seq += 1 + (Math.random() < .1 ? 7 : 0)), job: job ? job.id : null, at, type, ...fields };
@@ -89,6 +89,18 @@ index 0000000..77c1b0e
 +
 +// The bug was in parseRows. The writer was correct.
 `;
+// Screenshots. The pictures are drawings: /api/jobs/<id>/shots/<file> gives an SVG here, and a PNG in the real program.
+const SHOTS = [
+  { caption: "Order list with the new export button", before: "1-1-before.png", after: "1-1-after.png", fresh: false, same: false },
+  { caption: "Export dialog on a phone", before: "", after: "1-2-after.png", fresh: true, same: false },
+  { caption: "Login <b>page</b>", before: "", after: "1-3-after.png", fresh: false, same: false },
+  { caption: "Settings", before: "1-4-before.png", after: "1-4-after.png", fresh: false, same: true },
+];
+const drawing = (file) => {
+  const [, n, when] = file.split("-"), phone = n === "2", w = phone ? 390 : 1280, after = when.startsWith("after");
+  const rows = [0, 1, 2, 3].map((i) => `<rect x="40" y="${190 + i * 70}" width="${w - 80}" height="54" rx="6" fill="#fff"/><rect x="60" y="${211 + i * 70}" width="${phone ? 120 : 300 + i * 40}" height="12" rx="6" fill="#c9c4b8"/>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="800" viewBox="0 0 ${w} 800"><rect width="${w}" height="800" fill="#f3f0e9"/><text x="40" y="110" font-family="sans-serif" font-size="40" font-weight="700" fill="#26241f">${["Orders", "Export", "Login", "Settings"][n - 1]}</text>${after && n !== "4" ? `<rect x="${w - 190}" y="70" width="150" height="52" rx="8" fill="#0a7d4f"/><text x="${w - 148}" y="104" font-family="sans-serif" font-size="22" fill="#fff">Export</text>` : ""}${rows}</svg>`;
+};
 const cardKinds = {
   question: { title: "Which date format should the export use?", body: "The issue asks for \"a normal date\". The code has two formats now.",
     evidence: "src/export/csv.ts:41    format(row.date, \"yyyy-MM-dd\")\nsrc/export/pdf.ts:88    format(row.date, \"dd/MM/yyyy\")",
@@ -136,7 +148,7 @@ function newJob(kind, repo, number, title, over = {}) {
 
 // `back`: the stages that send the work back, in order: "check", "review". `review: false`: the review is off.
 // `ci`: "" goes from ship to done, "pass", "fail" (it fails one time, he repairs it), "hold" (it runs until the scene ends).
-async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null, back = [], review = true } = {}) {
+async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null, back = [], review = true, shots = false } = {}) {
   const mine = run;
   let clock = Date.now() - (quick ? 340000 : 0);
   const live = () => mine === run && ["working", "watching", "waiting", "queued"].includes(j.status);
@@ -149,9 +161,9 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
     if (channel === "say") ev("say", { text });
   };
   const turn = () => push(j, { turns: j.turns + 1, cost_usd: +(j.cost_usd + 0.004 + Math.random() * 0.005).toFixed(4) });
-  const tool = async (name, title, arg, out = "", { ok = true, ms = 900 } = {}) => {
+  const tool = async (name, title, arg, out = "", { ok = true, ms = 900, says = title } = {}) => {
     const call = "t" + ++callNo;
-    turn(); now(title); ev("tool", { call, name, title, arg });
+    turn(); now(says); ev("tool", { call, name, title, arg });
     const lines = out.split("\n");
     for (const l of lines) { if (out) ev("tool_out", { call, text: l + "\n" }); await wait(ms / lines.length); }
     ev("tool_end", { call, ok, ms, tail: out.slice(-2000) });
@@ -214,6 +226,13 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
   const ship = async () => {
     push(j, { stage: "ship", now: "Opens the pull request" });
     ev("stage", { stage: "ship", status: "start", note: "" });
+    if (shots) {
+      const takes = "Takes the screenshots";
+      now(takes); await type("think", "The change touches the button and the new dialog. Vite can start with no network.");
+      await tool("bash", "Starts the page and takes two pictures", "npx vite --port 5173 &\nshot http://localhost:5173/ export", 'export: ok, "Orders", http://localhost:5173/\n  text: Orders Export 3 rows', { ms: 1500, says: takes }); stop("shots");
+      await tool("bash", "Takes the pictures after the change", "bash /tmp/shots.sh", "export: ok", { ms: 1500, says: takes }); await tool("bash", "Takes the pictures before the change", "bash /tmp/shots.sh", "export: ok", { ms: 1500, says: takes });
+      ev("shots", { views: SHOTS }); now("Opens the pull request"); await wait(600);
+    }
     await tool("bash", "Pushes the branch", `git push origin abduct/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      abduct/42-csv-last-row", { ms: 1100 });
     ev("stage", { stage: "ship", status: "pass", note: "" });
     if (ci) await watch(ci === "fail");
@@ -366,6 +385,9 @@ const scenes = {
   live: async () => { const j = addJob(0); addJob(2); pump(); return j; },
   still: async () => { const j = addJob(0); await play(j, { quick: true, until: "work" }); return j; },
   done: async () => { const j = addJob(0); await play(j, { quick: true }); return j; },
+  // The screenshots: at work, and complete.
+  shots: async () => { const j = addJob(0); await play(j, { quick: true, shots: true, card: null }); return j; },
+  "shots-work": async () => { const j = addJob(0); await play(j, { quick: true, shots: true, card: null, until: "shots" }); return j; },
   failed: async () => { const j = addJob(0); await play(j, { quick: true, ends: "failed" }); return j; },
   // The states of the lab.
   queued: async () => { const a = addJob(0); await play(a, { quick: true, until: "work" }); return addJob(2); },
@@ -412,6 +434,8 @@ Bun.serve({
         cancel() { clients.delete(me); clearInterval(beat); },
       }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
     }
+    const shot = path.match(/^\/api\/jobs\/[^/]+\/shots\/(\d+-\d+-(?:before|after)\.png)$/);
+    if (shot) return new Response(drawing(shot[1]), { headers: { "Content-Type": "image/svg+xml" } });
     const m = path.match(/^\/api\/jobs\/([^/]+)(\/diff)?$/);
     if (m) {
       const j = jobs.find((x) => x.id === m[1]);

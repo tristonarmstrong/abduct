@@ -189,6 +189,14 @@ pre.out { padding: 11px 16px; background: #101017; border: 1px solid var(--line)
 .s-card { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 12px; padding: 10px 0; } .s-card .icon { color: var(--violet); margin-top: 4px; } .s-card p { font-weight: 600; } .s-card .reply { grid-column: 2; font-weight: 400; color: var(--muted); } .s-card[data-asks] .reply { color: var(--violet); }
 .newest { position: fixed; z-index: 20; bottom: 26px; left: 50%; margin-left: -50px; box-shadow: 0 10px 40px #000a; }
 
+/* Screenshots: before and after, side by side. */
+.shots { margin: 6px 0 14px 30px; } .shots h4 { margin: 14px 0 8px; font-size: 15px; } .shots section:first-child h4 { margin-top: 4px; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; } .pair .s-more { padding: 26px 0 0; }
+.shot { display: block; width: 100%; color: var(--faint); font: 12.5px/1.5 var(--mono); border-radius: 10px; } .shot > span { display: block; margin-bottom: 5px; }
+.shot img, .shot p { display: block; width: 100%; aspect-ratio: 16 / 10; border: 1px solid var(--line-2); border-radius: 10px; background: #101017; transition: border-color .15s; } .shot img { object-fit: contain; }
+.shot p { display: grid; place-items: center; font: 14px/1.5 var(--sans); border-style: dashed; background: none; } button.shot:hover { color: var(--paper); } button.shot:hover img { border-color: var(--green); }
+.turn { display: flex; gap: 10px; } .canvas { max-width: 1480px; margin: 0 auto; } .canvas img { display: block; margin: 0 auto; max-width: 100%; max-height: calc(100dvh - 130px); border: 1px solid var(--line-2); border-radius: 10px; }
+
 /* Level 3: all code changes. */
 .whole { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; padding: 0 var(--gutter) 60px; background: var(--ink); color: var(--paper); overscroll-behavior: contain; scrollbar-color: #2b2b38 transparent; } .whole::backdrop { background: var(--ink); }
 .whole-head { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 20px 0 16px; background: var(--ink); max-width: 1480px; margin: 0 auto; } .whole-head h2 { font-size: 30px; } .whole-head .facts { min-height: 22px; margin-top: 4px; font-family: var(--mono); font-size: 13.5px; }

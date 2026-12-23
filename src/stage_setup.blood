@@ -189,6 +189,7 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         s.rec.review_found = []
         s.rec.review_notes = []
         s.reset_review()
+        s.rec.shots = Shots {}
         s.rec.quiet_turns = 0
         s.rec.commit = ""
         s.rec.slow = []

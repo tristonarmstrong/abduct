@@ -71,7 +71,8 @@ export class JobView {
         s.doing = h("ul.doing", { "aria-label": "The last actions" }),
         h("div.acts", null, s.pr = h("span.link", { hidden: true }), s.lines = lines(),
           s.stop = h("button.btn.ghost.stop", { type: "button", onclick: () => this.stop() }, "Stop"),
-          s.all = h("a.quiet", { href: `#${encodeURIComponent(this.id)}/log` }, "Show the log")),
+          s.all = h("a.quiet", { href: `#${encodeURIComponent(this.id)}/log` }, "Show the log"),
+          s.shots = h("a.quiet", { hidden: true, href: `#${encodeURIComponent(this.id)}/ship` }, "Show the screenshots")),
         s.trouble = h("p.trouble", { role: "status" })),
       h("nav.lab", { "aria-label": "Stages" }, s.back = h("a.btn.ghost.back", { href: `#${encodeURIComponent(this.id)}` }, icon("back"), "Back to the lab"), h("ol", null, s.cells.map((c) => c.li))),
       s.detail = h("section.detail", { hidden: true, "aria-label": "Details" },
@@ -156,6 +157,7 @@ export class JobView {
   }
 
   doing() {
+    this.s.shots.hidden = !this.log.shots;
     const list = this.log.acts(3, this.job.now), key = list.map((a) => a.id + a.kind + a.text).join("|");
     if (this.s.doneKey === key) return; this.s.doneKey = key;
     const old = new Map([...this.s.doing.children].map((n) => [n.dataset.k, n]));

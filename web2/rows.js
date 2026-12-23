@@ -1,6 +1,7 @@
 // The technical part of a job as rows. A row is one line. A click opens it: command and output, change, words of the model.
 import { h, put, span, plural, plain, diffRows } from "./dom.js";
 import { titleOf } from "./log.js";
+import { shotsView } from "./shots.js";
 import { play, PRESS } from "./sfx.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -31,6 +32,7 @@ export function make(it) {
     case "tool": node = row(".s-tool", TOOL_ICON[it.name] || "run", titleOf(it)); break;
     case "edit": node = row(".s-edit", "edit", titleOf(it), it.path); r.end.append(h("i.plus", null, `+${it.added}`), h("i.minus", null, `−${it.removed}`)); break;
     case "check": node = row(it.ci ? ".s-check.ci" : ".s-check", it.ci ? "orbit" : "run", it.name, it.ci ? "on GitHub" : ""); break;
+    case "shots": node = shotsView(it); break;
     case "card": node = h("div.s-card", null, icon("ask"), h("p", null, it.card.title), r.end = h("p.reply")); break;
   }
   it.node = node; it.remake = false;

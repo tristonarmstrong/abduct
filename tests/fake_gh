@@ -2,8 +2,10 @@
 """A fake `gh` for the tests. It reads $FAKE_GH/data.json and records writes in $FAKE_GH/writes.jsonl.
 
 `ci` in the data has one list of checks for each push of Abduct. A check has a `name`, a `conclusion` (or
-`status`) and a `log`. The last list also counts for later pushes. `base_ci` has the checks of the base."""
-import json, os, re, subprocess, sys
+`status`) and a `log`. The last list also counts for later pushes. `base_ci` has the checks of the base.
+`attach` says what happens to pictures: "old" (a gh with no --attach), "lost" (the PR opens, but the answer is
+lost), or a list of words: a file with such a word in its name does not upload. This is how gh 2.104 does it."""
+import json, os, re, shutil, subprocess, sys
 
 root = os.environ["FAKE_GH"]
 args = sys.argv[1:]
@@ -29,10 +31,37 @@ def created():
     return [w["args"] for w in writes() if w["args"][:2] == ["pr", "create"]]
 
 
+def live(url):
+    """The text of a PR that Abduct opened, or of the comment on a PR of a person."""
+    n, out, count = int(url.split("/")[-1]), "", 98
+    for w in writes():
+        count += w["args"][:2] == ["pr", "create"]
+        at = count if w["args"][1] == "create" else int(w["args"][2].split("/")[-1])
+        if at == n:
+            out = w["body"]
+    return data.get("bodies", {}).get(str(n), out)
+
+
 def record():
+    """Records a write. True if some pictures did not upload."""
     body = open(flag("--body-file")).read()
+    files, mode = [args[i + 1] for i, a in enumerate(args) if a == "--attach"], data.get("attach", [])
+    if files and mode == "old":
+        sys.exit("unknown flag: --attach")
+    sent = [f for f in files if mode == "lost" or not any(word in f for word in mode)]
+    if files and not sent:
+        sys.exit(f"could not upload {files[0]}: HTTP 422\nnothing was created")
+    os.makedirs(f"{root}/assets", exist_ok=True)
+    for f in sent:
+        n = len(os.listdir(f"{root}/assets")) + 1
+        shutil.copy(f, f"{root}/assets/{n}.png")
+        assert f"]({f})" in body, "gh adds a picture that the text does not have to its end"
+        body = body.replace(f"]({f})", f"](https://github.com/user-attachments/assets/{n})")
     with open(f"{root}/writes.jsonl", "a") as f:
         f.write(json.dumps({"args": args, "body": body}) + "\n")
+    if files and mode == "lost":
+        sys.exit("error connecting to api.github.com")
+    return len(sent) < len(files)
 
 
 def git(*a):
@@ -73,20 +102,29 @@ elif what == ["repo", "view"]:
     print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
 elif what == ["pr", "view"] and "statusCheckRollup" in flag("--json"):
     print(json.dumps(watched()))
+elif what == ["pr", "view"] and flag("--json") == "body":
+    print(json.dumps({"body": live(args[2])}))
+elif what == ["pr", "view"] and flag("--json") == "comments":
+    own = live(args[2])
+    print(json.dumps({"comments": [{"body": b, "viewerDidAuthor": mine} for b, mine in ((own, True), *data.get("later", []), ("bo", False)) if b]}))
 elif what in (["issue", "view"], ["pr", "view"]):
     item = data.get(args[0], {}).get(args[2])
     if item is None:
         sys.exit("GraphQL: Could not resolve to an issue or pull request")
     print(json.dumps(item))
 elif what == ["pr", "list"]:
-    print("[]")
+    print(json.dumps([{"url": f"https://github.com/acme/calc/pull/{99 + i}"} for i, c in enumerate(created()) if flag("--head") in c]))
 elif what == ["pr", "create"]:
-    record()
+    if any(flag("--head") in c for c in created()):
+        sys.exit("a pull request for this branch already exists")
+    bad = record()
     print("Warning: 1 uncommitted change")
     print(f"https://github.com/acme/calc/pull/{98 + len(created())}")
-elif what == ["pr", "comment"]:
-    record()
+    sys.exit("could not upload one picture" if bad else 0)
+elif what in (["pr", "comment"], ["pr", "edit"]):
+    bad = record()
     print("https://github.com/acme/calc/pull/8#issuecomment-1")
+    sys.exit("could not upload one picture" if bad else 0)
 elif what == ["run", "view"]:
     job = int(flag("--job")) - 1
     log = data["ci"][job // 100][job % 100].get("log")

@@ -10,6 +10,7 @@ priv const R_ANSWER: u32 = 6
 priv const R_STOP: u32 = 7
 priv const R_EVENTS: u32 = 8
 priv const R_FILE: u32 = 9
+priv const R_SHOT: u32 = 10
 
 priv const COOKIE: str = "abduct"
 priv const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
@@ -32,6 +33,7 @@ pub layer Site(token: str): http.Exchange needs { Desk, http.SseHub, std.sys.Fs 
         b.add(http.Method.Get, "/api/state", R_STATE)?
         b.add(http.Method.Get, "/api/jobs/{id}", R_JOB)?
         b.add(http.Method.Get, "/api/jobs/{id}/diff", R_DIFF)?
+        b.add(http.Method.Get, "/api/jobs/{id}/shots/{file}", R_SHOT)?
         b.add(http.Method.Post, "/api/drop", R_DROP)?
         b.add(http.Method.Post, "/api/answer", R_ANSWER)?
         b.add(http.Method.Post, "/api/stop", R_STOP)?
@@ -123,6 +125,12 @@ priv fn answer(req: http.Request) -> http.Response needs { Desk, std.sys.Fs } {
             if !Desk.has_job(id) { return problem(404, "There is no such job.") }
             let bytes = std.sys.Fs.read("${Desk.config().job_dir(id)}/patch.diff") ?? []
             http.Response.text(200, std.text.from_utf8_lossy(bytes)).with_content_type("text/plain; charset=utf-8")
+        }
+        R_SHOT => {
+            let (id, file) = (req.param(0) ?? "", req.param(1) ?? "")
+            if !Desk.has_job(id) || !is_shot_name(file) { return problem(404, "There is no such picture.") }
+            let png = std.sys.Fs.read("${Desk.config().job_dir(id)}/shots/$file") catch { std.sys.IoError { .. } => return problem(404, "There is no such picture.") }
+            http.Response.bytes(200, png).with_content_type("image/png")
         }
         R_DROP => {
             let body = std.json.decode<DropBody>(body_text(req)) catch { std.json.Bad { .. } => return problem(400, "The request is not valid.") }

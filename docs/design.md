@@ -27,11 +27,11 @@ One job runs at a time. Others wait in the queue.
 
 - `~/.config/abduct/key`: DeepSeek key, mode 0600. `DEEPSEEK_API_KEY` overrides it.
 - `~/.local/share/abduct/token`: session token, mode 0600.
-- `~/.local/share/abduct/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `repo/` (clean clone).
+- `~/.local/share/abduct/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `shots/` (screenshots), `repo/` (clean clone).
 
 After a restart, a job that was `working` starts again from its last saved message, or from the start of its stage if its container is gone.
 
-Overrides for tests: `ABDUCT_REVIEW` (`off`, `blind`, `tools`), `ABDUCT_REVIEW_MS`, `ABDUCT_EFFORT`, `ABDUCT_MAX_TOKENS`, `ABDUCT_HOME`, `ABDUCT_CONFIG`, `ABDUCT_PORT`, `ABDUCT_MODEL_URL`, `ABDUCT_GH` (path of a `gh` replacement), `ABDUCT_NO_OPEN=1`.
+Overrides for tests: `ABDUCT_REVIEW` (`off`, `blind`, `tools`), `ABDUCT_REVIEW_MS`, `ABDUCT_SHOTS` (`off`), `ABDUCT_SHOTS_MS`, `ABDUCT_EFFORT`, `ABDUCT_MAX_TOKENS`, `ABDUCT_HOME`, `ABDUCT_CONFIG`, `ABDUCT_PORT`, `ABDUCT_MODEL_URL`, `ABDUCT_GH` (path of a `gh` replacement), `ABDUCT_NO_OPEN=1`.
 
 ## Crashes
 
@@ -48,12 +48,31 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 | `work` | agent | Free tool loop: understand, reproduce, change, test. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Abduct runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
-| `ship` | code | Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
+| `ship` | code | Takes screenshots of the changed views. See "Screenshots". Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
 | `watch` | code | Follows the CI of the PR. See "Watch". |
 
 Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
 
 Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so.
+
+## Screenshots
+
+`ship` starts with pictures of the views that the change touches, before the first push. The purpose is a PR that shows the change. A problem in this step never blocks or fails the job, and it never opens a card. The PR then has one sentence with the reason.
+
+1. Code looks at the paths of the changed files: templates, components, styles, pictures, fonts, translations, and scripts of a front end. A script in another place counts only if a folder above it has an `index.html`. Tests do not count. If no file counts, there is no model call.
+2. An agent with a new context gets the issue, the diff and the summary. It works in a clean container with the change and with no network. It writes one bash script that starts the app and takes the pictures. It can also say that nothing visible changed, or why pictures are not possible. Limits: 25 turns, 8 minutes, 0.10 USD, 6 views.
+3. Abduct runs the script in a clean container with the change. If a view has no good picture, the agent gets the output, 3 tries maximum. Then Abduct runs the same script in a clean container with the old code. Each run has 2 minutes. The limit of 8 minutes includes all runs except the run with the old code.
+4. The PR gets the section "Screenshots": a table with the columns View, Before and After. A view that the old code does not have says "New". A failure on the old code says "No picture". Views with two equal pictures are not in the table, and one sentence names them.
+
+The box has a headless Chromium and the command `shot URL NAME [options]`, which is a small layer on `playwright-core`. The viewport, the scale (2), the locale, the time zone and reduced motion are fixed, so two pictures of the same view are equal. A script can use the same function with `require("shot")`.
+
+Trust: only `/tmp/shots/<name>.png` leaves the container, and only a normal file that a strict parser accepts: a complete PNG as Chromium writes it, with correct checksums, no text parts, 4000 x 8000 pixels and 5 MB maximum. Abduct gives it a new name: `<round>-<view>-before.png` or `<round>-<view>-after.png`. A caption is one line, and all characters that mean something in Markdown or HTML are escaped. Nothing from this step goes into the patch.
+
+Upload: `gh pr create --attach` (gh 2.104 or later) puts the pictures on GitHub and changes their names in the table. For a PR link, the table is in the one comment of Abduct (`gh pr comment --attach`). If `gh` is too old or no picture uploads, the PR opens without a table and says why. If some pictures upload, the others say "Not uploaded". After each upload, Abduct reads the text again and removes names of local files. Before a second try, it looks for the PR or the comment, so there is never a second one.
+
+After a CI repair, the same script takes the pictures with the change again, without a model. If they are different, Abduct replaces only its section in the description or in its comment. The section has a hidden mark. If a person removed the section, or wrote a newer comment with the same account, Abduct changes nothing.
+
+After a restart, the agent continues if its container is still there. After a crash of the app in this step, the job continues without screenshots.
 
 ## Setup faults
 
@@ -101,6 +120,7 @@ Each request must have `Host: 127.0.0.1:<port>`. `GET /?k=<token>` sets an `Http
 | `GET /api/state` | `{seq, ready: {model, gh, podman, box}, jobs: [Job], inbox: [Card]}` |
 | `GET /api/jobs/<id>` | `{job: Job, events: [Event]}` |
 | `GET /api/jobs/<id>/diff` | the current patch, `text/plain` |
+| `GET /api/jobs/<id>/shots/<file>.png` | a screenshot, `image/png`. `<file>` is a name from the event `shots` |
 | `POST /api/drop` `{url}` | `{job}`, or 400 `{error}` with a sentence for the user |
 | `POST /api/answer` `{card, choice, text}` | `{ok: true}` |
 | `POST /api/stop` `{job}` | `{ok: true}` |
@@ -142,6 +162,7 @@ Each event has `seq`, `job` (or null), `at`, `type`. Types:
 | `tool_end` | `call`, `ok`, `ms`, `tail` (last 2 KB) | yes |
 | `edit` | `call`, `path`, `added`, `removed`, `patch` | yes |
 | `check` | `where` (`box`, `ci`), `name`, `command`, `status` (`run`, `pass`, `fail`, `known`), `ms`, `tail` | yes |
+| `shots` | `views`: a list of `caption`, `before`, `after` (file names, or empty), `fresh` (the old code does not have this view), `same` (both pictures are equal) | yes |
 | `note` | `text` | yes |
 | `card` | `value: Card` | yes |
 | `ready` | `value: {model, gh, podman, box}` (replace the old one) | no |

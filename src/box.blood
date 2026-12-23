@@ -30,6 +30,8 @@ pub fn check_box(cfg: Config, job: str) -> str { box_name(cfg, job, "check") }
 
 pub fn review_box(cfg: Config, job: str) -> str { box_name(cfg, job, "review") }
 
+pub fn shots_box(cfg: Config, job: str) -> str { box_name(cfg, job, "shots") }
+
 /// The image with the repository and its dependencies, before the agent works.
 pub fn base_image(cfg: Config, job: str) -> str { "localhost/abduct-base-${home_tag(cfg.home)}-$job" }
 

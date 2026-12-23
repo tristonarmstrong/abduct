@@ -72,6 +72,7 @@ export class Log {
         if (e.status !== "run") this.checks.delete(key);
         return this.touch(it);
       }
+      case "shots": this.close(e.at); return this.add({ k: "shots", job: e.job, views: Array.isArray(e.views) ? e.views : [], at: e.at });
       case "note": this.close(e.at); return this.add({ k: "note", text: e.text, at: e.at });
       case "card": { this.close(e.at); const it = this.add({ k: "card", card: e.value, at: e.at }); this.cards.set(e.value.id, it); return it; }
       case "answered": {
@@ -83,6 +84,9 @@ export class Log {
       }
     }
   }
+
+  // The newest screenshots, or undefined.
+  get shots() { return this.items.findLast((it) => it.k === "shots"); }
 
   // The last actions that ended, oldest first.
   // `but`: the sentence that the page shows already.
@@ -104,8 +108,22 @@ export function actOf(it) {
     case "tool": return it.name === "ask" || it.name === "done" ? null : { kind: it.ok === false ? "fail" : it.name === "read" ? "read" : "run", text: titleOf(it) + (it.ok === false ? ": failed" : "") };
     case "edit": return { kind: "edit", text: titleOf(it) };
     case "check": return { pass: { kind: "pass", text: `${it.name} passed` }, fail: { kind: "fail", text: `${it.name} failed` }, known: { kind: "ask", text: `${it.name} fails on the old code too` } }[it.status] || null;
+    case "shots": return { kind: "pass", text: "Took the screenshots" };
     case "note": return oneLine(it.text) ? { kind: "run", text: oneLine(it.text) } : null;
     case "card": return it.answer ? { kind: "ask", text: `You answered: ${oneLine(it.answer)}` } : { kind: "ask", text: oneLine(it.card.title) };
   }
   return null;
+}
+
+// The address of a screenshot. Only file names that Abduct makes are good.
+export const shotUrl = (job, file) => /^\d+-\d+-(before|after)\.png$/.test(file || "") ? `api/jobs/${encodeURIComponent(job)}/shots/${file}` : "";
+
+// All pictures in the order of the page. A view that looks the same has one picture.
+export function shotList(it) {
+  const out = [];
+  for (const v of it.views) for (const [when, file] of [["Before", v.same ? "" : v.before], ["After", v.after]]) {
+    const url = shotUrl(it.job, file);
+    if (url) out.push({ url, caption: v.caption, when: v.same ? "Before and after" : when });
+  }
+  return out;
 }

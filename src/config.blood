@@ -26,6 +26,10 @@ pub struct Config {
     pub review_mode: str = REVIEW_TOOLS
     /// The time limit of the review with tools.
     pub review_ms: u64 = 600_000
+    /// Takes screenshots for the PR.
+    pub shots: bool = true
+    /// The time limit of the agent that takes them.
+    pub shots_ms: u64 = 480_000
 }
 
 /// No review.
@@ -98,6 +102,8 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         review: REVIEW_THINKING.with(effort, max_tokens),
         review_mode: if is_any(mode, [REVIEW_OFF, REVIEW_BLIND]) { mode } else { REVIEW_TOOLS },
         review_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_REVIEW_MS") ?? "") ?? 600_000, 1000, 86_400_000),
+        shots: (std.sys.Env.var("ABDUCT_SHOTS") ?? "") != "off",
+        shots_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_SHOTS_MS") ?? "") ?? 480_000, 1000, 86_400_000),
     }
 }
 

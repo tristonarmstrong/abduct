@@ -32,6 +32,7 @@ Abduct is a software factory that runs on your own computer. Give it a link to a
 - 🔒 **Sealed work.** The agent has no network, no secrets and no access to your folders.
 - ✅ **Code decides.** Tests, lint and diff rules decide if the work passes. The model does not.
 - 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
+- 📸 **Screenshots.** If the change is visible in a browser, the PR has a table with pictures from before and after it.
 - 🔁 **CI repair.** Abduct follows the CI of the PR and repairs failed checks, 2 times at most.
 - 💾 **Safe restart.** Jobs continue after a restart or a crash.
 - 🚫 **You keep control.** Abduct never merges and never force-pushes.
@@ -52,7 +53,7 @@ Abduct is a software factory that runs on your own computer. Give it a link to a
 | Linux | Tested only on Fedora (arm64) |
 | [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or later | Builds Abduct |
 | `podman` (rootless) | Runs the containers |
-| `gh` (signed in), `git`, `curl` | GitHub and the model |
+| `gh` (signed in), `git`, `curl` | GitHub and the model. Screenshots need `gh` 2.104 or later. |
 | A [DeepSeek API key](https://platform.deepseek.com) | The model. DeepSeek charges you for its use. |
 
 ### Install and start
@@ -120,7 +121,7 @@ flowchart TB
 
 ### The stages of a job
 
-Code controls the stages (blue). The model works only inside `work` and `review` (green).
+Code controls the stages (blue). The model works only inside `work` and `review` (green), and in the screenshot step of `ship`.
 
 ```mermaid
 flowchart TB
@@ -129,7 +130,7 @@ flowchart TB
     work --> check["check<br/>tests in a clean box"]
     check -->|"pass"| review["review<br/>tries to break it"]
     check -->|"fail, 3 rounds at most"| work
-    review -->|"no problem"| ship["ship<br/>draft PR"]
+    review -->|"no problem"| ship["ship<br/>screenshots, draft PR"]
     review -->|"proven problem, 1 time"| work
     ship --> watch["watch<br/>CI on GitHub"]
     watch -->|"CI fails, 2 times at most"| work
@@ -147,7 +148,7 @@ flowchart TB
 | `work` | The agent finds the cause, changes the code and tests it. |
 | `check` | Runs the checks in a new container. A test that failed before the change does not count. |
 | `review` | An agent with a new context tests the change. The limits are 40 steps, 10 minutes and 0.15 USD. |
-| `ship` | Pushes a branch and opens a draft PR. For a PR link, it pushes to the branch of that PR. |
+| `ship` | Takes screenshots if the change is visible. The limits are 25 steps, 8 minutes and 0.10 USD. Pushes a branch and opens a draft PR. For a PR link, it pushes to the branch of that PR. |
 | `watch` | Follows the CI. Other jobs can work at the same time. |
 
 ### Containers and trust
@@ -287,6 +288,8 @@ Abduct needs no settings. These variables are for tests and special cases.
 | `ABDUCT_MAX_TOKENS` | `256000` | Largest answer in tokens |
 | `ABDUCT_REVIEW` | `tools` | `tools`, `blind` (the reviewer sees only the diff) or `off` |
 | `ABDUCT_REVIEW_MS` | `600000` | Time limit of the review |
+| `ABDUCT_SHOTS` | | `off` takes no screenshots |
+| `ABDUCT_SHOTS_MS` | `480000` | Time limit of the agent that takes the screenshots |
 | `ABDUCT_POLL_MS` | `30000` | Time between two looks at the CI |
 | `ABDUCT_NO_OPEN` | | `1` does not open the window. The file `url` in the data folder has the link. |
 | `ABDUCT_MODEL_URL`, `ABDUCT_GH` | | Replacements for DeepSeek and `gh` |
@@ -301,7 +304,7 @@ blood test -k random --seeds 0:5000 # more random input for the parsers
 bun web2/dev/mock.js                # the UI with demo data, on port 4778
 ```
 
-The end-to-end tests use a fake GitHub and a mock model, so they cost nothing. The test `node` downloads Node. [`bench/`](bench/README.md) measures Abduct with the real model, which costs money.
+The end-to-end tests use a fake GitHub and a mock model, so they cost nothing. The test `node` downloads Node, and the test `shots_vite` downloads npm packages. [`bench/`](bench/README.md) measures Abduct with the real model, which costs money.
 
 ## FAQ
 

@@ -1,0 +1,142 @@
+namespace abduct
+
+test "code decides which files a user can see" {
+    for p in ["index.html", "src/App.vue", "app/page.tsx", "a/style.SCSS", "resources/views/home.blade.php", "public/logo.png", "web/app.js", "src/components/list.ts", "locales/de.json", "templates/a.html", "tailwind.config.js"] {
+        assert seen_of(p) == .Yes
+    }
+    for p in ["app.js", "src/main.ts", "lib/index.mjs"] { assert seen_of(p) == .Maybe }
+    for p in ["calc.py", "README.md", "package.json", "src/a.test.tsx", "tests/page.html", "src/__snapshots__/a.png", "web/a_test.js", "vite.config.ts", "types/a.d.ts", "go.mod", "e2e/ui.js", ".github/logo.svg", "data/de.json"] {
+        assert seen_of(p) == .No
+    }
+}
+
+/// One part of a PNG file with a correct checksum.
+priv fn part(kind: str, data: [u8]) -> Vec<u8> {
+    let body = std.bytes.of_str(kind)
+    for b in data { body.push(b) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(body)
+    out.push_u32_be(std.hash.crc32(body))
+    out.view_of().to_vec()
+}
+
+priv fn header(w: u64, h: u64, rest: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(w.to_u32())
+    b.push_u32_be(h.to_u32())
+    b.push_bytes(rest)
+    part("IHDR", b.view_of())
+}
+
+priv fn png(parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    for p in parts {
+        for b in p { out.push(b) }
+    }
+    out
+}
+
+test "only a complete picture of a browser is accepted" {
+    let rgba: Vec<u8> = [8, 6, 0, 0, 0]
+    let head = header(2, 3, rgba)
+    let data = part("IDAT", [1, 2, 3])
+    let end = part("IEND", [])
+    let good = png([head.clone(), part("sRGB", [0]), data.clone(), data.clone(), end.clone()])
+    assert is_png(good)
+    // Cut, longer, changed.
+    for n in 0..good.len() { assert !is_png(good[..n]) }
+    let long = good.clone()
+    long.push(0)
+    assert !is_png(long)
+    for i in 0..good.len() {
+        let bad = good.clone()
+        bad[i] = bad[i] ^ 1
+        assert !is_png(bad)
+    }
+    // A bad size, color or order, no pixels, text, and a length that is too large.
+    for h in [header(0, 3, rgba), header(2, 0, rgba), header(4001, 3, rgba), header(2, 8001, rgba), header(4_000_000_000, 4_000_000_000, rgba), header(2, 3, [16, 6, 0, 0, 0]), header(2, 3, [8, 3, 0, 0, 0]), header(2, 3, [8, 6, 0, 0, 1])] {
+        assert !is_png(png([h.clone(), data.clone(), end.clone()]))
+    }
+    assert !is_png(png([data.clone(), head.clone(), end.clone()]))
+    assert !is_png(png([head.clone(), head.clone(), data.clone(), end.clone()]))
+    assert !is_png(png([head.clone(), end.clone(), end.clone(), end.clone()]))
+    assert !is_png(png([head.clone(), part("tEXt", [65, 0, 66]), data.clone(), end.clone()]))
+    assert !is_png(png([head.clone(), data.clone(), part("sRGB", [0]), data.clone(), end.clone()]))
+    let large = png([head.clone(), data.clone(), end.clone()])
+    large[33] = 255
+    assert !is_png(large) && !is_png([]) && !is_png(std.bytes.of_str("<svg onload=alert(1)>".replace("a", "aaaaaaaaaaaaaaaaaaaaaaaaaa")))
+}
+
+test "names of pictures cannot leave their folder" {
+    assert is_shot_name("1-2-after.png") && is_shot_name("12-6-before.png")
+    for n in ["", "1-after.png", "../1-after.png", "1-2-after.png/x", "1-2-other.png", "a-2-after.png", "-2-after.png", "1-2-after.svg", "1-..-after.png", "1-2-3-after.png"] { assert !is_shot_name(n) }
+    assert is_view_name("cart-2")
+    for n in ["", "a/b", "../a", "-x", "A", "a b", "a.b", "a$$b"] { assert !is_view_name(n) }
+}
+
+test "a caption stays text in the table" {
+    assert cell_text("Cart, open") == "Cart, open"
+    assert cell_text("a|b\n| c") == "a\\|b \\| c"
+    assert cell_text("<img src=x> [a](http://x.y) `c`") == "\\<img src=x\\> \\[a\\](http: //x.y) \\`c\\`"
+    assert cell_text("@bob #7") == "@\u{200b}bob \\#\u{200b}7"
+    assert cell_text("www.evil.example \u{202e}x\u{0007}") == "www .evil.example x"
+    assert cell_text("x".repeat(900)).len() == 300
+}
+
+priv fn some_shots() -> Shots {
+    Shots { state: "done", mark: "abc", views: [
+        View { name: "a", caption: "Cart", before: "1-1-before.png", after: "1-1-after.png" },
+        View { name: "b", caption: "New ](x) dialog", after: "1-2-after.png", fresh: true },
+        View { name: "c", caption: "Login", after: "1-3-after.png" },
+        View { name: "d", caption: "Home", before: "1-4-before.png", after: "1-4-after.png", same: true },
+    ] }
+}
+
+test "the section has a table" {
+    let s = some_shots()
+    assert s.section() == """
+        <!-- abduct:shots abc -->
+        **Screenshots**
+
+        | View | Before | After |
+        |---|---|---|
+        | Cart | ![Before: Cart](./shots/1-1-before.png) | ![After: Cart](./shots/1-1-after.png) |
+        | New \\](x) dialog | New | ![After: New x dialog](./shots/1-2-after.png) |
+        | Login | No picture | ![After: Login](./shots/1-3-after.png) |
+
+        These views look the same before and after the change: Home.
+        <!-- /abduct:shots -->
+
+        """
+    assert s.files() == ["1-1-before.png", "1-1-after.png", "1-2-after.png", "1-3-after.png"]
+    assert body_args(["pr", "edit"], ["1-1-after.png"]) == ["pr", "edit", "--body-file", "pr.md", "--attach", "./shots/1-1-after.png"]
+    s.views = [s.views[3].clone()]
+    assert s.section().contains("No screenshots: these views look the same") && s.files().is_empty()
+    s.give_up("it is late.")
+    assert s.section().contains("No screenshots: it is late.") && !s.section().contains("|") && s.files().is_empty()
+    assert (Shots { state: "done" }).section() == ""
+}
+
+test "the section is replaced, and pictures that did not upload go away" {
+    let s = some_shots()
+    let live = "Hello ![x](https://x/y)\n${s.section()}\nBye"
+    assert with_section(live, "abc", "NEW\n") == .Some("Hello ![x](https://x/y)\nNEW\n\nBye")
+    assert with_section(live, "abd", "NEW") is .None && with_section("no", "abc", "NEW") is .None && !has_section("<!-- abduct:shots  -->", "")
+    let half = live.replace("./shots/1-1-before.png", "https://github.com/user-attachments/assets/1")
+    assert has_local(half)
+    let out = without_local(half)
+    assert !has_local(out) && out.contains("| Cart | ![Before: Cart](https://github.com/user-attachments/assets/1) | Not uploaded |") && out.contains("| New \\](x) dialog | New | Not uploaded |")
+    assert without_local("](./shots/") == "Not uploaded"
+}
+
+priv fn last_call(args: str) -> ShotsCall fails { BadCall } { ShotsCall.of(Call { id: "x", name: "finish", args: args.clone() })? }
+
+test "the last call of the agent is checked" {
+    assert last_call("{\"visible\":false}")? == .Nothing
+    assert last_call("{\"visible\":true,\"why\":\"It needs\\n a key\"}")? == .Cannot { why: "It needs a key" }
+    assert last_call("{\"visible\":true,\"script\":\"shot x a\",\"views\":[{\"name\":\"a\",\"caption\":\"A\\nb\"},{\"name\":\"a\"},{\"name\":\"c\"}]}")? == .Finish { script: "shot x a", views: [("a", "A b"), ("c", "c")] }
+    for bad in ["", "{}", "{\"visible\":true}", "{\"visible\":true,\"script\":\"x\"}", "{\"visible\":true,\"script\":\" \",\"views\":[{\"name\":\"a\"}]}", "{\"visible\":true,\"script\":\"x\",\"views\":[{\"name\":\"../a\"}]}"] {
+        assert (try last_call(bad)).is_err()
+    }
+}

@@ -157,7 +157,8 @@ priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs 
         rec.max_turns = std.num.max(rec.max_turns, LIMIT_TURNS)
         rec.max_ms = std.num.max(rec.max_ms, LIMIT_MS)
         if config.after_crash && active {
-            rec.crashes += 1
+            // The screenshots are not important enough to put the job at risk.
+            if rec.shots.state == SHOTS_OPEN { rec.shots.give_up("Abduct crashed when it took them.") } else { rec.crashes += 1 }
             hurt.push(rec.job.id.clone())
         }
         // `clean_up` removes the clone last, so here it did not end.

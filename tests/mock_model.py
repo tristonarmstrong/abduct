@@ -29,7 +29,12 @@ def tools(body):
 
 
 def is_review(body):
-    return "done" not in tools(body)
+    return "done" not in tools(body) and not is_shots(body)
+
+
+def is_shots(body):
+    """The agent that takes the screenshots."""
+    return "finish" in tools(body)
 
 
 class MockModel:
@@ -58,10 +63,13 @@ class MockModel:
 
     def work(self):
         """The requests of the agent, without the requests of the reviewer."""
-        return [r for r in self.requests if not is_review(r)]
+        return [r for r in self.requests if "done" in tools(r)]
 
     def reviews(self):
         return [r for r in self.requests if is_review(r)]
+
+    def shot(self):
+        return [r for r in self.requests if is_shots(r)]
 
     def serve(self, h):
         body = json.loads(h.rfile.read(int(h.headers["Content-Length"])))
@@ -74,7 +82,7 @@ class MockModel:
         for m in body["messages"]:
             assert m["role"] != "assistant" or isinstance(m.get("reasoning_content"), str), "reasoning_content is missing"
         try:
-            got = self.test(turn, body) if "verdict" in tools(body) else self.review(body) if is_review(body) else self.answer(turn, body)
+            got = self.shots(turn, body) if is_shots(body) else self.test(turn, body) if "verdict" in tools(body) else self.review(body) if is_review(body) else self.answer(turn, body)
         except Exception as e:
             self.problem = f"the mock has no answer for turn {turn}: {e!r}. Last message: {body['messages'][-1]['content']}"
             return self.error(h, 400, self.problem)
@@ -85,6 +93,9 @@ class MockModel:
     def test(self, turn, body):
         """The reviewer with tools."""
         return say(call("verdict", ok=True, problems=[]))
+
+    def shots(self, turn, body):
+        return say(call("finish", visible=False))
 
     def review(self, body):
         """The reviewer that sees only the diff."""

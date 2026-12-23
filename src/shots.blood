@@ -1,0 +1,320 @@
+/// The screenshots of a pull request: what Abduct knows about them, and the text that shows them. The
+/// pictures and the captions come from a container and from a model, so nothing here trusts them.
+namespace abduct
+
+pub const MAX_VIEWS: u64 = 6
+/// GitHub permits 10 MB for one picture.
+pub const MAX_PNG: u64 = 5_000_000
+priv const MAX_PNG_WIDTH: u64 = 4_000
+priv const MAX_PNG_HEIGHT: u64 = 8_000
+
+/// One view of the app. The file names come from Abduct. "" means that there is no picture.
+@derive(std.Json)
+pub struct View {
+    /// The name of the picture in the container.
+    pub name: str
+    pub caption: str
+    pub before: str = ""
+    pub after: str = ""
+    /// The page of the old code does not have this view.
+    pub fresh: bool = false
+    /// Both pictures are equal.
+    pub same: bool = false
+}
+
+pub const SHOTS_OPEN: str = "open"
+pub const SHOTS_DONE: str = "done"
+
+@derive(std.Json)
+pub struct Shots {
+    /// "" before the first step, then `SHOTS_OPEN`, then `SHOTS_DONE`.
+    pub state: str = ""
+    pub turns: u64 = 0
+    pub ms: u64 = 0
+    pub cost: f64 = 0.0
+    /// How many times the script of the agent ran in a clean container.
+    pub tries: u64 = 0
+    pub views: Vec<View> = []
+    /// Why there are no pictures: a sentence for the reader of the PR.
+    pub note: str = ""
+    /// How many pushes were before these pictures.
+    pub at: u64 = 0
+    /// The pictures are newer than the ones on GitHub.
+    pub stale: bool = false
+    /// The mark in the text on GitHub. It is not empty after the first try to write that text.
+    pub mark: str = ""
+}
+
+/// Ends the step with no pictures.
+pub fn Shots.give_up(mut s: Shots, why: str) {
+    s.state = SHOTS_DONE.clone()
+    s.views = []
+    s.note = "No screenshots: $why"
+}
+
+// Which files a user can see
+
+priv const SEEN_TYPES: [str; 51] = [
+    ".html", ".htm", ".xhtml", ".css", ".scss", ".sass", ".less", ".styl", ".pcss", ".vue", ".svelte", ".astro", ".jsx", ".tsx", ".mdx",
+    ".hbs", ".handlebars", ".mustache", ".ejs", ".pug", ".jade", ".haml", ".slim", ".erb", ".twig", ".liquid", ".njk", ".jinja", ".jinja2", ".j2",
+    ".cshtml", ".razor", ".blade.php", ".phtml", ".tmpl", ".gohtml", ".templ", ".heex", ".leex", ".eex",
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".woff", ".woff2", ".ttf",
+]
+priv const SCRIPT_TYPES: [str; 6] = [".js", ".ts", ".mjs", ".cjs", ".mts", ".coffee"]
+/// Scripts in these folders usually run in a browser.
+priv const UI_FOLDERS: [str; 30] = [
+    "components", "component", "pages", "views", "layouts", "layout", "screens", "widgets", "public", "static", "assets", "client", "frontend", "front-end",
+    "web", "webapp", "www", "ui", "templates", "theme", "themes", "styles", "stories", "javascript", "javascripts", "browser", "composables", "hooks", "stores", "css",
+]
+priv const WORD_FOLDERS: [str; 6] = ["locales", "locale", "i18n", "lang", "translations", "messages"]
+priv const WORD_TYPES: [str; 6] = [".json", ".yml", ".yaml", ".po", ".php", ".properties"]
+priv const TEST_FOLDERS: [str; 13] = ["test", "tests", "__tests__", "spec", "specs", "e2e", "cypress", "fixtures", "testdata", "__snapshots__", "__mocks__", "node_modules", ".github"]
+
+priv fn ends_with_any(s: str, ends: [str]) -> bool {
+    for e in ends {
+        if s.ends_with(e) { return true }
+    }
+    false
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Seen {
+    /// A user can see this file.
+    Yes
+    /// A script. A user sees its work only if a page loads it.
+    Maybe
+    No
+}
+
+/// Decides from the path alone if a change of a file can change what a user sees in a browser.
+pub fn seen_of(path: str) -> Seen {
+    let p = path.ascii_lower_str()
+    let folders = p.split("/")
+    let file = folders[folders.len() - 1].clone()
+    folders.truncate(folders.len() - 1)
+    for f in folders {
+        if is_any(f, TEST_FOLDERS) { return .No }
+    }
+    if file.contains(".test.") || file.contains(".spec.") || file.contains("_test.") || file.contains(".d.ts") { return .No }
+    if ends_with_any(file, SEEN_TYPES) || file.starts_with("tailwind.config.") { return .Yes }
+    if ends_with_any(file, WORD_TYPES) && folders.any({ f => is_any(f, WORD_FOLDERS) }) { return .Yes }
+    if !ends_with_any(file, SCRIPT_TYPES) || file.contains(".config.") { return .No }
+    if folders.any({ f => is_any(f, UI_FOLDERS) }) { .Yes } else { .Maybe }
+}
+
+// The pictures
+
+priv const PNG_START: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+/// The browser writes only these parts. A part with text or with unknown data is refused.
+priv const PNG_EXTRA: [str; 5] = ["sRGB", "gAMA", "cHRM", "pHYs", "sBIT"]
+
+/// Reads 4 bytes. The caller knows that they are there.
+priv fn u32_at(d: [u8], at: u64) -> u64 { (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64() }
+
+/// True if `d` is one complete picture as the browser writes it, with no other data in it.
+pub fn is_png(d: [u8]) -> bool {
+    if d.len() < 57 || d.len() > MAX_PNG { return false }
+    for i in 0..8 {
+        if d[i] != PNG_START[i] { return false }
+    }
+    let at: u64 = 8
+    let parts: u64 = 0
+    let last = ""
+    let pixels = false
+    while last != "IEND" {
+        if d.len() - at < 12 { return false }
+        let len = u32_at(d, at)
+        if len > d.len() - at - 12 { return false }
+        let kind = std.text.from_utf8_lossy(d[at + 4..at + 8])
+        if std.hash.crc32(d[at + 4..at + 8 + len]).to_u64() != u32_at(d, at + 8 + len) { return false }
+        if (parts == 0) != (kind == "IHDR") { return false }
+        match kind.clone() {
+            "IHDR" => if len != 13 || !is_header(d[at + 8..at + 21]) { return false }
+            "IDAT" => {
+                if pixels && last != "IDAT" { return false }
+                pixels = true
+            }
+            "IEND" => if len != 0 || !pixels { return false }
+            _ => if pixels || len > 64 || !is_any(kind, PNG_EXTRA) { return false }
+        }
+        last = kind
+        parts += 1
+        at += len + 12
+    }
+    at == d.len()
+}
+
+/// 8 bits for each color, with or without alpha, and a size that a browser can show.
+priv fn is_header(h: [u8]) -> bool {
+    let (w, tall) = (u32_at(h, 0), u32_at(h, 4))
+    w > 0 && w <= MAX_PNG_WIDTH && tall > 0 && tall <= MAX_PNG_HEIGHT && h[8] == 8 && (h[9] == 2 || h[9] == 6) && h[10] == 0 && h[11] == 0 && h[12] == 0
+}
+
+/// True for a file name that Abduct gives to a picture, such as `1-2-after.png`.
+pub fn is_shot_name(name: str) -> bool {
+    let parts = name.split("-")
+    if name.len() > 30 || parts.len() != 3 || !is_any(parts[2], ["before.png", "after.png"]) { return false }
+    for n in 0..2 {
+        if parts[n] == "" { return false }
+        for i in 0..parts[n].len() {
+            if !std.text.is_ascii_digit(parts[n].byte(i)) { return false }
+        }
+    }
+    true
+}
+
+/// True for the name of a picture in the container. It goes into a path there.
+pub fn is_view_name(name: str) -> bool {
+    if name == "" || name.len() > 40 || name.starts_with("-") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || std.text.is_ascii_digit(c) || c == '-') { return false }
+    }
+    true
+}
+
+// The text on GitHub
+
+/// Characters that mean something in Markdown, in a table, in HTML or in a formula.
+priv const SPECIAL: str = "\\`*_{}[]<>#|~!&$"
+
+/// Text from the model as one cell of a table. It cannot make a link, name a person or name an issue.
+pub fn cell_text(text: str) -> str {
+    let out = ""
+    for c in plain_line(text, 300).replace("://", ": //").replace("www.", "www .").chars() {
+        if c < 128 && SPECIAL.contains(one_char(c)) { out.push("\\") }
+        out.push_scalar(c)
+        if c == '@' || c == '#' { out.push("\u{200b}") }
+    }
+    out
+}
+
+priv fn one_char(c: u32) -> str {
+    let out = ""
+    out.push_scalar(c)
+    out
+}
+
+/// The text for a person who cannot see the picture. It has no special characters.
+priv fn alt_text(text: str) -> str {
+    let out = ""
+    for c in short_title(text).chars() {
+        if c == '@' || c == '(' || c == ')' || (c < 128 && SPECIAL.contains(one_char(c))) { out.push(" ") } else { out.push_scalar(c) }
+    }
+    one_line(out)
+}
+
+/// The folder of the pictures, from the folder of the text.
+pub const SHOTS_DIR: str = "./shots/"
+
+priv fn picture(when: str, caption: str, file: str) -> str { "![$when: ${alt_text(caption)}]($SHOTS_DIR$file)" }
+
+pub const SECTION_END: str = "<!-- /abduct:shots -->"
+
+/// The files that the text needs.
+pub fn Shots.files(s: Shots) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.note != "" { return out }
+    for v in s.views {
+        if v.same { continue }
+        for f in [v.before.clone(), v.after.clone()] {
+            if f != "" { out.push(f.clone()) }
+        }
+    }
+    out
+}
+
+/// The start of the section on GitHub. Abduct finds its own text again with it.
+priv fn section_start(mark: str) -> str { "<!-- abduct:shots $mark -->" }
+
+/// The section with the table, or with the sentence, or "".
+pub fn Shots.section(s: Shots) -> str {
+    let same = std.text.join([cell_text(v.caption) for v in s.views if v.same], ", ")
+    let body = if s.note != "" {
+        "${s.note}\n"
+    } else if s.views.is_empty() {
+        return ""
+    } else if s.files().is_empty() {
+        "No screenshots: these views look the same before and after the change: $same.\n"
+    } else {
+        let t = "| View | Before | After |\n|---|---|---|\n"
+        for v in s.views {
+            if v.same { continue }
+            let before = if v.before != "" { picture("Before", v.caption, v.before) } else if v.fresh { "New" } else { "No picture" }
+            let after = if v.after != "" { picture("After", v.caption, v.after) } else { "No picture" }
+            t.push("| ${cell_text(v.caption)} | $before | $after |\n")
+        }
+        if same != "" { t.push("\nThese views look the same before and after the change: $same.\n") }
+        t
+    }
+    "${section_start(s.mark)}\n**Screenshots**\n\n$body$SECTION_END\n"
+}
+
+/// `text` with a new section in the place of the old one. `.None` if a person removed the old one.
+pub fn with_section(text: str, mark: str, section: str) -> Option<str> {
+    let from = text.find(section_start(mark)) catch { NotFound { .. } => return .None }
+    let to = text.find_from(SECTION_END, from) catch { NotFound { .. } => return .None }
+    .Some("${text[..from]}${section.trim()}${text[to + SECTION_END.len()..]}")
+}
+
+pub fn has_section(text: str, mark: str) -> bool { mark != "" && text.contains(section_start(mark)) }
+
+/// True if a picture in the text on GitHub is still a file name of this computer.
+pub fn has_local(text: str) -> bool { text.contains("]($SHOTS_DIR") }
+
+priv const NOT_UPLOADED: str = "Not uploaded"
+
+/// Puts words in the place of each picture that is not on GitHub.
+pub fn without_local(text: str) -> str {
+    let out = text.clone()
+    loop {
+        let at = out.find("]($SHOTS_DIR") catch { NotFound { .. } => return out }
+        let from = out[..at].clone().rfind("![") catch { NotFound { .. } => at }
+        let to = out.find_from(")", at) catch { NotFound { .. } => out.len() - 1 }
+        out = "${out[..from]}$NOT_UPLOADED${out[to + 1..]}"
+    }
+}
+
+// The last call of the agent
+
+/// A call of the agent that takes the screenshots.
+@derive(std.Eq, std.Show)
+pub enum ShotsCall {
+    /// `Bash` or `Read`.
+    Look { tool: Tool }
+    /// Nothing changed that a user sees.
+    Nothing
+    /// The agent cannot take pictures.
+    Cannot { why: str }
+    /// Each view has the name of its picture and its caption.
+    Finish { script: str, views: Vec<(str, str)> }
+}
+
+pub const MAX_SCRIPT: u64 = 60_000
+
+pub fn ShotsCall.of(call: Call) -> ShotsCall fails { BadCall } {
+    if call.name == "bash" || call.name == "read" { return .Look { tool: Tool.of(call)? } }
+    if call.name != "finish" { fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read or finish." } }
+    let bad = BadCall { message: "The arguments must be a JSON object with visible (true or false), script (a string) and views (a list of objects with name and caption)." }
+    let v = std.json.Value.parse(call.args) catch { std.json.Bad { .. } => fail bad }
+    let .Some(seen) = v.get_view("visible") else { fail bad }
+    let .Some(visible) = seen.as_bool() else { fail bad }
+    if !visible { return .Nothing }
+    let script = str_at(v, "script")
+    let why = plain_line(str_at(v, "why"), 200)
+    let views: Vec<(str, str)> = []
+    if v.get_view("views") is .Some(list) {
+        for i in 0..std.num.min(list.len(), MAX_VIEWS) {
+            let .Some(x) = list.at_view(i) else { continue }
+            let name = str_at(x, "name")
+            if !is_view_name(name) { fail BadCall { message: "The name of a view must be the NAME that you gave to shot: a-z, 0-9 and -." } }
+            if views.any({ o => o.0 == name }) { continue }
+            let caption = short_title(str_at(x, "caption"))
+            views.push((name.clone(), if caption == "" { name.clone() } else { caption }))
+        }
+    }
+    if views.is_empty() && why != "" { return .Cannot { why } }
+    if views.is_empty() || script.trim() == "" { fail BadCall { message: "Give the script and at least one view. If it is not possible to take pictures, give why." } }
+    if script.len() > MAX_SCRIPT || script.contains("\0") { fail BadCall { message: "The script is too long or has a NUL character." } }
+    .Finish { script, views }
+}

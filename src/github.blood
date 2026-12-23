@@ -202,28 +202,69 @@ priv fn url_in(text: str) -> str {
 }
 
 /// The URL of an open PR from `branch`, or "".
-pub fn find_pr(cfg: Config, job: Job, branch: str) -> str needs { Rig } fails { Halt } {
-    try {
-        let v = gh_json(cfg, job.id, ["pr", "list", "--repo", job.repo.clone(), "--head", branch.clone(), "--state", "open", "--json", "url"])?
-        let .Some(first) = v.at_view(0) else { return "" }
-        str_at(first, "url")
-    } catch {
-        GhError { .. } => ""
-        _ => ?
-    }
+pub fn find_pr(cfg: Config, job: Job, branch: str) -> str needs { Rig } fails { Halt, GhError } {
+    let v = gh_json(cfg, job.id, ["pr", "list", "--repo", job.repo.clone(), "--head", branch.clone(), "--state", "open", "--json", "url"])?
+    let .Some(first) = v.at_view(0) else { return "" }
+    str_at(first, "url")
 }
 
-/// Opens a draft PR and gives its URL.
-pub fn open_pr(cfg: Config, job: Job, base: str, branch: str, title: str, body_file: str) -> str needs { Rig } fails { Halt, GhError } {
-    let r = gh(cfg, job.id, ["pr", "create", "--draft", "--repo", job.repo.clone(), "--base", base.clone(), "--head", branch.clone(), "--title", title.clone(), "--body-file", body_file.clone()])?
+/// The arguments that send a text and its pictures. `gh` puts the uploaded pictures in the text. The
+/// text and the folder of the pictures are in the folder of the job, where `gh` runs.
+pub fn body_args(args: [str], files: [str]) -> Vec<str> {
+    let a = args.to_vec()
+    for x in ["--body-file", "pr.md"] { a.push(x.clone()) }
+    for f in files {
+        a.push("--attach")
+        a.push("$SHOTS_DIR$f")
+    }
+    a
+}
+
+/// Sends `pr.md` of the job with the pictures `files`.
+priv fn send_body(cfg: Config, job: Job, args: [str], files: [str]) -> Ran needs { Rig } fails { Halt } {
+    let argv: Vec<str> = [cfg.gh.clone()]
+    for a in body_args(args, files) { argv.push(a.clone()) }
+    run(Run { argv, job: job.id.clone(), cwd: cfg.job_dir(job.id), timeout_ms: 90_000 + 20_000 * files.len() })?
+}
+
+/// Opens a draft PR and gives its URL. With pictures, `gh` can open the PR and still fail. Then the
+/// result is the URL too, and the caller must look at the text.
+pub fn open_pr(cfg: Config, job: Job, base: str, branch: str, title: str, files: [str]) -> str needs { Rig } fails { Halt, GhError } {
+    let r = send_body(cfg, job, ["pr", "create", "--draft", "--repo", job.repo.clone(), "--base", base.clone(), "--head", branch.clone(), "--title", title.clone()], files)?
     let url = url_in(r.text())
-    if !r.ok() || url == "" { fail GhError { why: r.trouble() } }
+    if url == "" || (!r.ok() && files.is_empty()) { fail GhError { why: r.trouble() } }
     url
 }
 
-pub fn comment_pr(cfg: Config, job: Job, body_file: str) needs { Rig } fails { Halt, GhError } {
-    let r = gh(cfg, job.id, ["pr", "comment", "${job.number}", "--repo", job.repo.clone(), "--body-file", body_file.clone()])?
+pub fn comment_pr(cfg: Config, job: Job, files: [str]) needs { Rig } fails { Halt, GhError } {
+    let r = send_body(cfg, job, ["pr", "comment", "${job.number}", "--repo", job.repo.clone()], files)?
     if !r.ok() { fail GhError { why: r.trouble() } }
+}
+
+/// The text of Abduct on GitHub: the description of its PR, or its comment on a PR of a person. The
+/// result is "" if the text does not have the section `mark`.
+pub fn read_text(cfg: Config, job: Job, url: str, mark: str) -> str needs { Rig } fails { Halt, GhError } {
+    let field = if job.kind == "pr" { "comments" } else { "body" }
+    let v = gh_json(cfg, job.id, ["pr", "view", url.clone(), "--json", field])?
+    let text = if job.kind == "pr" { last_own_comment(v) } else { str_at(v, "body") }
+    if has_section(text, mark) { text } else { "" }
+}
+
+/// `gh` can change only the last comment of the user, so an older one does not count.
+priv fn last_own_comment(v: std.json.Value) -> str {
+    let out = ""
+    if v.get_view("comments") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(c) && bool_at(c, "viewerDidAuthor") { out = str_at(c, "body") }
+        }
+    }
+    out
+}
+
+/// Replaces the text of Abduct on GitHub with `pr.md`. The caller used `read_text` just before.
+pub fn replace_text(cfg: Config, job: Job, url: str, files: [str]) -> Ran needs { Rig } fails { Halt } {
+    let args: Vec<str> = if job.kind == "pr" { ["pr", "comment", url.clone(), "--edit-last"] } else { ["pr", "edit", url.clone()] }
+    send_body(cfg, job, args, files)?
 }
 
 /// The title of a job that waits in the queue, or "".

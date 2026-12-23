@@ -1,6 +1,6 @@
 """End-to-end tests. Each test starts the real program with a fake `gh`, a mock model and a local remote."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import http.client, json, os, shutil, signal, socket, stat, subprocess, sys, tempfile, threading, time, traceback
+import http.client, json, os, shutil, signal, socket, stat, subprocess, sys, tempfile, threading, time, traceback, zlib
 
 sys.dont_write_bytecode = True
 from mock_model import MockModel, call, say
@@ -1028,6 +1028,305 @@ def test_hostile(t):
     app.until(job, "done")
     assert "Abduct cannot use your change" in last(app.model.work()[2])
     assert app.pushed()[1] == ["calc.py"] and not os.path.exists("/tmp/owned")
+
+
+PAGE = """<!doctype html>
+<meta charset="utf-8"><title>Shop</title><link rel="stylesheet" href="style.css">
+<h1>Tea shop</h1>
+<p>Green tea, 4.50 EUR</p>
+<button onclick="document.querySelector('dialog').show()">Buy</button>
+<dialog><p>Thank you! 🍵 日本茶</p></dialog>
+"""
+STYLE = "body { font: 18px/1.5 sans-serif; margin: 48px; color: #222 }\nbutton { padding: 8px 20px }\n"
+SITE = {"site/index.html": PAGE, "site/style.css": STYLE, "site/terms.html": "<!doctype html><title>Terms</title><h1>Terms</h1>"}
+RED = call("edit", path="site/style.css", old="padding: 8px 20px", new="padding: 12px 28px; border: 0; border-radius: 8px; background: #0a7d4f; color: white; font-size: 18px")
+ABOUT = call("edit", path="site/about.html", old="", new='<!doctype html><title>About</title><link rel="stylesheet" href="style.css"><h1>About us</h1><p>We sell tea.</p>')
+SCRIPT = """(cd site && python3 -m http.server 8000 >/dev/null 2>&1) &
+shot http://localhost:8000/ home
+shot http://localhost:8000/ thanks --width 390 --click button --wait dialog
+shot http://localhost:8000/about.html about
+shot http://localhost:8000/terms.html terms
+"""
+VIEWS = [{"name": "home", "caption": "Start page | @bob"}, {"name": "thanks", "caption": "Dialog on a phone"}, {"name": "about", "caption": "About us"}, {"name": "terms", "caption": "Terms"}]
+
+
+def finish(script=SCRIPT, views=VIEWS):
+    return say(call("finish", visible=True, script=script, views=views))
+
+
+def shots_row(text, name):
+    return [c.strip() for c in next(l for l in text.splitlines() if l.startswith(f"| {name}")).replace("\\|", "/").split("|")[2:4]]
+
+
+def pixels(png):
+    """The size and the raw pixels of a picture."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    at, data = 8, b""
+    while at < len(png):
+        n = int.from_bytes(png[at:at + 4], "big")
+        if png[at + 4:at + 8] == b"IDAT":
+            data += png[at + 8:at + 8 + n]
+        at += n + 12
+    return (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")), zlib.decompress(data)
+
+
+def test_shots(t):
+    """A change of a web page: the PR has a table with real pictures from before and after the change."""
+    seen = {}
+
+    def shots(n, body):
+        if n == 0:
+            return say(call("bash", title="Tries the script", command=SCRIPT + "touch site/junk.txt; env; ls /sys/class/net; git diff HEAD --stat"))
+        if n == 1:
+            seen["try"] = last(body)
+            return finish("echo no server\nshot http://localhost:8000/ home")
+        seen["again"] = last(body)
+        return finish()
+    app = t.app(script(say(RED, ABOUT), say(DONE)), files=SITE)
+    app.model.shots = shots
+    job = app.drop()
+    app.until(job, "done", 180)
+    first = app.model.shot()[0]
+    assert "+    " not in first["messages"][0]["content"] and "<diff>" in last(first) and "border-radius" in last(first) and "Correct the sum" not in last(first), last(first)
+    assert 'home: ok, "Shop"' in seen["try"] and "日本茶" in seen["try"] and "2 files changed" in seen["try"] and KEY not in seen["try"], seen["try"]
+    assert "no good picture: home, thanks, about, terms" in seen["again"] and "ERR_CONNECTION_REFUSED" in seen["again"], seen["again"]
+
+    [pr] = app.writes()
+    body = pr["body"]
+    assert pr["args"].count("--attach") == 5 and "](./" not in body and "@bob" not in body, body
+    assert "| View | Before | After |" in body and body.index("Screenshots") < body.index("**Checks**") and "Fixes #7" in body, body
+    assert shots_row(body, "About us")[0] == "New" and "same before and after the change: Terms." in body and "| Terms" not in body, body
+    pictures = {}
+    for name in ("Start page", "Dialog on a phone"):
+        pictures[name] = [pixels(open(f"{app.dir}/gh/assets/{c.split('/')[-1].rstrip(')')}.png", "rb").read()) for c in shots_row(body, name)]
+        assert pictures[name][0] != pictures[name][1], name
+    assert pictures["Start page"][0][0] == (2560, 1600) and pictures["Dialog on a phone"][1][0] == (780, 1600), pictures["Start page"][0][0]
+    assert sorted(app.pushed()[1]) == ["site/about.html", "site/style.css"]
+
+    [event] = app.seen("shots")
+    assert [(v["caption"], v["fresh"], v["same"]) for v in event["views"]] == [("Start page | @bob", False, False), ("Dialog on a phone", False, False), ("About us", True, False), ("Terms", False, True)], event
+    path = f"/api/jobs/{job}/shots/"
+    status, head, png = app.ask("GET", path + event["views"][0]["after"])
+    assert status == 200 and head["Content-Type"] == "image/png" and head["X-Content-Type-Options"] == "nosniff" and pixels(png) == pictures["Start page"][1]
+    assert app.ask("GET", path + event["views"][0]["after"], cookie=False)[0] == 403
+    for bad_name in ("9-9-after.png", "../job.json", "..%2fjob.json", "%2e%2e/patch.diff", "1-1-after.png/", "shots.sh", ""):
+        assert app.ask("GET", path + bad_name)[0] in (400, 404), bad_name
+    assert any(e["value"]["now"] == "Takes the screenshots" and e["value"]["stage"] == "ship" for e in app.seen("job"))
+    app.nothing_left()
+    app.no_key_leaks()
+    if os.environ.get("E2E_KEEP"):
+        shutil.copytree(app.dir, os.environ["E2E_KEEP"], dirs_exist_ok=True, symlinks=True)
+
+
+def test_shots_none(t):
+    """No model call if no file can be visible, or if ABDUCT_SHOTS is off. The agent can also say that nothing visible changed."""
+    app = t.app(script(say(FIX), say(DONE)), files=SITE)
+    app.until(app.drop(), "done")
+    assert not app.model.shot() and "creenshot" not in app.writes()[0]["body"]
+    app.stop()
+    for env, count in (({"ABDUCT_SHOTS": "off"}, 0), ({}, 1)):
+        app = t.app(script(say(RED), say(DONE)), files=SITE, env=env)
+        app.until(app.drop(), "done")
+        assert len(app.model.shot()) == count and "creenshot" not in app.writes()[0]["body"], count
+        app.nothing_left()
+        app.stop()
+
+
+def test_shots_limits(t):
+    """The agent fails or reaches a limit. The PR still opens, with one sentence. No card opens."""
+    much = {"prompt_tokens": 1000, "completion_tokens": 90_000, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
+    look = lambda n: say(call("bash", title="Looks", command=f"echo {n}"))
+    cases = {
+        "its cost limit": ({}, lambda n, body: {**look(n), "usage": much}, 1),
+        "its time limit": ({"ABDUCT_SHOTS_MS": "3000"}, lambda n, body: {**say(text="Hm"), "hang": True}, 1),
+        "25 steps": ({}, lambda n, body: look(n), 25),
+        "gave no script": ({}, lambda n, body: say(text="It is good."), 3),
+        "did not answer": ({}, lambda n, body: 402, 1),
+        "gave no pictures": ({}, lambda n, body: finish(f"echo {n}; exit 1"), 3),
+        "It needs \\<a\\> key.": ({}, lambda n, body: say(call("finish", visible=True, why="It needs <a>\nkey")), 1),
+    }
+    for want, (env, shots, count) in cases.items():
+        app = t.app(script(say(RED), say(DONE)), env=env, files=SITE)
+        app.model.shots = shots
+        job = app.drop()
+        app.until(job, "done")
+        [pr] = app.writes()
+        assert len(app.model.shot()) == count, (want, len(app.model.shot()))
+        assert f"No screenshots: " in pr["body"] and want in pr["body"] and "--attach" not in pr["args"] and "|---" not in pr["body"], pr["body"]
+        assert not app.seen("card") and [e for e in app.seen("note") if "No screenshots" in e["text"]]
+        app.nothing_left()
+        app.stop()
+
+
+ONE = """(cd site && python3 -m http.server 8000 >/dev/null 2>&1) &
+shot http://localhost:8000/ home
+"""
+
+
+def test_shots_upload(t):
+    """The upload fails: the PR opens one time, with no broken picture and with one sentence."""
+    for mode, count, want in (("old", 1, "needs gh 2.104"), (["png"], 1, "did not accept the pictures"), (["after"], 2, "did not accept all screenshots"), ("lost", 1, "")):
+        app = t.app(script(say(RED), say(DONE)), files=SITE, attach=mode)
+        app.model.shots = lambda n, body: finish(ONE, VIEWS[:1])
+        job = app.drop()
+        app.until(job, "done", 120)
+        writes = app.writes()
+        body = writes[-1]["body"]
+        assert len(writes) == count and [w["args"][1] for w in writes] == ["create", "edit"][:count], (mode, [w["args"] for w in writes])
+        assert want in body and "](./" not in body and "Fixes #7" in body and "**Checks**" in body, (mode, body)
+        assert ("|---" in body) == (mode in (["after"], "lost")), (mode, body)
+        if mode == ["after"]:
+            assert shots_row(body, "Start page")[1] == "Not uploaded" and "assets/1)" in shots_row(body, "Start page")[0], body
+        assert app.job(job)["pr_url"].endswith("/99") and (not want or app.seen("note")), mode
+        app.stop()
+
+
+def test_shots_hostile(t):
+    """Files in the container that are not pictures of a browser do not come out. Captions stay text."""
+    evil = r"""
+mkdir -p /tmp/shots; cd /tmp/shots
+ln -s /etc/passwd a.png
+python3 - <<'E'
+import struct, zlib
+part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+png = lambda w, h, *more: b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + b"".join(more) + part(b"IDAT", zlib.compress(b"\0" * 7)) + part(b"IEND", b"")
+open("b.png", "wb").write(png(2, 1) + b"\0" * 9_000_000)
+open("c.png", "wb").write(b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>" * 9)
+open("d.png", "wb").write(png(2, 1, part(b"tEXt", b"Comment\0<script>")))
+open("e.png", "wb").write(png(60000, 60000))
+open("ok.png", "wb").write(png(2, 1))
+E
+mkfifo f.png
+"""
+    names = [{"name": n, "caption": n} for n in "abcde"] + [{"name": "ok", "caption": "Good](http://evil.example) <img src=x onerror=1> | @bob `x`\n| a"}]
+    app = t.app(script(say(RED), say(DONE)), files=SITE)
+    app.model.shots = lambda n, body: finish(evil, names) if n else say(call("finish", visible=True, script="x", views=[{"name": "../x", "caption": "x"}]))
+    job = app.drop()
+    app.until(job, "done", 120)
+    [event] = app.seen("shots")
+    assert len(event["views"]) == 1 and event["views"][0]["same"], event
+    assert os.listdir(f"{app.home}/jobs/{job}/shots") and all(os.path.getsize(f"{app.home}/jobs/{job}/shots/{n}") < 200 for n in os.listdir(f"{app.home}/jobs/{job}/shots"))
+    body = app.writes()[0]["body"]
+    line = next(l for l in body.splitlines() if "No screenshots" in l)
+    assert r"Good\](http: //evil.example) \<img src=x onerror=1\> \| @" in line and "@bob" not in body, body
+    assert app.pushed()[1] == ["site/style.css"]
+    app.nothing_left()
+
+
+GREY = call("edit", path="site/style.css", old="#0a7d4f", new="#555")
+
+
+def test_shots_pr(t):
+    """A PR link: the table is in the one comment. A CI repair changes that comment, and no model works for it."""
+    app = t.app(script(say(RED), say(DONE), say(GREY), say(DONE)), files=SITE, ci=[[bad()], [GOOD]])
+    app.model.shots = lambda n, body: finish(ONE, VIEWS[:1])
+    app.until(app.drop("https://github.com/acme/calc/pull/8"), "done", 180)
+    first, second = app.writes()
+    assert first["args"][:3] == ["pr", "comment", "8"] and "assets/2)" in shots_row(first["body"], "Start page")[1], first
+    assert second["args"][:2] == ["pr", "comment"] and "--edit-last" in second["args"] and len(app.model.shot()) == 1
+    assert shots_row(second["body"], "Start page") != shots_row(first["body"], "Start page") and second["body"].count("| Start page") == 1 and "](./" not in second["body"], second["body"]
+    old, new = (open(f"{app.dir}/gh/assets/{n}.png", "rb").read() for n in (2, 4))
+    assert pixels(old) != pixels(new) and len(app.seen("shots")) == 2
+
+
+def test_shots_ci(t):
+    """A CI repair changes only the section in the description. A text that a person changed stays. A repair with the same pictures changes nothing."""
+    for case in ("new", "same", "person"):
+        app = t.app(script(say(RED), say(DONE), say(GREY if case != "same" else more(1)), say(DONE)), files=SITE, ci=[[RUNS]])
+        app.model.shots = lambda n, body: finish(ONE, VIEWS[:1])
+        job = app.drop()
+        app.until(job, "watching", 120)
+        body = app.writes()[0]["body"]
+        app.github(ci=[[bad()], [GOOD]], bodies={"99": "By hand" if case == "person" else f"By hand\n{body}\nBye"})
+        app.until(job, "done", 120)
+        writes = app.writes()
+        assert len(writes) == (2 if case == "new" else 1), (case, len(writes))
+        if case == "new":
+            text = writes[1]["body"]
+            assert writes[1]["args"][:2] == ["pr", "edit"] and text.startswith("By hand\n") and text.endswith("\nBye") and "**Checks**" in text and "assets/4)" in text and "assets/2)" not in text, text
+        assert bool([e for e in app.seen("note") if "a person changed the text" in e["text"]]) == (case == "person")
+        app.stop()
+
+
+def test_shots_restart(t):
+    """The program is killed, or crashes, during the screenshots. The job continues. Stop works."""
+    def shots(n, body):
+        if n == 0:
+            return say(call("bash", title="Writes a file", command="echo kept > /tmp/note"))
+        if hang:
+            return {**say(text="wait"), "hang": True}
+        return finish(ONE, VIEWS[:1])
+    waits = lambda app: wait(lambda: len(app.model.shot()) > 1 and app.model.shot()[-1]["messages"][-1]["role"] == "tool" and app.seen("delta", channel="say"), "the second turn")
+    for how in ("kill", "lost", "crash", "stop"):
+        hang = True
+        app = t.app(script(say(RED), say(DONE)), files=SITE)
+        app.model.shots = shots
+        job = app.drop()
+        waits(app)
+        if how == "stop":
+            app.post("/api/stop", job=job)
+            app.until(job, "stopped", 5)
+            assert not app.writes()
+        elif how == "crash":
+            old = app.child()
+            os.kill(old, signal.SIGSEGV)
+            wait(lambda: app.child() not in (None, old), "the app runs again", 10)
+            time.sleep(1)
+            app.until(job, "done")
+            assert "Abduct crashed when it took them" in app.writes()[0]["body"] and len(app.model.shot()) == 2
+        else:
+            app.kill()
+            if how == "lost":
+                sh("podman", "rm", "-f", "-t", "0", next(c for c in app.containers() if c.endswith("-shots")))
+            hang = False
+            app.start()
+            app.until(job, "done")
+            assert [len(r["messages"]) for r in app.model.shot()] == ([2, 4, 4] if how == "kill" else [2, 4, 2, 4])
+            assert "assets/2)" in app.writes()[0]["body"] and len(app.writes()) == 1
+        app.nothing_left()
+        app.stop()
+
+
+def test_shots_vite(t):
+    """An app with a bundler: React and Vite. This test downloads packages in the setup step."""
+    package = {"name": "tasks", "version": "1.0.0", "private": True, "type": "module", "scripts": {"dev": "vite", "build": "vite build"},
+               "dependencies": {"react": "^19", "react-dom": "^19"}, "devDependencies": {"vite": "^7", "@vitejs/plugin-react": "^5"}}
+    app_js = """import { useState } from "react";
+import "./app.css";
+
+const START = ["Write the report", "Call Anna", "Water the plants"];
+
+export default function App() {
+  const [done, setDone] = useState([]);
+  return (
+    <main>
+      <h1>My tasks</h1>
+      <ul>
+        {START.map((t) => (
+          <li key={t}>
+            <label><input type="checkbox" onChange={() => setDone([...done, t])} /> {t}</label>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+"""
+    files = {"package.json": json.dumps(package), "vite.config.js": 'import react from "@vitejs/plugin-react";\nexport default { plugins: [react()] };\n',
+             "index.html": '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tasks</title></head><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>\n',
+             "src/main.jsx": 'import { createRoot } from "react-dom/client";\nimport App from "./App.jsx";\ncreateRoot(document.getElementById("root")).render(<App />);\n',
+             "src/App.jsx": app_js, "src/app.css": "body { background: #f4f1ea; font: 18px/1.6 sans-serif; color: #2b2b2b }\nmain { max-width: 520px; margin: 64px auto; padding: 24px 32px; background: white; border-radius: 12px }\nul { list-style: none; padding: 0 }\n"}
+    change = call("edit", path="src/App.jsx", old="      <ul>\n", new="      <progress max={START.length} value={done.length} />\n      <p className=\"count\">{done.length} of {START.length} tasks are done</p>\n      <ul>\n")
+    style = call("bash", command="printf 'progress { width: 100%%; accent-color: #0a7d4f }\n.count { color: #0a7d4f; font-weight: 600 }\n' >> src/app.css")
+    run = "npx vite --port 5173 >/tmp/server.log 2>&1 &\nshot http://localhost:5173/ tasks\nshot http://localhost:5173/ checked --click 'text=Call Anna' --only main\n"
+    app = t.app(script(say(change, style), say(DONE)), files=files)
+    app.model.shots = lambda n, body: finish(run, [{"name": "tasks", "caption": "List of tasks"}, {"name": "checked", "caption": "One task is done"}])
+    app.until(app.drop(), "done", 240)
+    body = app.writes()[0]["body"]
+    assert body.count("user-attachments") == 4 and "No picture" not in body, body
+    assert app.pushed()[1] == ["src/App.jsx", "src/app.css"]
+    if os.environ.get("E2E_KEEP"):
+        shutil.copytree(app.dir, os.environ["E2E_KEEP"] + "-vite", dirs_exist_ok=True, symlinks=True)
 
 
 class Case:

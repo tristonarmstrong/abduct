@@ -25,6 +25,12 @@ priv struct EditBody { call: str, path: str, added: u64, removed: u64, patch: st
 @derive(std.Json)
 priv struct CheckBody { r#where: str, name: str, command: str, status: str, ms: u64, tail: str }
 
+@derive(std.Json)
+priv struct ShotBody { caption: str, before: str, after: str, fresh: bool, same: bool }
+
+@derive(std.Json)
+priv struct ShotsBody { views: Vec<ShotBody> }
+
 priv const TAIL: u64 = 2048
 pub const MAX_EVENT_PATCH: u64 = 16_000
 
@@ -59,6 +65,12 @@ pub fn tell_edit(job: str, call: str, path: str, d: LineDiff) needs { Desk } {
 /// `place` is `box` for a check in a container and `ci` for a check on GitHub.
 pub fn tell_check(job: str, place: str, step: Step, status: str, ms: u64, output: str) needs { Desk } {
     Desk.emit(job, "check", std.json.encode(CheckBody { r#where: place.clone(), name: step.name.clone(), command: step.command.clone(), status: status.clone(), ms, tail: last_part(output, TAIL) }), true)
+}
+
+/// The pictures of the change. A file name goes to `/api/jobs/<id>/shots/<file>`.
+pub fn tell_shots(job: str, s: Shots) needs { Desk } {
+    let views = [ShotBody { caption: v.caption.clone(), before: v.before.clone(), after: v.after.clone(), fresh: v.fresh, same: v.same } for v in s.views]
+    Desk.emit(job, "shots", std.json.encode(ShotsBody { views }), true)
 }
 
 /// Collects small parts of text, and sends them together. A part never ends inside a character.

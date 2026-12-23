@@ -58,6 +58,8 @@ pub struct Leash {
     pub ms: u64
     /// `cost_usd` of the job must stay below this.
     pub cost: f64
+    /// If DeepSeek does not answer, a card opens. Without cards, the result has `late`.
+    pub cards: bool = true
 }
 
 /// One request, with no retry.
@@ -121,6 +123,8 @@ priv fn wait_for_key(mut rec: Rec, body: str) needs { Rig } fails { Halt } {
 /// when the answer is not useful, and it opens a card when only the user can help. With empty `tools`
 /// the answer is JSON text. At the end of the `leash`, the result has `late`.
 pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str, leash: Option<Leash>) -> Reply needs { Rig } fails { Halt } {
+    let cards = if leash is .Some(l) { l.cards } else { true }
+    if Desk.key() == "" && !cards { return Reply { late: true } }
     if Desk.key() == "" { wait_for_key(mut rec, "Paste a key from platform.deepseek.com. The key stays on this computer.")? }
     let body_file = "${Desk.config().job_dir(rec.job.id)}/request.json"
     let body = request_body(model, t, lines, tools)
@@ -150,6 +154,7 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
             Desk.save(rec)
             continue
         }
+        if !cards && (verdict is .BadKey || verdict is .NoBalance || verdict is .Refused) { return Reply { late: true } }
         match verdict {
             .Good => return reply
             .BadKey => wait_for_key(mut rec, "DeepSeek did not accept the key. Paste a different key from platform.deepseek.com.")?
@@ -169,6 +174,7 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
             }
         }
     }
+    if !cards { return Reply { late: true } }
     ask_user(mut rec, Card {
         kind: "trouble", title: "DeepSeek does not answer correctly", body: "Abduct tried again and it did not help.",
         evidence: last_part(trouble, 1500), options: [option("again", "Try again"), option("stop", "Stop the job")],

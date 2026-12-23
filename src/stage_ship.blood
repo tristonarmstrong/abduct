@@ -6,7 +6,8 @@ priv fn quiet(s: str) -> str { s.replace("@", "@\u{200b}") }
 
 /// The text of the PR, or of the comment on an existing PR. Abduct writes it, not the model.
 pub fn pr_text(r: Rec) -> str {
-    let out = "${quiet(r.summary)}\n\n**Checks**\n\n"
+    let shots = r.shots.section()
+    let out = "${quiet(r.summary)}\n\n$shots${if shots == "" { "" } else { "\n" }}**Checks**\n\n"
     if r.checks.is_empty() { out.push("Abduct found no checks in this repository, so nothing tested this change automatically.\n") }
     for c in r.checks {
         let result = if is_any(c.name, r.slow) {
@@ -100,6 +101,7 @@ priv fn ask_github(mut s: Shift, title: str, body: str, why: str) needs { Rig } 
 
 pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = take_answer(mut s.rec, FOR_ACCESS)
+    take_shots(mut s)?
     let job = s.rec.job.clone()
     commit(mut s)?
     s.now("Pushes the branch")
@@ -111,6 +113,9 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
         s.now("Opens the pull request")
         s.rec.job.pr_url = .Some(publish(mut s, job)?)
         s.save()
+    } else if s.rec.shots.stale {
+        s.now("Updates the screenshots")
+        update_shots(mut s, job)?
     }
     let commit_now = s.rec.commit.clone()
     s.rec.pushed.push(commit_now)
@@ -122,15 +127,26 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
 
 /// Opens the PR, or adds the comment to an existing PR. Gives its URL.
 priv fn publish(mut s: Shift, job: Job) -> str needs { Rig } fails { Halt } {
-    s.put("pr.md", pr_text(s.rec))?
-    let file = "${s.dir()}/pr.md"
     try {
-        if job.kind == "pr" {
-            comment_pr(s.cfg, job, file)?
-            return job.url.clone()
+        let again = s.rec.shots.mark != ""
+        if !again && s.rec.shots.section() != "" {
+            s.rec.shots.mark = first_part(s.rec.commit, 12)
+            s.save()
         }
-        let old = find_pr(s.cfg, job, s.rec.branch)?
-        if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, file)? }
+        s.put("pr.md", pr_text(s.rec))?
+        let files = s.rec.shots.files()
+        let url = try { send(s, job, files, again)? } catch {
+            GhError { why } => {
+                if files.is_empty() { fail GhError { why } }
+                no_upload(mut s, why)
+                s.put("pr.md", pr_text(s.rec))?
+                // An error of the upload can come after the PR or the comment is there.
+                send(s, job, [], true)?
+            }
+            _ => ?
+        }
+        if !files.is_empty() { mend(mut s, job, url)? }
+        url
     } catch {
         GhError { why } => {
             ask_github(mut s, "Abduct cannot open the pull request", "The branch ${s.rec.branch} is on GitHub.", why)?
@@ -138,4 +154,69 @@ priv fn publish(mut s: Shift, job: Job) -> str needs { Rig } fails { Halt } {
         }
         _ => ?
     }
+}
+
+/// Sends the text one time. With `again`, or for a PR, it looks first if an earlier try worked.
+priv fn send(s: Shift, job: Job, files: [str], again: bool) -> str needs { Rig } fails { Halt, GhError } {
+    if job.kind == "pr" {
+        if !again || read_text(s.cfg, job, job.url, s.rec.shots.mark)? == "" { comment_pr(s.cfg, job, files)? }
+        return job.url.clone()
+    }
+    let old = find_pr(s.cfg, job, s.rec.branch)?
+    if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, files)? }
+}
+
+/// Records that the pictures are not on GitHub. The user still sees them in Abduct.
+priv fn no_upload(mut s: Shift, why: str) needs { Desk } {
+    let reason = if why.contains("unknown flag") { "this version of gh cannot upload pictures. It needs gh 2.104 or later." } else { "GitHub did not accept the pictures." }
+    s.rec.shots.note = "No screenshots: $reason"
+    tell_note(s.id(), s.rec.shots.note)
+    s.save()
+}
+
+/// Repairs the text on GitHub if a picture in it did not upload. A problem here does not stop the job.
+priv fn mend(mut s: Shift, job: Job, url: str) needs { Rig } fails { Halt } {
+    let bad = false
+    try {
+        let mark = s.rec.shots.mark.clone()
+        let live = read_text(s.cfg, job, url, mark)?
+        if !has_local(live) { return }
+        bad = true
+        let text = without_local(live)
+        if live.split("]($SHOTS_DIR").len() - 1 < s.rec.shots.files().len() {
+            tell_note(s.id(), "GitHub did not accept all screenshots.")
+            text = text.replace(SECTION_END, "\nGitHub did not accept all screenshots.\n$SECTION_END")
+        } else {
+            no_upload(mut s, "")
+            text = with_section(live, mark, s.rec.shots.section()) ?? text
+        }
+        s.put("pr.md", text)?
+        let r = replace_text(s.cfg, job, url, [])?
+        if !r.ok() { fail GhError { why: r.trouble() } }
+    } catch {
+        GhError { .. } => tell_note(s.id(), if bad { "Abduct cannot repair the screenshots in the pull request." } else { "Abduct cannot see if the screenshots are in the pull request." })
+        _ => ?
+    }
+}
+
+/// Puts the new pictures in the place of the old ones after a repair. It does not add a comment.
+priv fn update_shots(mut s: Shift, job: Job) needs { Rig } fails { Halt } {
+    let url = job.pr_url.clone().unwrap_or("")
+    try {
+        let live = read_text(s.cfg, job, url, s.rec.shots.mark)?
+        if with_section(live, s.rec.shots.mark, s.rec.shots.section()) is .Some(text) {
+            s.put("pr.md", text)?
+            let r = replace_text(s.cfg, job, url, s.rec.shots.files())?
+            mend(mut s, job, url)?
+            // `gh` can change the text and still fail. `mend` looked at that.
+            if !r.ok() && read_text(s.cfg, job, url, s.rec.shots.mark)? == live { fail GhError { why: r.trouble() } }
+        } else {
+            tell_note(s.id(), "The screenshots in the pull request are not new, because a person changed the text or wrote a newer comment.")
+        }
+    } catch {
+        GhError { .. } => tell_note(s.id(), "Abduct cannot put the new screenshots in the pull request. It shows the old ones.")
+        _ => ?
+    }
+    s.rec.shots.stale = false
+    s.save()
 }

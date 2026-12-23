@@ -1,0 +1,286 @@
+/// The first step of `ship`: pictures of the views that the change touches. An agent with a new context
+/// writes one script. Abduct runs it in a clean container with the change and in one with the old code.
+/// Nothing here stops the job: without pictures, the PR has one sentence with the reason.
+namespace abduct
+
+priv const MAX_SHOT_TURNS: u64 = 25
+priv const MAX_SHOT_COST: f64 = 0.10
+/// How many times the script of the agent can fail in a clean container.
+priv const MAX_SHOT_TRIES: u64 = 3
+priv const SCRIPT_SECONDS: u64 = 120
+priv const SHOT_THINKING: Thinking = Thinking { effort: "high", max_tokens: 32_000 }
+priv const TAKES: str = "Takes the screenshots"
+
+/// The end of the work of the agent.
+priv enum ShotsEnd {
+    /// The pictures with the change are ready.
+    Ready
+    Nothing
+    Failed { why: str }
+}
+
+/// Takes the pictures before the first push. After a repair, it takes the pictures with the change again.
+pub fn take_shots(mut s: Shift) needs { Rig } fails { Halt } {
+    if !s.cfg.shots { return }
+    if s.rec.head() != "" {
+        retake(mut s)?
+        return
+    }
+    if s.rec.shots.state == SHOTS_DONE { return }
+    if s.rec.shots.state == "" {
+        if !can_see(s) { return }
+        s.rec.shots = Shots { state: SHOTS_OPEN }
+    }
+    s.now(TAKES)
+    s.save()
+    let end = try { direct(mut s)? } catch {
+        Halt.Failed { why } => {
+            tell_note(s.id(), why)
+            ShotsEnd.Failed { why: "Abduct could not run the container." }
+        }
+        _ => ?
+    }
+    remove_box(s.id(), shots_box(s.cfg, s.id()))?
+    remove_box(s.id(), check_box(s.cfg, s.id()))?
+    match end {
+        .Ready => {
+            s.rec.shots.state = SHOTS_DONE
+            tell_shots(s.id(), s.rec.shots)
+        }
+        .Nothing => {
+            s.rec.shots = Shots { state: SHOTS_DONE }
+            tell_note(s.id(), "No screenshots: the change does not touch what a user sees.")
+        }
+        .Failed { why } => {
+            s.rec.shots.give_up(why)
+            tell_note(s.id(), s.rec.shots.note)
+        }
+    }
+    s.save()
+}
+
+/// True if a changed file can change what a user sees. No model decides this.
+priv fn can_see(s: Shift) -> bool needs { std.sys.Fs } {
+    let files = parse_patch(s.patch()) catch { BadPatch { .. } => return false }
+    for f in files {
+        match seen_of(f.path) {
+            .Yes => return true
+            .Maybe => if has_page(clone_dir(s.cfg, s.id()), f.path) { return true }
+            .No => ()
+        }
+    }
+    false
+}
+
+/// True if a folder above the script has an `index.html`.
+priv fn has_page(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let dir = path.clone()
+    while dir != "" {
+        dir = std.path.parent(dir) ?? ""
+        if dir == "." { dir = "" }
+        let page = if dir == "" { "$root/index.html" } else { "$root/$dir/index.html" }
+        if std.sys.Fs.exists(page) ?? false { return true }
+    }
+    false
+}
+
+/// Lets the agent work, and takes the pictures of the old code.
+priv fn direct(mut s: Shift) -> ShotsEnd needs { Rig } fails { Halt } {
+    let end = shots_loop(mut s)?
+    if !(end is .Ready) { return end }
+    let id = s.id()
+    let name = check_box(s.cfg, id)
+    s.now(TAKES)
+    start_box(s.cfg, id, name, base_image(s.cfg, id), .Off)?
+    let _ = run_script(s, name, "before", SCRIPT_SECONDS)?
+    let views = s.rec.shots.views.clone()
+    let n: u64 = 0
+    for v in mut views {
+        n += 1
+        match picture_of(s, name, v.name)? {
+            .Good { png } => {
+                v.before = "1-$n-before.png"
+                v.same = png == s.bytes("shots/${v.after}")
+                s.put("shots/${v.before}", png)?
+            }
+            .Absent => v.fresh = true
+            .Bad => ()
+        }
+    }
+    s.rec.shots.views = move views
+    .Ready
+}
+
+/// The loop of the agent. It ends when the script gives pictures in a clean container, or at a limit.
+priv fn shots_loop(mut s: Shift) -> ShotsEnd needs { Rig } fails { Halt } {
+    let id = s.id()
+    let name = shots_box(s.cfg, id)
+    let h = History {}
+    // After a restart, the agent continues if its container is still there.
+    if s.rec.shots.turns > 0 && revive_box(id, name)? { h = History.load("${s.dir()}/shots.jsonl") }
+    if h.lines.is_empty() {
+        s.rec.shots = Shots { state: SHOTS_OPEN }
+        s.put("shots.jsonl", "")?
+        make_private_dir("${s.dir()}/shots") catch { std.sys.IoError { .. } => return .Failed { why: "Abduct cannot make a folder for them." } }
+        if !start_changed(s, name)? { return .Failed { why: "the container did not start." } }
+        h = History.load("${s.dir()}/shots.jsonl")
+        h.add(system_message(SHOOTER))?
+        h.add(user_message(shots_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.summary)))?
+    }
+    let quiet: u64 = 0
+    loop {
+        check_halt(id)?
+        let from = std.sys.Clock.now()
+        let left_ms = s.cfg.shots_ms.saturating_sub(s.rec.shots.ms)
+        if left_ms == 0 { return .Failed { why: SHOTS_LATE } }
+        if !h.pending.is_empty() {
+            let call = h.pending[0].clone()
+            if do_shots_call(mut s, mut h, name, call, left_ms)? is .Some(end) { return end.clone() }
+        } else {
+            if s.rec.shots.turns >= MAX_SHOT_TURNS { return .Failed { why: "the agent reached its limit of $MAX_SHOT_TURNS steps." } }
+            if s.rec.shots.cost >= MAX_SHOT_COST { return .Failed { why: SHOTS_COST } }
+            if h.same >= SAME_STOP { return .Failed { why: SHOTS_NONE } }
+            if h.model_spoke_last {
+                quiet += 1
+                if quiet > MAX_QUIET { return .Failed { why: SHOTS_NONE } }
+                h.add(user_message("You did not call a tool. Continue with bash, or call finish."))?
+            }
+            let before = s.rec.job.cost_usd
+            let leash = Leash { ms: left_ms, cost: before + MAX_SHOT_COST - s.rec.shots.cost, cards: false }
+            let r = ask_model(mut s.rec, FLASH, SHOT_THINKING, h.lines, SHOTS_TOOLS_JSON, .Some(leash))?
+            s.rec.shots.cost += s.rec.job.cost_usd - before
+            s.rec.shots.turns += 1
+            if r.late { return .Failed { why: if s.rec.shots.cost >= MAX_SHOT_COST { SHOTS_COST } else if ms_since(from) >= left_ms { SHOTS_LATE } else { "the model did not answer." } } }
+            if r.content.trim() != "" { tell_say(id, r.content.trim()) }
+            if !r.calls.is_empty() { quiet = 0 }
+            h.add(assistant_message(r))?
+        }
+        s.rec.shots.ms += ms_since(from)
+        s.save()
+    }
+}
+
+priv const SHOTS_LATE: str = "the agent reached its time limit."
+priv const SHOTS_COST: str = "the agent reached its cost limit."
+priv const SHOTS_NONE: str = "the agent gave no script."
+
+/// Runs one call of the agent. The last call gives the end.
+priv fn do_shots_call(mut s: Shift, mut h: History, name: str, call: Call, left_ms: u64) -> Option<ShotsEnd> needs { Rig } fails { Halt } {
+    let what = ShotsCall.of(call) catch {
+        BadCall { message } => {
+            h.finish(call, "Error: $message", "")?
+            return .None
+        }
+    }
+    let more = if s.rec.shots.turns + 5 >= MAX_SHOT_TURNS || left_ms <= 120_000 { "\n(The time ends soon. Call finish now with the views that work.)" } else { "" }
+    match what {
+        .Nothing => return .Some(.Nothing)
+        .Cannot { why } => return .Some(.Failed { why: "${cell_text(why)}${if why.ends_with(".") { "" } else { "." }}" })
+        .Look { tool } => {
+            // Only the scripts of this agent use the module of the box.
+            let t = if tool is .Bash { command, seconds, title } { Tool.Bash { command: "$SHOT_ENV\n$command", seconds, title: title.clone() } } else { tool.clone() }
+            look_call(mut s, mut h, name, call, t, left_ms, more, TAKES)?
+        }
+        .Finish { script, views } => {
+            s.rec.shots.tries += 1
+            s.put("shots.sh", script)?
+            let clean = check_box(s.cfg, s.id())
+            if !start_changed(s, clean)? { return .Some(.Failed { why: "the container did not start." }) }
+            let r = run_script(s, clean, "after", std.num.clamp(left_ms / 1000, 30, SCRIPT_SECONDS))?
+            let good: Vec<View> = []
+            let bad: Vec<str> = []
+            for v in views {
+                if picture_of(s, clean, v.0)? is .Good { png } {
+                    let file = "1-${good.len() + 1}-after.png"
+                    s.put("shots/$file", png)?
+                    good.push(View { name: v.0.clone(), caption: v.1.clone(), after: file })
+                } else {
+                    bad.push(v.0.clone())
+                }
+            }
+            if bad.is_empty() || s.rec.shots.tries >= MAX_SHOT_TRIES || more != "" {
+                if good.is_empty() { return .Some(.Failed { why: "the script of the agent gave no pictures." }) }
+                s.rec.shots.views = move good
+                return .Some(.Ready)
+            }
+            h.finish(call, "Error: Abduct ran the script in a new clean copy with the change. These views have no good picture: ${std.text.join(bad, ", ")}. Files that you wrote before are not there. Correct the script and call finish again.\n${status_text(r, SCRIPT_SECONDS)}\n${head_and_tail(r.text(), 6000)}", more)?
+        }
+    }
+    .None
+}
+
+/// The folder of the module `shot`, for scripts that need more than the command.
+priv const SHOT_ENV: str = "export NODE_PATH=/opt/shot/node_modules"
+
+/// Runs the script of the agent and shows it to the user.
+priv fn run_script(s: Shift, name: str, when: str, seconds: u64) -> Ran needs { Rig } fails { Halt } {
+    let script = s.get("shots.sh")
+    run_shown(command_in_box(s.id(), name, "$SHOT_ENV\n$script", seconds), "shots-${std.sys.Clock.now()}", "bash", "Takes the pictures $when the change", script)?
+}
+
+priv enum Picture {
+    Good { png: Vec<u8> }
+    /// The page is there, but not this view.
+    Absent
+    Bad
+}
+
+/// Gives one normal file. `$2` is the largest size.
+priv const GET_SHOT: str = """
+    f="/tmp/shots/$$1.png"
+    [ -L "$$f" ] && exit 4
+    [ -f "$$f" ] && exec head -c "$$2" -- "$$f"
+    [ -f "/tmp/shots/$$1.missing" ] && exit 3
+    exit 4
+    """
+
+priv fn picture_of(s: Shift, name: str, view: str) -> Picture needs { Rig } fails { Halt } {
+    let r = run(Run { keep: MAX_PNG + 1, ..in_box(s.id(), name, GET_SHOT, [view.clone(), "${MAX_PNG + 1}"]) })?
+    if r.code == 3 { return .Absent }
+    if !r.ok() || r.cut || !is_png(r.out.view_of()) { return .Bad }
+    .Good { png: r.out.view_of().to_vec() }
+}
+
+/// After a repair, the same script takes the pictures with the change again. No model works here.
+priv fn retake(mut s: Shift) needs { Rig } fails { Halt } {
+    let round = s.rec.pushed.len()
+    if s.rec.shots.views.is_empty() || s.rec.shots.note != "" || s.rec.shots.at == round { return }
+    s.now(TAKES)
+    let views = s.rec.shots.views.clone()
+    let changed = false
+    let good: u64 = 0
+    try {
+        let name = check_box(s.cfg, s.id())
+        if start_changed(s, name)? {
+            let _ = run_script(s, name, "after", SCRIPT_SECONDS)?
+            let n: u64 = 0
+            for v in mut views {
+                n += 1
+                let got = picture_of(s, name, v.name)?
+                let .Good { png } = got else {
+                    v.after = ""
+                    continue
+                }
+                good += 1
+                if png == s.bytes("shots/${v.after}") { continue }
+                v.after = "${round + 1}-$n-after.png"
+                v.same = v.before != "" && png == s.bytes("shots/${v.before}")
+                s.put("shots/${v.after}", png)?
+                changed = true
+            }
+        }
+    } catch {
+        Halt.Failed { why } => tell_note(s.id(), why)
+        _ => ?
+    }
+    remove_box(s.id(), check_box(s.cfg, s.id()))?
+    s.rec.shots.at = round
+    if good == 0 {
+        tell_note(s.id(), "Abduct cannot take the screenshots again. They show the change before this repair.")
+    } else if changed || good < views.len() {
+        s.rec.shots.views = move views
+        s.rec.shots.stale = true
+        tell_shots(s.id(), s.rec.shots)
+    }
+    s.save()
+}

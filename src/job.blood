@@ -142,6 +142,7 @@ pub struct Rec {
     pub review_notes: Vec<str> = []
     pub title: str = ""
     pub summary: str = ""
+    pub shots: Shots = Shots {}
     /// Turns in a row with no tool call.
     pub quiet_turns: u64 = 0
     pub work_ms: u64 = 0
