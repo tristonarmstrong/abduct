@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job view ideas - Abduct</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+<style>
+  html { scrollbar-gutter: auto; } body { height: 100svh; overflow: hidden; }
+  #stage, #ink { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+  #top { position: absolute; left: 0; right: 0; }
+  #panel { position: absolute; left: var(--edge); top: 96px; width: min(560px, 44vw); z-index: 3; transition: opacity .3s; }
+  .where { font: 400 13px/1.5 var(--mono); color: var(--faint); } .what { margin-top: 2px; color: var(--muted); font-size: 15px; }
+  #now { margin-top: 20px; font-size: clamp(30px, 3.5vw, 54px); min-height: 2.08em; }
+  #facts { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 14px; } #facts b { color: var(--green); } #facts[data-mood=fail] b { color: var(--red); } #facts[data-mood=ask] b { color: var(--violet); } #facts[data-mood=watch] b { color: var(--blue); }
+  #acts { margin-top: 18px; display: grid; gap: 5px; font-size: 14px; color: var(--muted); min-height: 82px; align-content: start; }
+  #acts li { display: flex; gap: 10px; align-items: baseline; animation: in .3s var(--ease); } #acts li:not(:last-child) { opacity: .55; } #acts[data-all] li { opacity: 1; }
+  #acts i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--muted)); translate: 0 -1px; } #acts code { font: 400 13px/1.5 var(--mono); }
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  .links { margin-top: 16px; display: flex; gap: 20px; font-size: 14px; }
+  .node { position: absolute; left: 0; top: 0; z-index: 2; display: grid; justify-items: center; padding: 4px 8px; border-radius: 8px; line-height: 1.3; white-space: nowrap; color: var(--faint); font-size: 14px; will-change: transform; }
+  .node b { font-weight: 600; transition: color .3s, font-size .3s; } .node span { font: 400 12px/1.4 var(--mono); }
+  .node:hover b { color: #fff; } .node[data-s=pass] b { color: var(--paper); } .node[data-s=now] b { color: var(--green); font-size: 19px; } .node[data-s=fail] b { color: var(--red); } .node[data-s=ask] b { color: var(--violet); font-size: 19px; }
+  .node[aria-pressed=true] { background: rgba(255, 255, 255, .07); }
+  [data-idea="3"] .node { justify-items: start; }
+  #log { position: fixed; z-index: 20; right: 0; top: 68px; bottom: 58px; width: min(560px, 92vw); padding: 20px 24px; background: rgba(19, 19, 27, .97); border-left: 1px solid var(--line-2); font: 400 12.5px/1.75 var(--mono); color: var(--muted); overflow: auto; translate: 100% 0; visibility: hidden; transition: translate .35s var(--ease), visibility 0s .35s; } #log[data-on] { translate: 0 0; visibility: visible; transition: translate .35s var(--ease); }
+  #log p b { color: var(--paper); font-weight: 500; }
+  #bar { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; height: 58px; padding: 0 var(--edge); display: flex; align-items: center; gap: 8px; background: #101017; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--faint); }
+  #bar button { padding: 8px 12px; border-radius: 8px; color: var(--muted); white-space: nowrap; } #bar button:hover { color: #fff; background: rgba(255, 255, 255, .05); } #bar [aria-pressed=true] { color: var(--ink); background: var(--paper); font-weight: 600; } #bar [aria-pressed=true]:hover { color: var(--ink); background: #fff; }
+  #steps { margin-left: auto; display: flex; gap: 3px; } #bar #steps button { width: 26px; height: 30px; padding: 0; display: grid; place-items: center; } #steps i { width: 100%; height: 5px; border-radius: 3px; background: var(--line-2); } #steps [data-on] i { background: var(--green); } #steps [data-k=fail] i { background: rgba(255, 138, 128, .45); } #steps [data-k=fail][data-on] i { background: var(--red); } #steps [data-k=ask] i { background: rgba(203, 166, 247, .4); } #steps [data-k=ask][data-on] i { background: var(--violet); }
+  [data-idea="1"] #panel { width: min(900px, 80vw); } [data-idea="1"] #now { min-height: 0; }
+  [data-idea="2"] #panel { top: auto; bottom: 84px; width: min(400px, 30vw); } [data-idea="2"] #now { min-height: 0; font-size: clamp(26px, 2.7vw, 42px); }
+  [data-idea="3"] #panel { width: min(430px, 31vw); }
+  @media (max-width: 900px) { #steps { display: none; } }
+</style>
+<script type="module" src="flow.js"></script>
+</head>
+<body data-idea="1">
+<canvas id="stage" aria-hidden="true"></canvas><canvas id="ink" aria-hidden="true"></canvas>
+<header id="top"><a class="brand" href="#"><span>Abduct</span></a><p id="calm">Mock of the job page. The data is not real.</p>
+<button type="button" id="mute" aria-label="Sound" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="bars"><path d="M5 10v4M10 6v12M15 9v6M20 5v14"/></g><path class="off" d="M5 12h14"/></svg></button></header>
+<main id="panel"><p class="where">acme/orders #42</p><p class="what">CSV export drops the last row when the file has no trailing newline</p>
+<h1 id="now"></h1><p id="facts"></p><ul id="acts"></ul>
+<p class="links"><button type="button" class="quiet" id="back" hidden>Back to now</button><button type="button" class="quiet" id="open-log">Show the log</button></p></main>
+<div id="nodes"></div>
+<aside id="log" aria-label="Log"></aside>
+<nav id="bar" aria-label="Controls of this mock"><button type="button" data-idea="1">1 The lab</button><button type="button" data-idea="2">2 The star chart</button><button type="button" data-idea="3">3 The abduction</button><button type="button" id="hold">Pause</button><div id="steps"></div></nav>
+</body>
+</html>
