@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "the window uses a browser that has app windows, and the default browser if there is none" {
     provide { std.sys.MemFs } {

@@ -1,7 +1,7 @@
 /// The blood drop: a signed distance field (one teardrop body, a viscous arm, splash droplets,
 /// all joined with a smooth minimum) and a height field of round solids, lit from the upper left.
 /// Lengths are in units of `min(w, h)`.
-namespace factoryfx
+namespace abductfx
 
 const MAX_W: u64 = 320
 const MAX_H: u64 = 200

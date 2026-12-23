@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn wants(package: str) -> u64 { node_of(Tree { names: ["package.json"], package_json: package.clone() }) }
 

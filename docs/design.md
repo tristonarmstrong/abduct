@@ -1,6 +1,6 @@
-# Factory: design contract
+# Abduct: design contract
 
-Factory is a local software factory. The user drops a GitHub issue or PR link. Factory does the work and opens a draft PR. The user writes no code. The user acts only when the inbox has a card.
+Abduct is a local software factory. The user drops a GitHub issue or PR link. Abduct does the work and opens a draft PR. The user writes no code. The user acts only when the inbox has a card.
 
 This file is the contract between the backend (`src/`), the UI (`web/`) and the wasm module (`wasm/`). Change the contract here first.
 
@@ -12,11 +12,11 @@ This file is the contract between the backend (`src/`), the UI (`web/`) and the 
 4. The host never runs git, hooks or programs from a checkout that the agent changed. Work leaves the container only as a patch. The host applies the patch to its own clean clone.
 5. Text from issues, comments, repositories and the model is untrusted. The UI shows it as text, never as HTML.
 6. The app asks rarely. A card has one question, 2 to 4 answers and one recommended answer.
-7. Factory never merges a PR and never force-pushes.
+7. Abduct never merges a PR and never force-pushes.
 
 ## Processes
 
-- `factory`: one Blood binary. It serves the UI from `web2/` (`FACTORY_WEB` selects another folder). It serves the UI on `127.0.0.1:4666`, runs the queue and runs the agent loop.
+- `abduct`: one Blood binary. It serves the UI from `web2/` (`ABDUCT_WEB` selects another folder). It serves the UI on `127.0.0.1:4666`, runs the queue and runs the agent loop.
 - `curl`: a child process for each model call. Blood TLS is not audited, so the key must not use it. The key goes to `curl` through stdin (`-K -`), never through argv. The request body goes through a 0600 file.
 - `gh` and `git`: child processes on the host. Hooks are off (`core.hooksPath=/dev/null`).
 - `podman`: one container for each job, plus one clean container for the check stage.
@@ -25,30 +25,30 @@ One job runs at a time. Others wait in the queue.
 
 ## Files
 
-- `~/.config/factory/key`: DeepSeek key, mode 0600. `DEEPSEEK_API_KEY` overrides it.
-- `~/.local/share/factory/token`: session token, mode 0600.
-- `~/.local/share/factory/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `repo/` (clean clone).
+- `~/.config/abduct/key`: DeepSeek key, mode 0600. `DEEPSEEK_API_KEY` overrides it.
+- `~/.local/share/abduct/token`: session token, mode 0600.
+- `~/.local/share/abduct/jobs/<id>/`: `job.json`, `events.jsonl` (append-only), `messages.jsonl` (model history), `patch.diff`, `repo/` (clean clone).
 
 After a restart, a job that was `working` starts again from its last saved message, or from the start of its stage if its container is gone.
 
-Overrides for tests: `FACTORY_REVIEW` (`off`, `blind`, `tools`), `FACTORY_REVIEW_MS`, `FACTORY_EFFORT`, `FACTORY_MAX_TOKENS`, `FACTORY_HOME`, `FACTORY_CONFIG`, `FACTORY_PORT`, `FACTORY_MODEL_URL`, `FACTORY_GH` (path of a `gh` replacement), `FACTORY_NO_OPEN=1`.
+Overrides for tests: `ABDUCT_REVIEW` (`off`, `blind`, `tools`), `ABDUCT_REVIEW_MS`, `ABDUCT_EFFORT`, `ABDUCT_MAX_TOKENS`, `ABDUCT_HOME`, `ABDUCT_CONFIG`, `ABDUCT_PORT`, `ABDUCT_MODEL_URL`, `ABDUCT_GH` (path of a `gh` replacement), `ABDUCT_NO_OPEN=1`.
 
 ## Crashes
 
 The program that the user starts is a small supervisor. It starts the app as a child (`--child`) and starts it again after a crash, 5 times in 10 minutes maximum. `crash.log` has the reasons. A job that was active in 3 crashes becomes `failed`.
 
-A check that fails on the base is `known`. Factory reads the names of the failed tests, and a test that fails now but not on the base still blocks.
+A check that fails on the base is `known`. Abduct reads the names of the failed tests, and a test that fails now but not on the base still blocks.
 
 ## Stages
 
 | Stage | Who | What |
 |---|---|---|
 | `read` | code | `gh` reads the issue or PR, its comments and its links. Code checks: open, not done by another open PR, push access. |
-| `setup` | code | Clean clone. Public submodules. Container from `localhost/factory-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
+| `setup` | code | Clean clone. Public submodules. Container from `localhost/abduct-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
 | `work` | agent | Free tool loop: understand, reproduce, change, test. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
-| `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Factory runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
-| `ship` | code | Applies the patch to the clean clone, commits, pushes branch `factory/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
+| `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Abduct runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
+| `ship` | code | Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
 | `watch` | code | Follows the CI of the PR. See "Watch". |
 
 Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
@@ -57,9 +57,9 @@ Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`
 
 ## Setup faults
 
-If an install command fails, Factory does not continue silently. The agent would work with a broken base.
+If an install command fails, Abduct does not continue silently. The agent would work with a broken base.
 
-1. Factory tries the documented fallback of that tool one time (for Composer: `--ignore-platform-reqs`; for npm: `npm install`).
+1. Abduct tries the documented fallback of that tool one time (for Composer: `--ignore-platform-reqs`; for npm: `npm install`).
 2. If that fails too, a `trouble` card opens with the last lines of the output. The options are: continue without the dependencies, try again, stop. Try again is the recommended option.
 
 The box has the PHP extensions that common Laravel applications need.
@@ -68,13 +68,13 @@ The box has the PHP extensions that common Laravel applications need.
 
 After `ship`, the job has the status `watching` and the stage `watch`. A job that watches does not block the queue.
 
-- Factory reads the checks of the PR head commit every 30 seconds with `gh`.
+- Abduct reads the checks of the PR head commit every 30 seconds with `gh`.
 - No checks after 3 minutes: the job is `done`.
 - All checks pass (or are skipped or neutral): the job is `done`.
-- A check fails: Factory reads the log of the failed steps (the last 12 KB, untrusted text). A check that also fails on the base commit is `known` and does not count. If other checks fail, the job goes back to `work` with the log, then `check`, then a normal push to the same branch. Never a force-push. 2 rounds maximum.
+- A check fails: Abduct reads the log of the failed steps (the last 12 KB, untrusted text). A check that also fails on the base commit is `known` and does not count. If other checks fail, the job goes back to `work` with the log, then `check`, then a normal push to the same branch. Never a force-push. 2 rounds maximum.
 - After 2 rounds, or if the log cannot be read, a `trouble` card opens: leave the PR as it is (recommended), or try again.
 - A check waits for a person (`action_required`), or CI still runs after 60 minutes: the job is `done` with a note.
-- The PR is closed or merged, or the branch has a commit that Factory did not push: Factory stops the watch, and the job is `done` with a note. It never writes over the work of a person.
+- The PR is closed or merged, or the branch has a commit that Abduct did not push: Abduct stops the watch, and the job is `done` with a note. It never writes over the work of a person.
 - `stop` ends the watch. The PR stays.
 - A restart continues the watch.
 
@@ -87,14 +87,14 @@ The CI checks use the `check` event with the field `where: "ci"`. Local checks h
 - Tools: `bash {title, command, timeout_s}` (`title` is a short sentence for the user), `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`. All tools run through `podman exec`, also `read` and `edit`.
 - One tool result has 12 KB maximum (head and tail).
 - A turn with no tool call is not success: remind 2 times, then open a card. The same call 3 times: remind. 5 times: open a card.
-- Limits for one job: 300 turns, 1.00 USD, 3 hours of work. The model thinks for a long time, and Factory never cuts an answer while data arrives (300 s idle limit, 60 minutes for one answer).
-- Thinking: `reasoning_effort` and `max_tokens` are set for each kind of call. An answer that ends with `length`, repeats itself, is empty or contains tool calls as text is not stored. Factory asks again. At a limit, open a `budget` card.
+- Limits for one job: 300 turns, 1.00 USD, 3 hours of work. The model thinks for a long time, and Abduct never cuts an answer while data arrives (300 s idle limit, 60 minutes for one answer).
+- Thinking: `reasoning_effort` and `max_tokens` are set for each kind of call. An answer that ends with `length`, repeats itself, is empty or contains tool calls as text is not stored. Abduct asks again. At a limit, open a `budget` card.
 - Retry 429, 500, 503, 504 with backoff (5 retries). 401 opens a `key` card. 402 opens a card that says the balance is empty.
 - Comments from users who are not repository members or collaborators are marked as untrusted in the prompt.
 
 ## HTTP API
 
-Each request must have `Host: 127.0.0.1:<port>`. `GET /?k=<token>` sets an `HttpOnly; SameSite=Strict` cookie and redirects to `/`. All other routes need the cookie. Each `POST` needs `X-Factory: 1` and a JSON body. CSP: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`.
+Each request must have `Host: 127.0.0.1:<port>`. `GET /?k=<token>` sets an `HttpOnly; SameSite=Strict` cookie and redirects to `/`. All other routes need the cookie. Each `POST` needs `X-Abduct: 1` and a JSON body. CSP: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`.
 
 | Route | Answer |
 |---|---|

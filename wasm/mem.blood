@@ -1,7 +1,7 @@
 /// Static state at fixed addresses. Blood has no mutable globals, so `build.sh` links with
 /// `--global-base=4194304` and `--stack-first` (1 MiB stack). That leaves 1 MiB..4 MiB untouched by
 /// the linker and the heap. Every address below is in that range.
-namespace factoryfx
+namespace abductfx
 
 pub const SFX_OUT: u64 = 0x200000
 pub const SFX_MONO: u64 = 0x260000

@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "a branch name comes from the title" {
     assert slug_of("Fix: the  parser `crashes`!") == "fix-the-parser-crashes"

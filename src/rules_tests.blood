@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "test files are found by folder and by name" {
     for p in ["tests/a.py", "src/__tests__/a.js", "pkg/a_test.go", "a.test.ts", "test_a.py", "src/FooTest.php", "a_tests.blood", "conftest.py"] {

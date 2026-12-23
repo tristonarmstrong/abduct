@@ -6,7 +6,7 @@ export const TICK = 0, TAKE = 1, POP = 2, PASS = 3, CALL = 4, DONE = 5, FAIL = 6
 
 let ctx = null, out = null, muted = false, humT = 0, used = 0, resting = false, watch = 0;
 const mixer = new Mixer(), cache = new Map(), loops = {};
-try { muted = localStorage.getItem("factory-muted") === "1"; } catch {}
+try { muted = localStorage.getItem("abduct-muted") === "1"; } catch {}
 
 // Browsers allow sound only after a gesture.
 function wake(e, force) {
@@ -163,7 +163,7 @@ export function bindMute(button) {
   };
   button.addEventListener("click", () => {
     muted = !muted;
-    try { localStorage.setItem("factory-muted", muted ? "1" : "0"); } catch {}
+    try { localStorage.setItem("abduct-muted", muted ? "1" : "0"); } catch {}
     show();
     if (!muted) { wake(); setTimeout(() => play(PRESS), 40); }
     else if (ctx) for (const k in loops) { loops[k].gain.gain.setTargetAtTime(0, ctx.currentTime, .03); loops[k].v = 0; }

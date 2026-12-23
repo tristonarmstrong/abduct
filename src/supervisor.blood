@@ -1,6 +1,6 @@
 /// The program that the user starts is a small supervisor. It starts the real app as its child, and
 /// starts it again after a crash. The port, the token and the jobs stay the same.
-namespace factory
+namespace abduct
 
 priv const MAX_CRASHES: u64 = 5
 priv const CRASH_WINDOW_MS: u64 = 600_000
@@ -31,7 +31,7 @@ pub fn may_start_again(mut crashes: Vec<u64>, now: u64) -> bool {
 
 /// Runs the app until it ends normally. The result is the exit status of the program.
 pub fn supervise(cfg: Config, signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
-    // The program file can change while Factory runs, so the path comes one time.
+    // The program file can change while Abduct runs, so the path comes one time.
     let program = std.sys.Process.self_path()?
     let crashes: Vec<u64> = []
     let mode = CHILD_FIRST.clone()
@@ -42,7 +42,7 @@ pub fn supervise(cfg: Config, signals: std.sys.SignalWatcher) -> u8 needs { std.
         if stopped { return 0 }
         if reason == "" { return if end == (std.sys.Exit.Code { code: 0u8 }) { 0u8 } else { 1u8 } }
         let again = may_start_again(mut crashes, now_ms())
-        let next = if again { "Factory starts it again (${crashes.len()} of $MAX_CRASHES in 10 minutes)." } else { "This was the crash number ${crashes.len()} in 10 minutes, so Factory stops." }
+        let next = if again { "Abduct starts it again (${crashes.len()} of $MAX_CRASHES in 10 minutes)." } else { "This was the crash number ${crashes.len()} in 10 minutes, so Abduct stops." }
         log("the app crashed: $reason. $next")
         append_private("${cfg.home}/crash.log", "== ${std.time.format_rfc3339(std.sys.Clock.wall())} The app crashed: $reason. $next\n${last_part(tail, 4000)}\n") catch {
             std.sys.IoError { .. } => log("cannot write ${cfg.home}/crash.log")

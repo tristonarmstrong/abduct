@@ -1,5 +1,5 @@
 /// Reads the answer of a chat completion while it arrives (server-sent events from `curl`).
-namespace factory
+namespace abduct
 
 /// One tool call from the model. `args` is JSON text that the model wrote, so it can be wrong.
 @derive(std.Eq, std.Show)
@@ -46,7 +46,7 @@ pub struct Reply {
     pub done: bool = false
     /// Text that is not an event: the body of an error.
     pub other: str = ""
-    /// Factory stopped the answer, because the model repeated itself.
+    /// Abduct stopped the answer, because the model repeated itself.
     pub looped: bool = false
     /// The time for the answer was over.
     pub late: bool = false

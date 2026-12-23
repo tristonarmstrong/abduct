@@ -1,5 +1,5 @@
 /// Paths and settings. They come from the environment one time, at the start.
-namespace factory
+namespace abduct
 
 pub struct Config {
     pub home: str
@@ -56,7 +56,7 @@ pub fn Thinking.with(base: Thinking, effort: str, max_tokens: str) -> Thinking {
 priv const WORK_THINKING: Thinking = Thinking {}
 priv const REVIEW_THINKING: Thinking = Thinking {}
 
-pub const BOX_IMAGE: str = "localhost/factory-box"
+pub const BOX_IMAGE: str = "localhost/abduct-box"
 
 priv const DEFAULT_URL: str = "https://api.deepseek.com"
 
@@ -78,26 +78,26 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
     let conf = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     let root = find_root()
-    let effort = std.sys.Env.var("FACTORY_EFFORT") ?? ""
-    let max_tokens = std.sys.Env.var("FACTORY_MAX_TOKENS") ?? ""
-    let mode = std.sys.Env.var("FACTORY_REVIEW") ?? ""
-    let port = std.num.parse_u64(std.sys.Env.var_non_empty("FACTORY_PORT") ?? "4666") ?? 4666
+    let effort = std.sys.Env.var("ABDUCT_EFFORT") ?? ""
+    let max_tokens = std.sys.Env.var("ABDUCT_MAX_TOKENS") ?? ""
+    let mode = std.sys.Env.var("ABDUCT_REVIEW") ?? ""
+    let port = std.num.parse_u64(std.sys.Env.var_non_empty("ABDUCT_PORT") ?? "4666") ?? 4666
     Config {
-        home: std.sys.Env.var_non_empty("FACTORY_HOME") ?? "$data/factory",
-        config_dir: std.sys.Env.var_non_empty("FACTORY_CONFIG") ?? "$conf/factory",
+        home: std.sys.Env.var_non_empty("ABDUCT_HOME") ?? "$data/abduct",
+        config_dir: std.sys.Env.var_non_empty("ABDUCT_CONFIG") ?? "$conf/abduct",
         port: if port > 0 && port < 65536 { port.to_u16() } else { 4666u16 },
-        model_url: model_url_of(std.sys.Env.var_non_empty("FACTORY_MODEL_URL") ?? DEFAULT_URL),
-        gh: std.sys.Env.var_non_empty("FACTORY_GH") ?? "gh",
-        web: std.sys.Env.var_non_empty("FACTORY_WEB") ?? "$root/web2",
+        model_url: model_url_of(std.sys.Env.var_non_empty("ABDUCT_MODEL_URL") ?? DEFAULT_URL),
+        gh: std.sys.Env.var_non_empty("ABDUCT_GH") ?? "gh",
+        web: std.sys.Env.var_non_empty("ABDUCT_WEB") ?? "$root/web2",
         box_dir: "$root/box",
         box_image: "$BOX_IMAGE:${box_tag(read_or_empty("$root/box/Containerfile"))}",
         path: full_path(std.sys.Env.var("PATH") ?? "", home),
-        poll_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("FACTORY_POLL_MS") ?? "") ?? 30_000, 50, 3_600_000),
-        open_ui: !((std.sys.Env.var("FACTORY_NO_OPEN") ?? "") == "1"),
+        poll_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_POLL_MS") ?? "") ?? 30_000, 50, 3_600_000),
+        open_ui: !((std.sys.Env.var("ABDUCT_NO_OPEN") ?? "") == "1"),
         work: WORK_THINKING.with(effort, max_tokens),
         review: REVIEW_THINKING.with(effort, max_tokens),
         review_mode: if is_any(mode, [REVIEW_OFF, REVIEW_BLIND]) { mode } else { REVIEW_TOOLS },
-        review_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("FACTORY_REVIEW_MS") ?? "") ?? 600_000, 1000, 86_400_000),
+        review_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_REVIEW_MS") ?? "") ?? 600_000, 1000, 86_400_000),
     }
 }
 

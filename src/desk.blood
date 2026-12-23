@@ -1,6 +1,6 @@
 /// The desk holds all shared state: jobs, cards, the event number and the DeepSeek key. The web
 /// server and the workers use it at the same time, so one lock guards it.
-namespace factory
+namespace abduct
 
 /// What the app can use now. Until the first check ends, there is no reason to show a problem.
 @derive(std.Json, Copy, std.Eq)
@@ -181,11 +181,11 @@ priv fn after_crash(mut st: State, id: str) needs { std.sys.Fs, std.sys.Clock, h
     let .Some(i) = find(st, id) else { return }
     let rec = st.recs[i].clone()
     if rec.crashes < LIMIT_CRASHES {
-        push_event(mut st, id, "note", "{\"text\":\"Factory crashed and started again. The job continues.\"}", true)
+        push_event(mut st, id, "note", "{\"text\":\"Abduct crashed and started again. The job continues.\"}", true)
         write_rec(st, rec)
         return
     }
-    let why = "Factory crashed ${rec.crashes} times during this job, so Factory stopped the job. The file crash.log has the reason."
+    let why = "Abduct crashed ${rec.crashes} times during this job, so Abduct stopped the job. The file crash.log has the reason."
     push_event(mut st, id, "stage", std.json.encode(StageBody { stage: rec.job.stage.clone(), status: "fail", note: why.clone() }), true)
     rec.job.status = FAILED
     rec.job.now = "The job failed"
@@ -283,7 +283,7 @@ priv fn push_event(mut st: State, job: str, kind: str, body: str, saved: bool) n
 }
 
 /// Writes one line to stderr. It never gets a secret.
-pub fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("factory: $text") }
+pub fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("abduct: $text") }
 
 priv fn write_rec(st: State, rec: Rec) needs { std.sys.Fs, std.sys.Stdio } {
     let dir = st.cfg.job_dir(rec.job.id)
@@ -298,7 +298,7 @@ priv fn write_rec(st: State, rec: Rec) needs { std.sys.Fs, std.sys.Stdio } {
 /// Stores `rec`. If the user stopped the job while the worker opened a card, the stop wins.
 priv fn store(mut st: State, move rec: Rec) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
     let id = rec.job.id.clone()
-    // The user can stop a job while Factory looks at its CI. A job that is over stays over.
+    // The user can stop a job while Abduct looks at its CI. A job that is over stays over.
     if find(st, id) is .Some(i) && st.recs[i].job.is_over() { return }
     if rec.job.status != WORKING && is_any(id, st.stops) {
         st.stops.retain { s => s != id }
@@ -386,12 +386,12 @@ priv fn stop_job(mut st: State, id: str) -> bool needs { std.sys.Fs, std.sys.Clo
 
 // Cards
 
-priv const KEY_BODY: str = "Factory uses the DeepSeek API. Paste a key from platform.deepseek.com. The key stays on this computer."
+priv const KEY_BODY: str = "Abduct uses the DeepSeek API. Paste a key from platform.deepseek.com. The key stays on this computer."
 
 priv fn put_key_card(mut st: State, body: str) needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
     if st.key_card is .Some(_) { return }
     let card = Card {
-        id: "c${st.seq + 1}", kind: "key", title: "Factory needs a DeepSeek key", body: body.clone(),
+        id: "c${st.seq + 1}", kind: "key", title: "Abduct needs a DeepSeek key", body: body.clone(),
         input: .Some(Input { label: "DeepSeek key", placeholder: "sk-...", secret: true }), created_at: now_ms(),
     }
     push_event(mut st, "", "card", std.json.encode(CardBody { value: card.clone() }), false)
@@ -450,7 +450,7 @@ priv fn take_key(mut st: State, card: str, choice: str, key: str) -> Result<(), 
         make_private_dir(st.cfg.config_dir)?
         write_private(st.cfg.key_file(), key)?
     } catch {
-        std.sys.IoError { .. } => return .Err("Factory cannot write the key file.")
+        std.sys.IoError { .. } => return .Err("Abduct cannot write the key file.")
     }
     st.key = key.clone()
     st.key_card = .None

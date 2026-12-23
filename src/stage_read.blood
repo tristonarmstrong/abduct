@@ -1,5 +1,5 @@
-/// Stage `read`: finds out what the work is, and if Factory can do it.
-namespace factory
+/// Stage `read`: finds out what the work is, and if Abduct can do it.
+namespace abduct
 
 priv const RETRY: [(str, str); 2] = [("again", "Try again"), ("stop", "Stop the job")]
 
@@ -20,7 +20,7 @@ pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
         s.rec.job.title = one_line(task.title)
         if !task.is_open { fail Halt.Failed { why: "The ${if job.kind == "pr" { "PR" } else { "issue" }} is not open." } }
         if !access.can_push && task.push_repo == job.repo {
-            ask_access(mut s, "You cannot push to ${job.repo}", "Factory needs write access to open a PR. Ask the owner for access, then try again.", "")?
+            ask_access(mut s, "You cannot push to ${job.repo}", "Abduct needs write access to open a PR. Ask the owner for access, then try again.", "")?
         }
         if task.other_pr != "" && !kept {
             ask_user(mut s.rec, Card {
@@ -33,7 +33,7 @@ pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
         s.rec.push_repo = task.push_repo.clone()
         s.put("task.md", task.text)?
     } catch {
-        GhError { why } => ask_access(mut s, "Factory cannot read ${job.repo}", "If gh is not signed in, run gh auth login in a terminal. Then try again.", why)?
+        GhError { why } => ask_access(mut s, "Abduct cannot read ${job.repo}", "If gh is not signed in, run gh auth login in a terminal. Then try again.", why)?
         _ => ?
     }
     s.pass("")

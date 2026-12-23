@@ -1,9 +1,9 @@
 /// Finds the version of Node that a repository needs. The box has Node 22. The setup step gets a
 /// different version from nodejs.org while there is a network.
-namespace factory
+namespace abduct
 
 pub const BOX_NODE: u64 = 22
-/// Factory tries these versions in this order, if the repository permits them.
+/// Abduct tries these versions in this order, if the repository permits them.
 priv const LIKED: [u64; 3] = [22, 24, 20]
 priv const MAX_NODE: u64 = 99
 

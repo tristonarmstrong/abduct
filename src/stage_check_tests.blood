@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "a review answer is read, also with text around it" {
     assert read_review("{\"ok\":true,\"problems\":[]}") == .Some([])

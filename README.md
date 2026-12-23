@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="128" alt="Factory">
+<img src="docs/images/logo.png" width="128" alt="Abduct">
 
-# Factory
+# Abduct
 
-**Drop a GitHub link. Get a draft pull request.**
+**Drop an issue. Get back a pull request.**
 
 <p>
   <img alt="platform: Linux" src="https://img.shields.io/badge/platform-Linux-333?style=flat-square">
@@ -20,7 +20,7 @@
 
 ## Introduction
 
-Factory is a software factory that runs on your own computer. Give it a link to a GitHub issue or pull request. An AI agent does the work in a sealed container, and Factory opens a **draft** pull request. You write no code. Factory asks you only when it needs a decision.
+Abduct is a software factory that runs on your own computer. Give it a link to a GitHub issue or pull request. An AI agent does the work in a sealed container, and Abduct opens a **draft** pull request. You write no code. Abduct asks you only when it needs a decision.
 
 ![Home screen with demo data](docs/images/home.webp)
 
@@ -28,13 +28,13 @@ Factory is a software factory that runs on your own computer. Give it a link to 
 
 - 🛸 **One action.** Drop a link or paste it. There is no form.
 - 👀 **Live view.** See each thought, command and change at the moment it happens.
-- 📥 **Inbox.** When Factory needs you, it shows one card with one question and a recommended answer.
+- 📥 **Inbox.** When Abduct needs you, it shows one card with one question and a recommended answer.
 - 🔒 **Sealed work.** The agent has no network, no secrets and no access to your folders.
 - ✅ **Code decides.** Tests, lint and diff rules decide if the work passes. The model does not.
 - 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
-- 🔁 **CI repair.** Factory follows the CI of the PR and repairs failed checks, 2 times at most.
+- 🔁 **CI repair.** Abduct follows the CI of the PR and repairs failed checks, 2 times at most.
 - 💾 **Safe restart.** Jobs continue after a restart or a crash.
-- 🚫 **You keep control.** Factory never merges and never force-pushes.
+- 🚫 **You keep control.** Abduct never merges and never force-pushes.
 
 <details>
 <summary>See the live view of a job</summary>
@@ -50,7 +50,7 @@ Factory is a software factory that runs on your own computer. Give it a link to 
 | Tool | Why |
 |---|---|
 | Linux | Tested only on Fedora (arm64) |
-| [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or later | Builds Factory |
+| [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or later | Builds Abduct |
 | `podman` (rootless) | Runs the containers |
 | `gh` (signed in), `git`, `curl` | GitHub and the model |
 | A [DeepSeek API key](https://platform.deepseek.com) | The model. DeepSeek charges you for its use. |
@@ -58,13 +58,13 @@ Factory is a software factory that runs on your own computer. Give it a link to 
 ### Install and start
 
 ```sh
-gh repo clone tristonarmstrong/factory
-cd factory
-blood build factory.main -o out/factory
-out/factory
+gh repo clone tristonarmstrong/abduct
+cd abduct
+blood build abduct.main -o out/abduct
+out/abduct
 ```
 
-To add Factory to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`.
+To add Abduct to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`.
 
 ### First job
 
@@ -73,23 +73,23 @@ To add Factory to the menu of your desktop, run `desktop/install.sh`. To remove 
 3. Wait. The first job builds the work box, which takes some minutes.
 4. Read the draft PR.
 
-To stop Factory, press `Ctrl+C`. If you started it from the menu, run `pkill -INT -x factory`. When you close the window, Factory continues to run.
+To stop Abduct, press `Ctrl+C`. If you started it from the menu, run `pkill -INT -x abduct`. When you close the window, Abduct continues to run.
 
 > [!IMPORTANT]
-> Factory sends parts of the repository to the DeepSeek API. Do not use it on code that must not leave your computer.
+> Abduct sends parts of the repository to the DeepSeek API. Do not use it on code that must not leave your computer.
 
 ## Architecture
 
 ### Overview
 
-Factory is one program. It serves its own UI, keeps the state of all jobs, and starts normal command-line tools for the other work.
+Abduct is one program. It serves its own UI, keeps the state of all jobs, and starts normal command-line tools for the other work.
 
 ```mermaid
 flowchart TB
     user(["You"])
     subgraph pc["Your computer"]
         ui["Browser window<br/>web2/ and Blood wasm"]
-        subgraph app["out/factory (one Blood program)"]
+        subgraph app["out/abduct (one Blood program)"]
             sup["Supervisor"]
             web["Web server<br/>127.0.0.1:4666"]
             desk["Desk<br/>jobs, inbox, events"]
@@ -152,7 +152,7 @@ flowchart TB
 
 ### Containers and trust
 
-Factory does not trust the agent, the repository or the text of an issue. Work leaves a container only as a patch. Factory checks the patch and applies it to its own clean clone. The DeepSeek key and the GitHub login stay on the host.
+Abduct does not trust the agent, the repository or the text of an issue. Work leaves a container only as a patch. Abduct checks the patch and applies it to its own clean clone. The DeepSeek key and the GitHub login stay on the host.
 
 ```mermaid
 flowchart TB
@@ -187,7 +187,7 @@ flowchart TB
 sequenceDiagram
     actor U as You
     participant W as Window
-    participant F as Factory
+    participant F as Abduct
     participant M as DeepSeek
     participant B as Box
     participant G as GitHub
@@ -251,7 +251,7 @@ stateDiagram-v2
 ## Project structure
 
 ```text
-factory/
+abduct/
 ├── src/            backend
 │   ├── desk.blood          state of all jobs, inbox, events
 │   ├── worker.blood        the queue
@@ -274,22 +274,22 @@ factory/
 
 ## Settings
 
-Factory needs no settings. These variables are for tests and special cases.
+Abduct needs no settings. These variables are for tests and special cases.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | | Overrides the saved key |
-| `FACTORY_PORT` | `4666` | Port of the UI |
-| `FACTORY_HOME` | `~/.local/share/factory` | Folder for the data |
-| `FACTORY_CONFIG` | `~/.config/factory` | Folder for the key |
-| `FACTORY_WEB` | `web2/` | Folder of the UI |
-| `FACTORY_EFFORT` | `max` | How much the model thinks |
-| `FACTORY_MAX_TOKENS` | `256000` | Largest answer in tokens |
-| `FACTORY_REVIEW` | `tools` | `tools`, `blind` (the reviewer sees only the diff) or `off` |
-| `FACTORY_REVIEW_MS` | `600000` | Time limit of the review |
-| `FACTORY_POLL_MS` | `30000` | Time between two looks at the CI |
-| `FACTORY_NO_OPEN` | | `1` does not open the window. The file `url` in the data folder has the link. |
-| `FACTORY_MODEL_URL`, `FACTORY_GH` | | Replacements for DeepSeek and `gh` |
+| `ABDUCT_PORT` | `4666` | Port of the UI |
+| `ABDUCT_HOME` | `~/.local/share/abduct` | Folder for the data |
+| `ABDUCT_CONFIG` | `~/.config/abduct` | Folder for the key |
+| `ABDUCT_WEB` | `web2/` | Folder of the UI |
+| `ABDUCT_EFFORT` | `max` | How much the model thinks |
+| `ABDUCT_MAX_TOKENS` | `256000` | Largest answer in tokens |
+| `ABDUCT_REVIEW` | `tools` | `tools`, `blind` (the reviewer sees only the diff) or `off` |
+| `ABDUCT_REVIEW_MS` | `600000` | Time limit of the review |
+| `ABDUCT_POLL_MS` | `30000` | Time between two looks at the CI |
+| `ABDUCT_NO_OPEN` | | `1` does not open the window. The file `url` in the data folder has the link. |
+| `ABDUCT_MODEL_URL`, `ABDUCT_GH` | | Replacements for DeepSeek and `gh` |
 
 ## Development
 
@@ -301,35 +301,35 @@ blood test -k random --seeds 0:5000 # more random input for the parsers
 bun web2/dev/mock.js                # the UI with demo data, on port 4778
 ```
 
-The end-to-end tests use a fake GitHub and a mock model, so they cost nothing. The test `node` downloads Node. [`bench/`](bench/README.md) measures Factory with the real model, which costs money.
+The end-to-end tests use a fake GitHub and a mock model, so they cost nothing. The test `node` downloads Node. [`bench/`](bench/README.md) measures Abduct with the real model, which costs money.
 
 ## FAQ
 
 <details>
 <summary><b>How good is it?</b></summary>
 
-In our small benchmark with real issues, Factory solved 7 of 10 hard issues. A hard job took 7 to 13 minutes and cost 0.09 to 0.21 USD. We also used these issues to improve the prompts, so new issues can give a lower result. [`docs/model.md`](docs/model.md) has the details. Always read the PR before you merge it.
+In our small benchmark with real issues, Abduct solved 7 of 10 hard issues. A hard job took 7 to 13 minutes and cost 0.09 to 0.21 USD. We also used these issues to improve the prompts, so new issues can give a lower result. [`docs/model.md`](docs/model.md) has the details. Always read the PR before you merge it.
 
 </details>
 
 <details>
 <summary><b>Do I need Chrome?</b></summary>
 
-No. With Chrome, Chromium, Brave, Edge or Vivaldi, Factory opens in its own window. With other browsers, it opens as a normal tab.
+No. With Chrome, Chromium, Brave, Edge or Vivaldi, Abduct opens in its own window. With other browsers, it opens as a normal tab.
 
 </details>
 
 <details>
 <summary><b>What does one job cost at most?</b></summary>
 
-At 1.00 USD, Factory stops and asks you. An answer that is in progress can go a little over this limit.
+At 1.00 USD, Abduct stops and asks you. An answer that is in progress can go a little over this limit.
 
 </details>
 
 <details>
-<summary><b>Factory crashed. Where is the reason?</b></summary>
+<summary><b>Abduct crashed. Where is the reason?</b></summary>
 
-Read `crash.log` in the data folder. Factory starts again automatically, 5 times in 10 minutes at most. A job that was active in 3 crashes fails.
+Read `crash.log` in the data folder. Abduct starts again automatically, 5 times in 10 minutes at most. A job that was active in 3 crashes fails.
 
 </details>
 

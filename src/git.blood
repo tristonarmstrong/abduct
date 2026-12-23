@@ -1,6 +1,6 @@
-/// Git on the host. It works only in the clean clone of Factory, which the agent never touches.
+/// Git on the host. It works only in the clean clone of Abduct, which the agent never touches.
 /// Hooks are off for each command.
-namespace factory
+namespace abduct
 
 priv fn git_args(cfg: Config, args: [str]) -> Vec<str> {
     let a: Vec<str> = [
@@ -32,13 +32,13 @@ pub fn remote_url(repo: str) -> str { "https://github.com/$repo.git" }
 pub fn clone_clean(cfg: Config, job: str, repo: str, branch: str) -> str needs { Rig } fails { Halt } {
     let dir = clone_dir(cfg, job)
     std.sys.Fs.remove_tree(dir) catch {
-        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove the old clone." }
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot remove the old clone." }
     }
     let args = git_args(cfg, ["clone", "--depth=50", "--no-tags", "--single-branch", "--no-recurse-submodules", "--branch=$branch", "--", remote_url(repo), dir.clone()])
     let r = run_shown(Run { argv: args, job: job.clone(), timeout_ms: 900_000, merge: true }, "clone", "bash", "Gets the code", "git clone ${remote_url(repo)}")?
-    if !r.ok() { fail Halt.Failed { why: "Factory cannot clone $repo: ${last_part(r.trouble(), 400)}" } }
+    if !r.ok() { fail Halt.Failed { why: "Abduct cannot clone $repo: ${last_part(r.trouble(), 400)}" } }
     if std.sys.Fs.exists("$dir/.gitmodules") ?? false { get_submodules(cfg, job)? }
-    git_or_fail(cfg, job, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
+    git_or_fail(cfg, job, ["rev-parse", "HEAD"], "Abduct cannot read the clone")?
 }
 
 /// Gets the submodules without the GitHub login of the user. The repository gives their addresses, so
@@ -49,7 +49,7 @@ priv fn get_submodules(cfg: Config, job: str) needs { Rig } fails { Halt } {
         "submodule", "update", "--init", "--depth=1",
     ]
     let r = run_shown(Run { argv: args, cwd: clone_dir(cfg, job), job: job.clone(), timeout_ms: 600_000, merge: true }, "submodules", "bash", "Gets the submodules", "git submodule update --init")?
-    if !r.ok() { tell_note(job, "Factory cannot get the submodules. It gets only public ones. The work continues.") }
+    if !r.ok() { tell_note(job, "Abduct cannot get the submodules. It gets only public ones. The work continues.") }
 }
 
 /// Lower case words from `title`, joined with `-`, for a branch name.
@@ -81,7 +81,7 @@ pub fn is_branch_name(s: str) -> bool {
 
 /// A branch name that the remote does not have.
 pub fn free_branch(cfg: Config, job: str, wanted: str) -> str needs { Rig } fails { Halt } {
-    let list = git_or_fail(cfg, job, ["ls-remote", "--heads", "origin", "refs/heads/$wanted*"], "Factory cannot read the branches")?
+    let list = git_or_fail(cfg, job, ["ls-remote", "--heads", "origin", "refs/heads/$wanted*"], "Abduct cannot read the branches")?
     let name = wanted.clone()
     for n in 2..100 {
         let taken = false

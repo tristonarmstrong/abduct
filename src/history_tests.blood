@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn says(id: str, args: str) -> str {
     assistant_message(Reply { reasoning: "r", calls: [Call { id: id.clone(), name: "bash", args: args.clone() }] })

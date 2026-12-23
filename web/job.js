@@ -241,7 +241,7 @@ export class JobView {
     s.stages = STAGES.map((name) => ({ name, li: h("li", null, h("span.name", null, name), h("span.time")) }));
     this.root.replaceChildren(
       h("aside.rail", null,
-        h("a.home", { href: "#", "aria-label": "factory, all jobs" }, h("span.wordmark", null, "FACTORY")),
+        h("a.home", { href: "#", "aria-label": "abduct, all jobs" }, h("span.wordmark", null, "ABDUCT")),
         s.drop = h("div.small-drop"),
         h("div.about", null, s.from = h("p.from"), s.title = h("h1")),
         h("ol.stages", { "aria-label": "stages" }, s.stages.map((x) => x.li)),

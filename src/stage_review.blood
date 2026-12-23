@@ -1,6 +1,6 @@
 /// Stage `review`: a model with a new context tests the change in its own container. It must prove
-/// each problem with a command, and Factory runs that command again in a clean container.
-namespace factory
+/// each problem with a command, and Abduct runs that command again in a clean container.
+namespace abduct
 
 priv const MAX_REVIEW_TURNS: u64 = 40
 priv const MAX_REVIEW_COST: f64 = 0.15

@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn tool(name: str, args: str) -> Tool fails { BadCall } { Tool.of(Call { id: "x", name: name.clone(), args: args.clone() })? }
 

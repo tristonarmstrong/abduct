@@ -1,6 +1,6 @@
 /// The messages of the model, one JSON text for each line in `messages.jsonl`. The lines are never
 /// changed, so the start of each request stays the same and DeepSeek can use its cache.
-namespace factory
+namespace abduct
 
 priv const SAME_REMIND: u64 = 3
 /// After this many equal calls in a row, the model does not make progress.
@@ -84,7 +84,7 @@ pub fn History.note(mut h: History, line: str) -> bool {
 /// Adds a message to the file and to memory.
 pub fn History.add(mut h: History, line: str) needs { std.sys.Fs } fails { Halt } {
     append_private(h.path, "$line\n") catch {
-        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the messages of the job." }
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot write the messages of the job." }
     }
     let _ = h.note(line)
 }

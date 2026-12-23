@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "a UI path cannot leave the UI folder" {
     assert file_name("/app.js") == "app.js" && file_name("/fonts/a.woff2") == "fonts/a.woff2"
@@ -8,6 +8,6 @@ test "a UI path cannot leave the UI folder" {
 }
 
 test "the session cookie is found and compared" {
-    assert cookie_value("a=1; factory=xyz; b=2", "factory") == "xyz" && cookie_value("xfactory=1", "factory") == ""
+    assert cookie_value("a=1; abduct=xyz; b=2", "abduct") == "xyz" && cookie_value("xabduct=1", "abduct") == ""
     assert same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("", "") && !same_secret("a", "ab")
 }

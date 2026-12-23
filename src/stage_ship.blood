@@ -1,16 +1,16 @@
 /// Stage `ship`: puts the checked patch in the clean clone, commits, pushes and opens a draft PR.
-namespace factory
+namespace abduct
 
 /// Text from the model must not notify people on GitHub.
 priv fn quiet(s: str) -> str { s.replace("@", "@\u{200b}") }
 
-/// The text of the PR, or of the comment on an existing PR. Factory writes it, not the model.
+/// The text of the PR, or of the comment on an existing PR. Abduct writes it, not the model.
 pub fn pr_text(r: Rec) -> str {
     let out = "${quiet(r.summary)}\n\n**Checks**\n\n"
-    if r.checks.is_empty() { out.push("Factory found no checks in this repository, so nothing tested this change automatically.\n") }
+    if r.checks.is_empty() { out.push("Abduct found no checks in this repository, so nothing tested this change automatically.\n") }
     for c in r.checks {
         let result = if is_any(c.name, r.slow) {
-            "did not end in ${BASE_SECONDS / 60} minutes before this change, so Factory did not use it"
+            "did not end in ${BASE_SECONDS / 60} minutes before this change, so Abduct did not use it"
         } else if is_any(c.name, r.accepted) {
             "**fails with this change**"
         } else if is_any(c.name, r.known) {
@@ -26,30 +26,30 @@ pub fn pr_text(r: Rec) -> str {
         for n in r.review_notes { out.push("- ${quiet(n)}\n") }
     }
     if r.job.kind == "issue" { out.push("\nFixes #${r.job.number}\n") }
-    out.push("\nMade by Factory. A person must review it before the merge.\n")
+    out.push("\nMade by Abduct. A person must review it before the merge.\n")
     out
 }
 
 /// Makes the commit in the clean clone, if an earlier period did not make it. After the first push
-/// the parent is the last commit that Factory pushed.
+/// the parent is the last commit that Abduct pushed.
 priv fn commit(mut s: Shift) needs { Rig } fails { Halt } {
     let id = s.id()
-    let head = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Factory cannot read the clone")?
+    let head = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Abduct cannot read the clone")?
     if s.rec.commit != "" && s.rec.commit == head { return }
     let _ = parse_patch(s.patch()) catch { BadPatch { message } => fail Halt.Failed { why: "The patch is not valid: $message." } }
-    let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Factory cannot reset the clone")?
+    let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Abduct cannot reset the clone")?
     let _ = git_or_fail(s.cfg, id, ["apply", "--index", "--whitespace=nowarn", "${s.dir()}/patch.diff"], "The change does not apply to the clean clone")?
-    if s.rec.head() != "" { let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--soft", s.rec.head()], "Factory cannot use the last commit")? }
+    if s.rec.head() != "" { let _ = git_or_fail(s.cfg, id, ["reset", "--quiet", "--soft", s.rec.head()], "Abduct cannot use the last commit")? }
     s.put("commit.txt", "${s.rec.title}\n\n${s.rec.summary}\n")?
     let args: Vec<str> = []
-    if git(s.cfg, id, ["config", "user.email"])?.text().trim() == "" { args = ["-c", "user.name=Factory", "-c", "user.email=factory@localhost"] }
+    if git(s.cfg, id, ["config", "user.email"])?.text().trim() == "" { args = ["-c", "user.name=Abduct", "-c", "user.email=abduct@localhost"] }
     for a in ["commit", "--quiet", "--no-verify", "--file=${s.dir()}/commit.txt"] { args.push(a.clone()) }
-    let _ = git_or_fail(s.cfg, id, args, "Factory cannot make the commit")?
-    s.rec.commit = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Factory cannot read the commit")?
+    let _ = git_or_fail(s.cfg, id, args, "Abduct cannot make the commit")?
+    s.rec.commit = git_or_fail(s.cfg, id, ["rev-parse", "HEAD"], "Abduct cannot read the commit")?
     s.save()
 }
 
-/// What Factory does before a push, from the commit that the remote branch has.
+/// What Abduct does before a push, from the commit that the remote branch has.
 @derive(Copy, std.Eq, std.Show)
 pub enum PushPlan { Push, Done, Moved }
 
@@ -58,7 +58,7 @@ pub fn PushPlan.of(remote: str, expected: str, commit: str) -> PushPlan {
     if remote == commit { .Done } else if remote == expected { .Push } else { .Moved }
 }
 
-/// The commit that Factory expects on the branch: its own last push, or the base of a PR.
+/// The commit that Abduct expects on the branch: its own last push, or the base of a PR.
 priv fn expected_head(r: Rec) -> str {
     if r.head() != "" { r.head() } else if r.job.kind == "pr" { r.base_sha.clone() } else { "" }
 }
@@ -66,13 +66,13 @@ priv fn expected_head(r: Rec) -> str {
 priv fn push(mut s: Shift) needs { Rig } fails { Halt, GhError } {
     let id = s.id()
     if s.rec.branch == "" {
-        s.rec.branch = if s.rec.job.kind == "pr" { s.rec.base_branch.clone() } else { free_branch(s.cfg, id, "factory/${s.rec.job.number}-${slug_of(s.rec.job.title)}")? }
+        s.rec.branch = if s.rec.job.kind == "pr" { s.rec.base_branch.clone() } else { free_branch(s.cfg, id, "abduct/${s.rec.job.number}-${slug_of(s.rec.job.title)}")? }
         s.save()
     }
     if !can_push(s)? { return }
     let r = git(s.cfg, id, ["push", "origin", "HEAD:refs/heads/${s.rec.branch}"])?
     if r.ok() { return }
-    // Another push can come between the look and the push. GitHub refuses the push of Factory then.
+    // Another push can come between the look and the push. GitHub refuses the push of Abduct then.
     if can_push(s)? { fail GhError { why: r.trouble() } }
 }
 
@@ -84,12 +84,12 @@ priv fn can_push(s: Shift) -> bool needs { Rig } fails { Halt, GhError } {
         .Done => false
         .Moved => {
             if s.rec.head() != "" { fail Halt.Over { note: MOVED } }
-            fail Halt.Failed { why: "Another person changed the branch ${s.rec.branch} while Factory worked. Nothing was pushed. Drop the link again." }
+            fail Halt.Failed { why: "Another person changed the branch ${s.rec.branch} while Abduct worked. Nothing was pushed. Drop the link again." }
         }
     }
 }
 
-pub const MOVED: str = "Another person changed the branch. Factory does not touch it."
+pub const MOVED: str = "Another person changed the branch. Abduct does not touch it."
 
 priv fn ask_github(mut s: Shift, title: str, body: str, why: str) needs { Rig } fails { Halt } {
     ask_user(mut s.rec, Card {
@@ -104,7 +104,7 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     commit(mut s)?
     s.now("Pushes the branch")
     try { push(mut s)? } catch {
-        GhError { why } => ask_github(mut s, "Factory cannot push the branch", "The change is ready. The branch is ${s.rec.branch}.", why)?
+        GhError { why } => ask_github(mut s, "Abduct cannot push the branch", "The change is ready. The branch is ${s.rec.branch}.", why)?
         _ => ?
     }
     if job.pr_url is .None {
@@ -133,7 +133,7 @@ priv fn publish(mut s: Shift, job: Job) -> str needs { Rig } fails { Halt } {
         if old != "" { old } else { open_pr(s.cfg, job, s.rec.base_branch, s.rec.branch, s.rec.title, file)? }
     } catch {
         GhError { why } => {
-            ask_github(mut s, "Factory cannot open the pull request", "The branch ${s.rec.branch} is on GitHub.", why)?
+            ask_github(mut s, "Abduct cannot open the pull request", "The branch ${s.rec.branch} is on GitHub.", why)?
             ""
         }
         _ => ?

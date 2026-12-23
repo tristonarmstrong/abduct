@@ -33,6 +33,6 @@ chmod +x "$wrapper"
 
 mkdir -p "$here/../web"
 cd "$here"
-BLOOD_WASM_LD="$wrapper" blood build factoryfx --target wasm32-unknown-unknown --emit cdylib -o "$here/../web/blood.wasm"
+BLOOD_WASM_LD="$wrapper" blood build abductfx --target wasm32-unknown-unknown --emit cdylib -o "$here/../web/blood.wasm"
 chmod 644 "$here/../web/blood.wasm"
 ls -l "$here/../web/blood.wasm"

@@ -1,5 +1,5 @@
 /// Small float helpers and a deterministic random generator.
-namespace factoryfx
+namespace abductfx
 
 pub const TAU: f32 = 6.2831855
 

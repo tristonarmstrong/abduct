@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes desktop/factory.png, the head of the alien, from web2/assets. Run it only when the picture changes. It needs Pillow.
+"""Makes desktop/abduct.png, the head of the alien, from web2/assets. Run it only when the picture changes. It needs Pillow.
 
 The colours come from mascot-source.png. The outline of the head comes from the head in cast.webp."""
 import json, os, re
@@ -33,4 +33,4 @@ tile = Image.composite(Image.new("RGBA", (SIZE, SIZE), "#86e3a6"), Image.new("RG
 head.thumbnail((SIZE * 0.86, SIZE * 0.86), Image.LANCZOS)
 tile.alpha_composite(head, ((SIZE - head.width) // 2, (SIZE - head.height) // 2))
 tile.putalpha(shape.resize((SIZE, SIZE), Image.LANCZOS))
-tile.save(f"{HERE}/factory.png", optimize=True)
+tile.save(f"{HERE}/abduct.png", optimize=True)

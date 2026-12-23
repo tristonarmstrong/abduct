@@ -1,6 +1,6 @@
 /// Runs child processes. Each argument is one item of `argv`: no text goes through a host shell.
 /// A child ends at once when the user stops the job or the app closes.
-namespace factory
+namespace abduct
 
 /// What the workers need from the machine.
 pub bundle Rig = { Desk, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }

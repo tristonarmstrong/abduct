@@ -4,7 +4,7 @@ python3 fairjudge.py --all: judges all saved patches of the fair tasks, 3 contai
 import json,subprocess,re,os,sys,glob
 from concurrent.futures import ThreadPoolExecutor
 HERE=os.path.dirname(os.path.abspath(__file__))
-R=os.environ.get('FACTORY_BENCH') or os.path.expanduser('~/.cache/factory-bench')
+R=os.environ.get('ABDUCT_BENCH') or os.path.expanduser('~/.cache/abduct-bench')
 TEST=re.compile(r'(^|/)(tests?|testing|__tests__|testdata)/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)conftest\.py$|\.(test|spec)\.[cm]?[jt]sx?$')
 def strip(patch):
     """Drops each file section of the patch that is a test file."""

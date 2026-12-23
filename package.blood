@@ -1,8 +1,8 @@
-/// Factory: a local software factory. It takes a GitHub issue or PR link and opens a draft PR.
+/// Abduct: a local software factory. It takes a GitHub issue or PR link and opens a draft PR.
 Package {
-    name: "factory"
+    name: "abduct"
     src: "src"
-    entry: "factory.main"
+    entry: "abduct.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

@@ -2,7 +2,7 @@
 import json,subprocess,re,os,sys,shutil
 from concurrent.futures import ThreadPoolExecutor
 HERE=os.path.dirname(os.path.abspath(__file__))
-R=os.environ.get('FACTORY_BENCH') or os.path.expanduser('~/.cache/factory-bench')
+R=os.environ.get('ABDUCT_BENCH') or os.path.expanduser('~/.cache/abduct-bench')
 PY="python3 -m pip install --quiet --break-system-packages -e . pytest"
 T={
 "executablebooks/markdown-it-py#439":("py",PY+" pytest-regressions linkify-it-py","python3 -m pytest -q {f}"),
@@ -72,7 +72,7 @@ def prep(k):
     t=test.format(f=' '.join(run),o=' '.join(out))
     c='judge-'+name(k);img='localhost/'+c
     sh('podman','rm','-f','-t0',c,ok=False)
-    sh('podman','run','-d','--name',c,'--label','eval=1','--memory=4g','localhost/factory-box','sleep','infinity')
+    sh('podman','run','-d','--name',c,'--label','eval=1','--memory=4g','localhost/abduct-box','sleep','infinity')
     try:
         sh('podman','cp',b+'/.',c+':/work')
         p=sh('podman','exec','-w','/work',c,'timeout','500','bash','-c',inst,ok=False)

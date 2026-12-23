@@ -1,6 +1,6 @@
 /// Reads the patch that comes out of the box. The box is not trusted, so this parser accepts only
-/// the exact form that Factory asks `git diff` for. All other text fails.
-namespace factory
+/// the exact form that Abduct asks `git diff` for. All other text fails.
+namespace abduct
 
 @derive(Copy, std.Eq, std.Show)
 pub enum Change { Added, Modified, Deleted }

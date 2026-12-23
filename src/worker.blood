@@ -1,5 +1,5 @@
 /// The tasks behind the web server: one worker that does the jobs, and one helper for small work.
-namespace factory
+namespace abduct
 
 /// Works on `rec` until the job is over or waits.
 priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {

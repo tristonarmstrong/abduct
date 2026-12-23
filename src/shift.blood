@@ -1,6 +1,6 @@
 /// One period of work on a job: from the moment that the worker takes it until the job is over or
 /// waits. Each stage reads the saved record, so a new period continues where the last one ended.
-namespace factory
+namespace abduct
 
 pub struct Shift {
     pub rec: Rec
@@ -8,7 +8,7 @@ pub struct Shift {
     pub h: History = History {}
     /// The work container runs, and no old command is in it.
     pub alive: bool = false
-    /// The git tree of the work container after the last change that Factory saw, or "".
+    /// The git tree of the work container after the last change that Abduct saw, or "".
     pub tree: str = ""
 }
 
@@ -54,7 +54,7 @@ pub fn Shift.back_to_work(mut s: Shift, note: str, text: str) needs { Desk, std.
 pub fn Shift.messages_file(s: Shift) -> str { "${s.dir()}/messages.jsonl" }
 
 /// Makes the work container ready. If it is gone, the job starts again from `setup`. After a push the
-/// job cannot start again, so Factory makes the container again from the base and the patch.
+/// job cannot start again, so Abduct makes the container again from the base and the patch.
 pub fn Shift.wake_box(mut s: Shift) -> bool needs { Rig } fails { Halt } {
     if s.alive { return true }
     if revive_box(s.rec.job.id, s.box())? {
@@ -74,7 +74,7 @@ pub fn Shift.wake_box(mut s: Shift) -> bool needs { Rig } fails { Halt } {
 /// Saves text in the folder of the job.
 pub fn Shift.put(s: Shift, name: str, text: [u8]) needs { std.sys.Fs } fails { Halt } {
     write_private("${s.dir()}/$name", text) catch {
-        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write $name." }
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot write $name." }
     }
 }
 

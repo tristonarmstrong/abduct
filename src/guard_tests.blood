@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn many(block: str, count: u64) -> str { block.repeat(count) }
 

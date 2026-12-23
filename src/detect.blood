@@ -1,6 +1,6 @@
 /// Finds how a repository installs its dependencies and how it checks itself. The input is the
 /// names in the top folder and the text of a few files, so this code runs no repository code.
-namespace factory
+namespace abduct
 
 /// One command that runs in the box.
 @derive(std.Eq, std.Show, std.Json)
@@ -13,7 +13,7 @@ pub struct Step {
     pub optional: bool = false
 }
 
-/// What Factory knows about a repository before it runs a command.
+/// What Abduct knows about a repository before it runs a command.
 pub struct Tree {
     /// Names in the top folder.
     pub names: Vec<str> = []

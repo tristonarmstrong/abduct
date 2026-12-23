@@ -1,5 +1,5 @@
 /// The tools of the agent. The model writes the arguments, so each one is checked.
-namespace factory
+namespace abduct
 
 /// A call with good arguments.
 @derive(std.Eq, std.Show)

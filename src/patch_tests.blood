@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn why(text: str) -> str {
     try {

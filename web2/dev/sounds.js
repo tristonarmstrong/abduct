@@ -7,7 +7,7 @@ const CUES = [
   ["chirp", 8, "He says something: you touch him, or he laughs.", ["curious", "happy", "surprised", "grumpy", "giggle", "hum", "question", "yawn"]], ["whoosh", 9, "The UFO flies far."], ["press", 7, "You press a button."], ["pop", 2, "The agent starts a tool."], ["blub", 10, "The goo moves."], ["tick", 0, "The pointer comes to a button."], ["sleep", 11, "He sleeps and breathes."],
   ["beam", 12, "The tractor beam, a loop."], ["hum", 13, "The UFO hovers, a loop. You almost do not hear it."],
 ];
-const MARKS = ["good", "too loud", "annoying"], KEY = "factory-sounds";
+const MARKS = ["good", "too loud", "annoying"], KEY = "abduct-sounds";
 let marks = {}; try { marks = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
 const drawn = [];
 
@@ -36,7 +36,7 @@ function draw() {
     for (const b of c.marks) b.setAttribute("aria-pressed", String(marks[id(c)] === b.dataset.m));
   }
   const lines = MARKS.slice().reverse().map((m) => { const all = drawn.flatMap((c) => c.plays.map((_, i) => `${c.name} ${i + 1}`)).filter((k) => marks[k] === m).map((k) => { const v = CUES.find((c) => c[0] === k.split(" ")[0]), n = +k.split(" ")[1]; return v[3] ? `${k} (${v[3][n - 1]})` : v[1] > 11 ? v[0] : k; }); return all.length ? `${m}: ${all.join(", ")}` : ""; }).filter(Boolean);
-  $("text").value = lines.length ? `Factory sounds\n${lines.join("\n")}\nnot marked: ${drawn.reduce((n, c) => n + c.plays.length, 0) - Object.keys(marks).length}` : "No marks yet.";
+  $("text").value = lines.length ? `Abduct sounds\n${lines.join("\n")}\nnot marked: ${drawn.reduce((n, c) => n + c.plays.length, 0) - Object.keys(marks).length}` : "No marks yet.";
 }
 $("copy").onclick = async () => { const t = $("text"); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand("copy"); } put($("copy"), "Copied"); setTimeout(() => put($("copy"), "Copy the notes"), 1600); };
 $("clear").onclick = () => { marks = {}; try { localStorage.removeItem(KEY); } catch {} draw(); };

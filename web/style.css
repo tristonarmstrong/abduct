@@ -1,10 +1,10 @@
 /* Fonts: Recursive and Anton, both SIL OFL 1.1. See fonts/. */
-@font-face { font-family: "Factory Mono"; src: url(fonts/recursive-mono.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Abduct Mono"; src: url(fonts/recursive-mono.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: "Anton"; src: url(fonts/anton.woff2) format("woff2"); font-weight: 400; font-display: swap; }
 
 :root {
   --ground: #0a0a0a; --red: #dc1f3a; --bright: #e8324c; --ink: #f2f2f2; --ink-2: #8a8a8a; --ink-3: #7c7c7c; --line: #1d1d1d;
-  --mono: "Factory Mono", ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+  --mono: "Abduct Mono", ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
   --gutter: clamp(16px, 4vw, 48px); --rail: 260px; --gap: clamp(28px, 4vw, 60px);
   --page: calc(1240px + 2 * var(--gutter));
   --ease: cubic-bezier(.22, 1, .36, 1);

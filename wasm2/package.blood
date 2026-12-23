@@ -1,4 +1,4 @@
-/// `klectrfx`: the alien's sounds, goo and dust for the Factory UI v2, built to
+/// `klectrfx`: the alien's sounds, goo and dust for the Abduct UI v2, built to
 /// `web2/klectr.wasm`. No dependencies and no imports.
 Package {
     name: "klectrfx"

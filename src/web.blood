@@ -1,5 +1,5 @@
 /// The web server: the UI files, the API and the event stream. It listens on 127.0.0.1 only.
-namespace factory
+namespace abduct
 
 priv const R_HOME: u32 = 1
 priv const R_STATE: u32 = 2
@@ -11,7 +11,7 @@ priv const R_STOP: u32 = 7
 priv const R_EVENTS: u32 = 8
 priv const R_FILE: u32 = 9
 
-priv const COOKIE: str = "factory"
+priv const COOKIE: str = "abduct"
 priv const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
 
 @derive(std.Json)
@@ -93,11 +93,11 @@ priv fn refuse(req: http.Request, token: str) -> Option<http.Response> needs { D
         }
     }
     if !same_secret(cookie_value(req.header("Cookie") ?? "", COOKIE), token) {
-        return .Some(problem(403, "Open Factory from its program. This page has no session."))
+        return .Some(problem(403, "Open Abduct from its program. This page has no session."))
     }
     if req.method() is http.Method.Post {
-        if (req.header("X-Factory") ?? "") != "1" { return .Some(problem(403, "The request does not come from Factory.")) }
-        if req.header("Origin") is .Some(from) && from != origin { return .Some(problem(403, "The request does not come from Factory.")) }
+        if (req.header("X-Abduct") ?? "") != "1" { return .Some(problem(403, "The request does not come from Abduct.")) }
+        if req.header("Origin") is .Some(from) && from != origin { return .Some(problem(403, "The request does not come from Abduct.")) }
     }
     .None
 }

@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn names_of(steps: [Step]) -> str {
     let names: Vec<str> = [s.name.clone() for s in steps]

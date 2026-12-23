@@ -1,4 +1,4 @@
-// Mock factory. Serves web/ and plays the contract in docs/design.md with scripted jobs.
+// Mock abduct. Serves web/ and plays the contract in docs/design.md with scripted jobs.
 //   bun web/dev/mock.js [port]        default 4777
 //   http://127.0.0.1:4777/?scene=live one scene, see `scenes` below
 //   SPEED=4 bun web/dev/mock.js       four times faster
@@ -90,7 +90,7 @@ const cardKinds = {
   question: { title: "Which date format should the export use?", body: "The issue asks for \"a normal date\". The code has two formats now.",
     evidence: "src/export/csv.ts:41    format(row.date, \"yyyy-MM-dd\")\nsrc/export/pdf.ts:88    format(row.date, \"dd/MM/yyyy\")",
     options: [["ISO 8601, like 2026-12-22", true], ["day first, like 22/12/2026"], ["keep both"]] },
-  key: { title: "Factory needs a DeepSeek key.", body: "The key stays on this computer, in ~/.config/factory/key.", evidence: "",
+  key: { title: "Abduct needs a DeepSeek key.", body: "The key stays on this computer, in ~/.config/abduct/key.", evidence: "",
     options: [["save the key", true]], input: { label: "deepseek key", placeholder: "sk-…", secret: true } },
   diff: { title: "This change edits an existing test. Is that right?", body: "The old test expects the wrong result. The agent changed one line.",
     evidence: "--- a/test/csv.test.ts\n+++ b/test/csv.test.ts\n@@ -12,3 +12,3 @@\n test(\"counts rows\", () => {\n-  expect(parseRows(sample).length).toBe(2);\n+  expect(parseRows(sample).length).toBe(3);\n });",
@@ -226,7 +226,7 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
 
     push(j, { stage: "ship", now: "Opens the pull request" });
     ev("stage", { stage: "ship", status: "start", note: "" });
-    await tool("bash", "Pushes the branch", `git push origin factory/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      factory/42-csv-last-row", { ms: 1100 });
+    await tool("bash", "Pushes the branch", `git push origin abduct/${j.number}-csv-last-row`, "To github.com:acme/orders.git\n * [new branch]      abduct/42-csv-last-row", { ms: 1100 });
     ev("stage", { stage: "ship", status: "pass", note: "" });
     push(j, { status: "done", now: "The draft pull request is open", ended_at: quick ? clock : Date.now(), pr_url: `https://github.com/${j.repo}/pull/${j.number + 71}` });
   } catch (x) { if (x !== "gone" && x !== "until") throw x; }
@@ -324,7 +324,7 @@ Bun.serve({
       return m[2] ? new Response(patches[j.id], { headers: { "Content-Type": "text/plain; charset=utf-8" } }) : json({ job: j, events: logs[j.id] });
     }
     if (req.method === "POST") {
-      if (req.headers.get("X-Factory") !== "1") return json({ error: "Missing header." }, 403);
+      if (req.headers.get("X-Abduct") !== "1") return json({ error: "Missing header." }, 403);
       const b = await req.json();
       if (path === "/api/drop") {
         const g = String(b.url).match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d+)/);
@@ -363,4 +363,4 @@ Bun.serve({
     return new Response(file, { headers: { "Content-Security-Policy": CSP, "Cache-Control": "no-store" } });
   },
 });
-console.log(`mock factory: http://127.0.0.1:${port}/  scenes: ${Object.keys(scenes).join(" ")}`);
+console.log(`mock abduct: http://127.0.0.1:${port}/  scenes: ${Object.keys(scenes).join(" ")}`);

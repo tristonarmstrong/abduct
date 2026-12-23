@@ -1,5 +1,5 @@
 /// The diff rules: a change that breaks one of them needs a decision from the user.
-namespace factory
+namespace abduct
 
 /// More changed lines than this need a decision.
 pub const MAX_LINES: u64 = 800

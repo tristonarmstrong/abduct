@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "a work container has no network, no host folder, no capabilities and no secrets" {
     let a = std.text.join(start_args(test_config(), "j1", "n", "img", .Off), " ")

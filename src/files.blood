@@ -1,5 +1,5 @@
 /// Small file helpers. Files with private data get mode 0600, and folders get mode 0700.
-namespace factory
+namespace abduct
 
 priv const MODE_FILE: u32 = 384
 priv const MODE_DIR: u32 = 448

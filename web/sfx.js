@@ -9,7 +9,7 @@ const GAIN = [0.22, 0.6, 0.26, 0.5, 0.6, 0.6, 0.5, 0.4];
 
 let ctx = null, out = null, muted = false, lastAny = 0;
 const last = new Array(8).fill(-1e9), cache = new Map();
-try { muted = localStorage.getItem("factory-muted") === "1"; } catch {}
+try { muted = localStorage.getItem("abduct-muted") === "1"; } catch {}
 
 // Browsers allow sound only after a gesture.
 function wake() {
@@ -96,7 +96,7 @@ export function bindMute(button) {
   };
   button.addEventListener("click", () => {
     muted = !muted;
-    try { localStorage.setItem("factory-muted", muted ? "1" : "0"); } catch {}
+    try { localStorage.setItem("abduct-muted", muted ? "1" : "0"); } catch {}
     show();
     if (!muted) { wake(); setTimeout(() => play(PRESS), 40); }
   });

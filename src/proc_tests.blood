@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn sh(script: str) -> Vec<str> { ["sh", "-c", script.clone()] }
 

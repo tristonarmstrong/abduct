@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "a trap and a signal are crashes, and a normal end is not" {
     assert crash_reason(std.sys.Exit.Code { code: 0u8 }) == "" && crash_reason(std.sys.Exit.Code { code: 1u8 }) == ""

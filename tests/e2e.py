@@ -47,13 +47,13 @@ def wait(check, what, seconds=90):
 
 
 class App:
-    """One Factory in its own folder, with its own fake GitHub."""
+    """One Abduct in its own folder, with its own fake GitHub."""
 
     def __init__(self, answer, key=KEY, web=None, files=None, env=None, program=None, **github):
-        self.dir = tempfile.mkdtemp(prefix="factory-e2e-")
+        self.dir = tempfile.mkdtemp(prefix="abduct-e2e-")
         self.home, self.config = f"{self.dir}/home", f"{self.dir}/config"
         self.model, self.web = MockModel(answer), web
-        self.files, self.env, self.program = {**FILES, **(files or {})}, env or {}, program or f"{ROOT}/out/factory"
+        self.files, self.env, self.program = {**FILES, **(files or {})}, env or {}, program or f"{ROOT}/out/abduct"
         self.remote = f"{self.dir}/git/acme/calc.git"
         self.events, self.proc = [], None
         self.make_repo()
@@ -91,13 +91,13 @@ class App:
         subprocess.run(["git", "clone", "-q", "--bare", src, self.remote], check=True, env=env)
 
     def start(self):
-        env = {**os.environ, "FACTORY_HOME": self.home, "FACTORY_CONFIG": self.config, "FACTORY_PORT": str(self.port),
-               "FACTORY_MODEL_URL": self.model.url, "FACTORY_GH": f"{HERE}/fake_gh", "FACTORY_NO_OPEN": "1", "FACTORY_POLL_MS": "200",
+        env = {**os.environ, "ABDUCT_HOME": self.home, "ABDUCT_CONFIG": self.config, "ABDUCT_PORT": str(self.port),
+               "ABDUCT_MODEL_URL": self.model.url, "ABDUCT_GH": f"{HERE}/fake_gh", "ABDUCT_NO_OPEN": "1", "ABDUCT_POLL_MS": "200",
                "FAKE_GH": f"{self.dir}/gh", "GIT_CONFIG_GLOBAL": f"{self.dir}/gitconfig"}
         env.pop("DEEPSEEK_API_KEY", None)
-        env.pop("FACTORY_WEB", None)
+        env.pop("ABDUCT_WEB", None)
         if self.web:
-            env["FACTORY_WEB"] = self.web
+            env["ABDUCT_WEB"] = self.web
         env |= self.env
         self.log = open(f"{self.dir}/log", "a")
         self.proc = subprocess.Popen([self.program], env=env, stdout=self.log, stderr=self.log)
@@ -115,7 +115,7 @@ class App:
 
     def listen(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=300)
-        c.request("GET", "/api/events", headers={"Cookie": f"factory={self.token}"})
+        c.request("GET", "/api/events", headers={"Cookie": f"abduct={self.token}"})
         r = c.getresponse()
         assert r.status == 200 and r.headers["Content-Type"].startswith("text/event-stream"), r.status
 
@@ -135,9 +135,9 @@ class App:
     def ask(self, method, path, body=None, headers=None, cookie=True):
         h = {"Host": f"127.0.0.1:{self.port}"}
         if cookie:
-            h["Cookie"] = f"factory={self.token}"
+            h["Cookie"] = f"abduct={self.token}"
         if method == "POST":
-            h |= {"X-Factory": "1", "Content-Type": "application/json"}
+            h |= {"X-Abduct": "1", "Content-Type": "application/json"}
         h |= headers or {}
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.request(method, path, json.dumps(body) if body is not None else None, {k: v for k, v in h.items() if v is not None})
@@ -242,7 +242,7 @@ class App:
 
     def pushed(self):
         """The files that the branch of the PR changes."""
-        branch = [b for b in self.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split() if b.startswith("factory/")]
+        branch = [b for b in self.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split() if b.startswith("abduct/")]
         assert len(branch) == 1, branch
         return branch[0], self.git("diff", "--name-only", "main", branch[0]).split()
 
@@ -316,7 +316,7 @@ def test_happy(t):
     assert (j["files"], j["added"], j["removed"]) == (2, 6, 1), j
     assert abs(j["cost_usd"] - 6 * (600 * .006 + 400 * .3 + 100 * 1.2) / 1e6) < 1e-9, j["cost_usd"]
     branch, files = app.pushed()
-    assert branch == "factory/7-add-gives-the-wrong-sum" and files == ["calc.py", "tests/test_add.py"], (branch, files)
+    assert branch == "abduct/7-add-gives-the-wrong-sum" and files == ["calc.py", "tests/test_add.py"], (branch, files)
     assert "return a + b" in app.git("show", f"{branch}:calc.py") and "return a - b" in app.git("show", "main:calc.py")
     [pr] = app.writes()
     assert "--draft" in pr["args"] and pr["args"][pr["args"].index("--head") + 1] == branch and "Fixes #7" in pr["body"] and "passes" in pr["body"]
@@ -463,12 +463,12 @@ def test_guard(t):
     link = {"url": "https://github.com/acme/calc/issues/7"}
     for path in ("/", "/app.js", "/api/state", "/api/events", "/api/jobs/j1"):
         assert app.ask("GET", path, cookie=False)[0] == 403, path
-        assert app.ask("GET", path, headers={"Cookie": "factory=" + "0" * 64})[0] == 403, path
+        assert app.ask("GET", path, headers={"Cookie": "abduct=" + "0" * 64})[0] == 403, path
         assert app.ask("GET", path, headers={"Host": f"evil.example:{app.port}"})[0] == 403, path
         assert app.ask("GET", path, headers={"Host": f"localhost:{app.port}"})[0] == 403, path
     assert app.ask("GET", "/?k=wrong", cookie=False)[0] == 403
     assert app.ask("POST", "/api/drop", link, cookie=False)[0] == 403
-    assert app.ask("POST", "/api/drop", link, {"X-Factory": None})[0] == 403
+    assert app.ask("POST", "/api/drop", link, {"X-Abduct": None})[0] == 403
     assert app.ask("POST", "/api/drop", link, {"Host": "evil.example"})[0] == 403
     assert app.ask("POST", "/api/drop", link, {"Origin": "http://evil.example"})[0] == 403
     assert not app.state()["jobs"]
@@ -487,11 +487,11 @@ def test_guard(t):
         assert "script-src 'self' 'wasm-unsafe-eval'" in head["Content-Security-Policy"] and head["X-Content-Type-Options"] == "nosniff"
     for path in ("/dev/mock.js", "/dev/../dev/mock.js", "/../package.blood", "/%2e%2e/package.blood", "/fonts/../../package.blood", "/none.js", "/api/jobs/../../token", "/api/jobs/j9"):
         status, _, data = app.ask("GET", path)
-        assert status in (400, 404) and b"factory.main" not in data, (path, status)
+        assert status in (400, 404) and b"abduct.main" not in data, (path, status)
 
 
 def test_web(t):
-    """FACTORY_WEB gives a different UI folder. Large files come complete. A symlink cannot leave the folder."""
+    """ABDUCT_WEB gives a different UI folder. Large files come complete. A symlink cannot leave the folder."""
     with tempfile.TemporaryDirectory() as web:
         os.mkdir(f"{web}/dev")
         types = {"index.html": "text/html", "a.png": "image/png", "a.webp": "image/webp", "a.ttf": "font/ttf", "a.woff2": "font/woff2", "a.wasm": "application/wasm"}
@@ -563,7 +563,7 @@ def test_crash(t):
     assert app.pushed()[1] == ["calc.py", "tests/test_add.py"] and open(f"{app.home}/token").read().strip() == token
     log = open(f"{app.home}/crash.log").read()
     assert "signal 11" in log and "(1 of 5" in log, log
-    assert "Factory crashed and started again" in app.ask("GET", f"/api/jobs/{job}")[2].decode()
+    assert "Abduct crashed and started again" in app.ask("GET", f"/api/jobs/{job}")[2].decode()
 
     limit = 99
     job = app.drop("https://github.com/acme/calc/issues/9")
@@ -620,7 +620,7 @@ def test_rounds(t):
 
 
 def test_review(t):
-    """The reviewer tests the change in its own container. Factory proves each problem, and the agent can say that it is not real."""
+    """The reviewer tests the change in its own container. Abduct proves each problem, and the agent can say that it is not real."""
     proof = "ls evil.txt; git diff HEAD --stat | tail -1; python3 -c 'from calc import add; print(add([1], [2]))'; exit 4"
     seen = {}
 
@@ -682,15 +682,15 @@ def test_review_restart(t):
 
 
 def test_review_limits(t):
-    """A review that costs too much, takes too long or never ends does not hold the job. FACTORY_REVIEW=off skips it."""
+    """A review that costs too much, takes too long or never ends does not hold the job. ABDUCT_REVIEW=off skips it."""
     much = {"prompt_tokens": 1000, "completion_tokens": 130_000, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 400}
     look = lambda n: say(call("bash", title="Looks", command=f"echo {n}"))
     cases = {
         "cost limit": ({}, lambda n, body: {**look(n), "usage": much}, 1),
-        "time limit": ({"FACTORY_REVIEW_MS": "3000"}, lambda n, body: {**say(text="Hm"), "hang": True}, 1),
+        "time limit": ({"ABDUCT_REVIEW_MS": "3000"}, lambda n, body: {**say(text="Hm"), "hang": True}, 1),
         "40 steps": ({}, lambda n, body: look(n), 40),
         "no clear result": ({}, lambda n, body: say(text="It is good."), 3),
-        "": ({"FACTORY_REVIEW": "off"}, None, 0),
+        "": ({"ABDUCT_REVIEW": "off"}, None, 0),
     }
     for want, (env, test, count) in cases.items():
         app = t.app(script(say(FIX), say(DONE)), env=env)
@@ -705,14 +705,14 @@ def test_review_limits(t):
 
 
 def test_review_blind(t):
-    """FACTORY_REVIEW=blind: the review sees only the diff. It sends the work back one time. A change that needs a missing balance waits at a card."""
+    """ABDUCT_REVIEW=blind: the review sees only the diff. It sends the work back one time. A change that needs a missing balance waits at a card."""
     def review(body):
         if not paid:
             return 402
         assert "<diff>" in last(body) and len(body["messages"]) == 2
         return say(text='{"ok": false, "problems": ["calc.py: there is no test @bob"]}')
     paid = []
-    app = t.app(script(say(FIX), say(DONE), say(NEW_TEST), say(DONE)), env={"FACTORY_REVIEW": "blind"})
+    app = t.app(script(say(FIX), say(DONE), say(NEW_TEST), say(DONE)), env={"ABDUCT_REVIEW": "blind"})
     app.model.review = review
     job = app.drop()
     card = app.card("trouble")
@@ -764,7 +764,7 @@ def note(app, job):
 
 def test_ci_queue(t):
     """A job that watches does not hold the queue. A PR with no CI is done after some time."""
-    app = t.app(lambda n, body: [say(FIX), say(DONE)][n], ci=[[RUNS]], env={"FACTORY_POLL_MS": "1000"})
+    app = t.app(lambda n, body: [say(FIX), say(DONE)][n], ci=[[RUNS]], env={"ABDUCT_POLL_MS": "1000"})
     first = app.drop()
     j = app.until(first, "watching")
     assert j["stage"] == "watch" and j["pr_url"] == "https://github.com/acme/calc/pull/99", j
@@ -841,7 +841,7 @@ def push_as_person(app, branch):
 
 
 def test_ci_moved(t):
-    """A person pushes during the watch, and during a repair. Factory stops and does not touch the branch."""
+    """A person pushes during the watch, and during a repair. Abduct stops and does not touch the branch."""
     app = t.app(script(say(FIX), say(DONE)), ci=[[RUNS]])
     job = app.drop()
     app.until(job, "watching")
@@ -880,7 +880,7 @@ def test_ci_end(t):
 
 def test_ci_offline(t):
     """GitHub gives only errors for the complete time of the watch. The job is done, with a note."""
-    app = t.app(script(say(FIX), say(DONE)), ci=[[RUNS]], env={"FACTORY_POLL_MS": "50"})
+    app = t.app(script(say(FIX), say(DONE)), ci=[[RUNS]], env={"ABDUCT_POLL_MS": "50"})
     job = app.drop()
     wait(lambda: app.job(job)["pr_url"], "the pull request")
     app.github(offline=True)
@@ -962,33 +962,33 @@ def test_box(t):
     with tempfile.TemporaryDirectory() as root:
         os.makedirs(f"{root}/out")
         os.makedirs(f"{root}/box")
-        shutil.copy(f"{ROOT}/out/factory", f"{root}/out/factory")
+        shutil.copy(f"{ROOT}/out/abduct", f"{root}/out/abduct")
         made = []
         try:
             for n in "12":
                 open(f"{root}/box/Containerfile", "w").write(f"FROM {base}\nENV TEST_BOX={n}{os.getpid()}\n")
-                app = t.app(script(say(call("bash", command="echo box $TEST_BOX")), say(FIX), say(DONE)), program=f"{root}/out/factory")
+                app = t.app(script(say(call("bash", command="echo box $TEST_BOX")), say(FIX), say(DONE)), program=f"{root}/out/abduct")
                 wait(lambda: app.state()["ready"]["box"] is False, "the state says that there is no box", 10)
                 app.until(app.drop(), "done")
                 assert f"box {n}{os.getpid()}" in last(app.model.work()[1]) and app.seen("tool", call="build-box")
                 assert app.seen("ready")[-1]["value"]["box"] is True
                 made.append(app)
         finally:
-            for line in sh("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "label=factory.app=1").stdout.split():
+            for line in sh("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "label=abduct.app=1").stdout.split():
                 if f"{os.getpid()}" in sh("podman", "image", "inspect", "--format", "{{.Config.Env}}", line).stdout:
                     sh("podman", "rmi", line)
 
 
 def test_desktop(t):
     """The menu entry: install and uninstall in a temporary home. A second start only opens the window."""
-    with tempfile.TemporaryDirectory(prefix="factory home ") as home:
+    with tempfile.TemporaryDirectory(prefix="abduct home ") as home:
         env = {"HOME": home, "PATH": "/usr/bin:/bin"}
         for _ in range(2):
             r = sh(f"{ROOT}/desktop/install.sh", env=env)
             assert r.returncode == 0, r.stderr
-        entry = f"{home}/.local/share/applications/factory.desktop"
+        entry = f"{home}/.local/share/applications/abduct.desktop"
         lines = dict(l.split("=", 1) for l in open(entry).read().splitlines() if "=" in l)
-        assert lines["Exec"] == f'"{ROOT}/out/factory"' and os.path.getsize(lines["Icon"]) > 1000 and lines["Icon"].startswith(home), lines
+        assert lines["Exec"] == f'"{ROOT}/out/abduct"' and os.path.getsize(lines["Icon"]) > 1000 and lines["Icon"].startswith(home), lines
         check = sh("desktop-file-validate", entry)
         assert check.returncode == 0, check.stdout
 
@@ -998,7 +998,7 @@ def test_desktop(t):
         open(f"{bin_}/google-chrome", "w").write(f'#!/bin/sh\necho "$@" >> "{home}/opened"\n')
         os.chmod(f"{bin_}/google-chrome", 0o755)
         opened = lambda: open(f"{home}/opened").read().splitlines() if os.path.exists(f"{home}/opened") else []
-        app = t.app(script(say(FIX), say(DONE)), env={"PATH": bin_, "FACTORY_NO_OPEN": "0"})
+        app = t.app(script(say(FIX), say(DONE)), env={"PATH": bin_, "ABDUCT_NO_OPEN": "0"})
         wait(lambda: len(opened()) == 1, "the window opens", 10)
         job = app.drop()
         first, port = app.proc, app.port
@@ -1026,7 +1026,7 @@ def test_hostile(t):
     app = t.app(script(say(FIX, call("bash", command=trick)), say(DONE), say(call("bash", command="rm leak up")), say(DONE)))
     job = app.drop()
     app.until(job, "done")
-    assert "Factory cannot use your change" in last(app.model.work()[2])
+    assert "Abduct cannot use your change" in last(app.model.work()[2])
     assert app.pushed()[1] == ["calc.py"] and not os.path.exists("/tmp/owned")
 
 

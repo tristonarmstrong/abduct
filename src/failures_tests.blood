@@ -1,5 +1,5 @@
 /// The texts are parts of the real output of each program.
-namespace factory
+namespace abduct
 
 priv const PYTEST: str = "    @pytest.fixture\n               ^^^^^^^^^^^^^^^^^^^^^\n                      ^^^^^^^^^^^\n    @pytest.mark.parametrize(\"v\",[\"a - b\",\"c\"])\n                   ^^^^^^^^^^^^^\n=========================== short test summary info ============================\nFAILED test_a.py::TestA::test_x - assert 1 == 2\nFAILED test_a.py::test_p[a - b] - AssertionError: assert 'a - b' == 'c'\n  \n  - c\n  + a - b\nERROR test_a.py::test_err - ValueError: q\n2 failed, 2 passed, 1 error in 0.01s"
 priv const PYTEST_COLLECT: str = "=========================== short test summary info ============================\nERROR test_b.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s"
@@ -21,7 +21,7 @@ test "the names of failed tests come from the output of each program" {
     assert (failed_tests(PEST, true) ?? []) == ["ATest > bad", "ATest > err", "ATest > d with data set #0", "Tests\\BTest > it fails here", "Tests\\BTest > `grp` → it nested"]
 }
 
-test "an output that Factory cannot read gives no names" {
+test "an output that Abduct cannot read gives no names" {
     assert failed_tests("src/a.ts:3: error TS2322", true) is .None && failed_tests("", false) is .None
     // One name is missing.
     assert failed_tests(PYTEST.replace("ERROR test_a", "test_a"), true) is .None

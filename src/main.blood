@@ -1,5 +1,5 @@
-/// Factory: drop a GitHub link, get a draft pull request.
-namespace factory
+/// Abduct: drop a GitHub link, get a draft pull request.
+namespace abduct
 
 /// The session token. It stays the same after a restart, so an open window continues to work.
 priv fn load_token(cfg: Config) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
@@ -31,7 +31,7 @@ priv fn ui_command(cfg: Config, url: str) -> std.sys.Command needs { std.sys.Fs 
     cmd
 }
 
-/// Starts the browser. It continues when Factory ends.
+/// Starts the browser. It continues when Abduct ends.
 priv fn open_ui(cmd: std.sys.Command) needs { std.sys.Process, std.sys.Stdio } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
     try {
@@ -101,7 +101,7 @@ priv fn start(cfg: Config) -> u8 needs { std.sys.Host } fails { std.sys.IoError,
     let token = load_token(cfg)?
     let url = "${cfg.origin()}/?k=$token"
     let .Some(lock) = take_lock(cfg, "lock", 1)? else {
-        log("Factory runs already at ${cfg.origin()}")
+        log("Abduct runs already at ${cfg.origin()}")
         if cfg.open_ui { open_ui(ui_command(cfg, url)) }
         return 0
     }
@@ -117,7 +117,7 @@ priv fn start_app(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { s
     let token = load_token(cfg)?
     // An app without its supervisor needs a moment to end.
     let .Some(lock) = take_lock(cfg, "app.lock", 100)? else {
-        fail std.sys.io(std.sys.IoKind.WouldBlock, "(an old Factory still runs in ${cfg.home})")
+        fail std.sys.io(std.sys.IoKind.WouldBlock, "(an old Abduct still runs in ${cfg.home})")
     }
     defer std.sys.Fs.close_quiet(move lock)
     let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?

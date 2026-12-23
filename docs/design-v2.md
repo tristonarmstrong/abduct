@@ -1,14 +1,14 @@
-# Factory UI v2: Klectr alien
+# Abduct UI v2: Klectr alien
 
-`web2/` is a second UI for the same backend. The API, the events and the rules in `design.md` do not change. `web/` (v1) stays as it is. `FACTORY_WEB` selects the folder.
+`web2/` is a second UI for the same backend. The API, the events and the rules in `design.md` do not change. `web/` (v1) stays as it is. `ABDUCT_WEB` selects the folder.
 
 ## Idea
 
-The alien runs the factory. The user gives a link, and the UFO takes it. The page reacts to every move of the pointer, but the user still has nothing to operate. Hyperinteractive means: everything responds, almost nothing is a control. Real controls must look different from things that only react.
+The alien runs the app. The user gives a link, and the UFO takes it. The page reacts to every move of the pointer, but the user still has nothing to operate. Hyperinteractive means: everything responds, almost nothing is a control. Real controls must look different from things that only react.
 
 ## Cast
 
-- **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the factory state: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
+- **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the state of the app: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
 - **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it.
 - **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.

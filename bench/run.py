@@ -1,13 +1,13 @@
-"""bench.py VARIANT [-n reps] [-j parallel] [--env K=V ...] [task filter ...]: runs Factory with the real model on prepared tasks and judges with hidden tests."""
+"""bench.py VARIANT [-n reps] [-j parallel] [--env K=V ...] [task filter ...]: runs Abduct with the real model on prepared tasks and judges with hidden tests."""
 import sys,os,json,time,threading,subprocess,tempfile,glob,shutil,re
 HERE=os.path.dirname(os.path.abspath(__file__))
-R=os.environ.get('FACTORY_BENCH') or os.path.expanduser('~/.cache/factory-bench')
+R=os.environ.get('ABDUCT_BENCH') or os.path.expanduser('~/.cache/abduct-bench')
 sys.path[:0]=[HERE+'/../tests',HERE]
 import e2e,prep
 from concurrent.futures import ThreadPoolExecutor
 import argparse
-a=argparse.ArgumentParser();a.add_argument('variant');a.add_argument('-n',type=int,default=1);a.add_argument('-j',type=int,default=4);a.add_argument('--env',action='append',default=[]);a.add_argument('--minutes',type=float,default=45);a.add_argument('--bin',default=HERE+'/../out/factory');a.add_argument('tasks',nargs='*')
-A=a.parse_args();KEYDIR=os.path.expanduser('~/.config/factory-test')
+a=argparse.ArgumentParser();a.add_argument('variant');a.add_argument('-n',type=int,default=1);a.add_argument('-j',type=int,default=4);a.add_argument('--env',action='append',default=[]);a.add_argument('--minutes',type=float,default=45);a.add_argument('--bin',default=HERE+'/../out/abduct');a.add_argument('tasks',nargs='*')
+A=a.parse_args();KEYDIR=os.path.expanduser('~/.config/abduct-test')
 MIN_BALANCE=float(os.environ.get('MIN_BALANCE','1'))
 class Real(e2e.App):
     def __init__(s,d):
@@ -22,7 +22,7 @@ class Real(e2e.App):
         with socket.socket() as k: k.bind(('127.0.0.1',0));s.port=k.getsockname()[1]
         s.start()
     def start(s):
-        env={**os.environ,'FACTORY_HOME':s.home,'FACTORY_CONFIG':s.config,'FACTORY_PORT':str(s.port),'FACTORY_GH':os.path.dirname(os.path.dirname(A.bin))+'/tests/fake_gh','FACTORY_NO_OPEN':'1','FAKE_GH':s.dir+'/gh','GIT_CONFIG_GLOBAL':s.dir+'/gitconfig'}
+        env={**os.environ,'ABDUCT_HOME':s.home,'ABDUCT_CONFIG':s.config,'ABDUCT_PORT':str(s.port),'ABDUCT_GH':os.path.dirname(os.path.dirname(A.bin))+'/tests/fake_gh','ABDUCT_NO_OPEN':'1','FAKE_GH':s.dir+'/gh','GIT_CONFIG_GLOBAL':s.dir+'/gitconfig'}
         for kv in A.env: k,v=kv.split('=',1);env[k]=v
         s.log=open(s.dir+'/log','a');s.proc=subprocess.Popen([A.bin],env=env,stdout=s.log,stderr=s.log)
         for _ in range(100):

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Factory
+Name=Abduct
 Comment=Drop a GitHub link and get a draft pull request
 Exec="@PROGRAM@"
 Icon=@ICON@

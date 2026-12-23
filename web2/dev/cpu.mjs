@@ -1,6 +1,6 @@
 // Measures the CPU use of the page: the whole headless Chrome, as a part of one core, with the part of each process.
 //   bun web2/dev/cpu.mjs [--rounds 3] [--secs 8] [--only idle,live] [--web FOLDER] [--profile idle]
-// It starts its own mock factory and its own Chrome. `--web` measures another copy of web2/, or two copies, one after the other in
+// It starts its own mock abduct and its own Chrome. `--web` measures another copy of web2/, or two copies, one after the other in
 // each round: --web old/web2,web2. Then other work on the computer disturbs both in the same way.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -31,7 +31,7 @@ function times(root) {
 // ---- Chrome
 
 async function chrome() {
-  const dir = mkdtempSync(join(tmpdir(), "factory-cpu-")), port = 9300 + Math.floor(Math.random() * 400);
+  const dir = mkdtempSync(join(tmpdir(), "abduct-cpu-")), port = 9300 + Math.floor(Math.random() * 400);
   const p = spawn("google-chrome", ["--headless=new", "--no-first-run", "--mute-audio", `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, `--window-size=${W},${H}`,
     ...(process.env.GPU || "--ignore-gpu-blocklist --enable-gpu --use-gl=angle --use-angle=gl-egl").split(" "), "about:blank"], { stdio: "ignore" });
   let page; for (let i = 0; i < 100 && !page; i++) { try { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch {} await wait(100); }
@@ -42,7 +42,7 @@ async function chrome() {
   await cmd("Page.enable"); await cmd("Runtime.enable");
   await cmd("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
   await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });      // as the window that the user works in
-  await cmd("Page.addScriptToEvaluateOnNewDocument", { source: "try{sessionStorage.setItem('factory-quality','0')}catch{}" });   // the best picture, always
+  await cmd("Page.addScriptToEvaluateOnNewDocument", { source: "try{sessionStorage.setItem('abduct-quality','0')}catch{}" });   // the best picture, always
   return { pid: p.pid, cmd, heard, port,
     js: async (e) => (await cmd("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }))?.result?.value,
     go: (u) => cmd("Page.navigate", { url: base + u }),
@@ -71,7 +71,7 @@ const states = {
 
 async function one(name) {
   const s = states[name], b = await chrome();
-  if (s.sleep) await b.cmd("Page.addScriptToEvaluateOnNewDocument", { source: `try{sessionStorage.setItem("factory-sleep-ms","${s.sleep}")}catch{}` });
+  if (s.sleep) await b.cmd("Page.addScriptToEvaluateOnNewDocument", { source: `try{sessionStorage.setItem("abduct-sleep-ms","${s.sleep}")}catch{}` });
   if (!s.blank) await b.go("/?scene=" + (s.job ? "live" : s.scene)); await wait(s.settle);
   if (s.hide) { await b.cmd("Emulation.setFocusEmulationEnabled", { enabled: false }); await b.cmd("Page.setWebLifecycleState", { state: "active" }); await fetch(`http://127.0.0.1:${b.port}/json/new?about:blank`, { method: "PUT" }); await wait(1500); }
   await b.js(s.blank ? "window.S = { stats: () => ({ frames: 0 }) }; 0" : `import("./stage.js").then((s) => { window.S = s; })`);

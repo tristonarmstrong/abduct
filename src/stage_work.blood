@@ -1,5 +1,5 @@
 /// Stage `work`: the agent loop. One model answer, then its tool calls, until it calls `done`.
-namespace factory
+namespace abduct
 
 /// Turns in a row with no tool call.
 pub const MAX_QUIET: u64 = 2

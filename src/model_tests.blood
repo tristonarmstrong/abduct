@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "the request has the messages, the tools and the options" {
     let v = std.json.Value.parse(request_body(FLASH, Thinking { effort: "high", max_tokens: 9 }, [user_message("a"), user_message("b")], "[{}]"))?
@@ -28,7 +28,7 @@ test "the environment changes the thinking only with good values" {
     assert base.with("", "") == base && base.with("a\"b", "-1") == base
 }
 
-test "an answer that Factory stopped has a cost" {
+test "an answer that Abduct stopped has a cost" {
     let u = Usage.guess(4000, Reply { reasoning: "x".repeat(400) })
     assert u == Usage { miss: 1000, out: 100 }
 }

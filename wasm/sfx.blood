@@ -1,6 +1,6 @@
 /// The eight sound cues: short, dry and wet-organic. Each cue is a sum of layers in a mono
 /// buffer, then DC removal, a fade at both ends, a peak target and a narrow stereo image.
-namespace factoryfx
+namespace abductfx
 
 const RATE: f32 = 48000.0
 

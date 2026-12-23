@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "text that looks like a secret is removed" {
     assert redact("token ghp_0123456789abcdefghijABCDEFGHIJ012345 ok") == "token [removed] ok"

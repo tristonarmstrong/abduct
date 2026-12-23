@@ -1,5 +1,5 @@
 /// Finds answers of the model that are not useful, so that they never go to the history.
-namespace factory
+namespace abduct
 
 /// How much new text comes between two looks for a loop.
 priv const LOOK_EVERY: u64 = 4_000

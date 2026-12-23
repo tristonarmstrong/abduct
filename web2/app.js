@@ -1,4 +1,4 @@
-// Factory. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
+// Abduct. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
 import { $, h, put, workLink, outLink, span, ago, post, STAGES, isOver } from "./dom.js";
 import * as stage from "./stage.js";
 import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP, CHIRP } from "./sfx.js";
@@ -35,7 +35,7 @@ async function load() {
     const res = await fetch("api/state");
     if (!res.ok) throw 0;
     const s = await res.json();
-    if (s.seq < seq) view.close(); // a new factory: read the job again
+    if (s.seq < seq) view.close(); // a new start of the app: read the job again
     view.pause();
     seq = s.seq; ready = s.ready; inbox = s.inbox || [];
     jobs.clear();
@@ -119,7 +119,7 @@ function mood() {
 
 function tell(card) {
   if (!document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
-  try { const note = new Notification("Factory needs you", { body: card.title, tag: card.id }); note.onclick = () => { focus(); note.close(); }; } catch {}
+  try { const note = new Notification("Abduct needs you", { body: card.title, tag: card.id }); note.onclick = () => { focus(); note.close(); }; } catch {}
 }
 
 // ---- home
@@ -134,7 +134,7 @@ function paint() {
   put($("calm"), !loaded || cards ? "" : "Nothing needs you.");
   const busy = open.length > 0, only = busy && open.every((j) => j.status === "watching");
   put($("head-1"), only ? "I watch the checks." : busy ? "I am on it." : "Drop a link."); put($("head-2"), busy ? "You can look away." : "Get a pull request.");
-  const bad = !online ? "I lost the factory. I try again." : ready && !ready.gh ? "gh is not signed in. Run gh auth login." : ready && !ready.podman ? "Podman is not here. I cannot work without it." : ready && !ready.box ? "The work box is not built yet." : "";
+  const bad = !online ? "I lost the connection to Abduct. I try again." : ready && !ready.gh ? "gh is not signed in. Run gh auth login." : ready && !ready.podman ? "Podman is not here. I cannot work without it." : ready && !ready.box ? "The work box is not built yet." : "";
   put($("trouble"), bad); $("trouble").hidden = !bad;
   document.body.toggleAttribute("data-offline", !online);
   // Few jobs need a small floor. Then the scene is lower and larger.
@@ -315,7 +315,7 @@ let wide = 0; addEventListener("resize", () => { clearTimeout(wide); wide = setT
 let signed = null;
 function sign(cards) {
   const one = view.id && jobs.get(view.id);
-  const title = cards ? `(${cards}) Needs you - Factory` : one ? `#${one.number} ${one.title} - Factory` : "Factory";
+  const title = cards ? `(${cards}) Needs you - Abduct` : one ? `#${one.number} ${one.title} - Abduct` : "Abduct";
   if (document.title !== title) document.title = title;
   if (signed === !!cards) return;
   signed = !!cards;

@@ -1,7 +1,7 @@
 /// Runs the containers. A container has no secrets, no host folders and no capabilities. Only the
 /// setup container has a network, and no model command runs in it. The work container and the check
 /// container start from a copy of the setup container, with no network at all.
-namespace factory
+namespace abduct
 
 pub const WORKDIR: str = "/work"
 
@@ -20,7 +20,7 @@ priv fn hash_text(text: str, digits: u64) -> str {
     out
 }
 
-priv fn box_name(cfg: Config, job: str, part: str) -> str { "factory-${home_tag(cfg.home)}-$job-$part" }
+priv fn box_name(cfg: Config, job: str, part: str) -> str { "abduct-${home_tag(cfg.home)}-$job-$part" }
 
 pub fn work_box(cfg: Config, job: str) -> str { box_name(cfg, job, "work") }
 
@@ -31,7 +31,7 @@ pub fn check_box(cfg: Config, job: str) -> str { box_name(cfg, job, "check") }
 pub fn review_box(cfg: Config, job: str) -> str { box_name(cfg, job, "review") }
 
 /// The image with the repository and its dependencies, before the agent works.
-pub fn base_image(cfg: Config, job: str) -> str { "localhost/factory-base-${home_tag(cfg.home)}-$job" }
+pub fn base_image(cfg: Config, job: str) -> str { "localhost/abduct-base-${home_tag(cfg.home)}-$job" }
 
 priv const LIMITS: [str; 10] = [
     "--cap-drop=all", "--security-opt=no-new-privileges", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024",
@@ -43,7 +43,7 @@ pub enum Network { Setup, Off }
 
 /// The arguments that start a container. Tests check them, because they hold the security rules.
 pub fn start_args(cfg: Config, job: str, name: str, image: str, network: Network) -> Vec<str> {
-    let a: Vec<str> = ["podman", "run", "--detach", "--name", name.clone(), "--label", "factory.home=${home_tag(cfg.home)}", "--label", "factory.job=$job"]
+    let a: Vec<str> = ["podman", "run", "--detach", "--name", name.clone(), "--label", "abduct.home=${home_tag(cfg.home)}", "--label", "abduct.job=$job"]
     for l in LIMITS { a.push(l.clone()) }
     match network {
         // The container can use the internet, but not the loopback services of the host.
@@ -69,7 +69,7 @@ pub fn remove_box(job: str, name: str) needs { Rig } fails { Halt } {
 
 /// A constant bash script in a container. The values go as arguments, never into the script.
 pub fn in_box(job: str, name: str, script: str, args: [str]) -> Run {
-    let argv: Vec<str> = ["podman", "exec", "--interactive", name.clone(), "bash", "-c", script.clone(), "factory"]
+    let argv: Vec<str> = ["podman", "exec", "--interactive", name.clone(), "bash", "-c", script.clone(), "abduct"]
     for a in args { argv.push(a.clone()) }
     Run { argv, job: job.clone() }
 }
@@ -105,12 +105,12 @@ pub fn park_box(job: str, name: str) needs { Rig } fails { Halt } {
 
 /// Removes the containers and the image of a job.
 pub fn clean_job(cfg: Config, id: str) needs { Rig } fails { Halt } {
-    remove_labelled("--filter=label=factory.job=$id", cfg)?
+    remove_labelled("--filter=label=abduct.job=$id", cfg)?
     let _ = run(Run { argv: ["podman", "rmi", "--force", "--ignore", base_image(cfg, id)] })?
 }
 
 priv fn remove_labelled(filter: str, cfg: Config) needs { Rig } fails { Halt } {
-    let found = run(Run { argv: ["podman", "ps", "--all", "--quiet", "--filter=label=factory.home=${home_tag(cfg.home)}", filter.clone()] })?
+    let found = run(Run { argv: ["podman", "ps", "--all", "--quiet", "--filter=label=abduct.home=${home_tag(cfg.home)}", filter.clone()] })?
     for id in found.text().lines() {
         if id.trim() != "" { remove_box("", id.trim())? }
     }
@@ -118,14 +118,14 @@ priv fn remove_labelled(filter: str, cfg: Config) needs { Rig } fails { Halt } {
 
 /// Removes what is left of jobs that are over. It runs one time, at the start.
 pub fn clean_old_jobs(cfg: Config) needs { Rig } fails { Halt } {
-    let list = run(Run { argv: ["podman", "ps", "--all", "--filter=label=factory.home=${home_tag(cfg.home)}", "--format={{index .Labels \"factory.job\"}}"] })?
+    let list = run(Run { argv: ["podman", "ps", "--all", "--filter=label=abduct.home=${home_tag(cfg.home)}", "--format={{index .Labels \"abduct.job\"}}"] })?
     let open = Desk.open_jobs()
     for id in list.text().lines() {
         if id.trim() != "" && !is_any(id.trim(), open) { clean_job(cfg, id.trim())? }
     }
 }
 
-priv const BOX_LABEL: str = "factory.box"
+priv const BOX_LABEL: str = "abduct.box"
 
 pub fn has_image(name: str) -> bool needs { Rig } fails { Halt } {
     run(Run { argv: ["podman", "image", "exists", name.clone()] })?.ok()
@@ -141,8 +141,8 @@ pub fn has_box_image(cfg: Config) -> bool needs { Rig } fails { Halt } {
 pub fn ensure_box_image(cfg: Config, job: str) needs { Rig } fails { Halt } {
     if has_box_image(cfg)? { return }
     let tag = cfg.box_image[BOX_IMAGE.len() + 1..].clone()
-    let argv: Vec<str> = ["podman", "build", "--tag", cfg.box_image.clone(), "--label", "factory.app=1", "--label", "$BOX_LABEL=$tag", cfg.box_dir.clone()]
+    let argv: Vec<str> = ["podman", "build", "--tag", cfg.box_image.clone(), "--label", "abduct.app=1", "--label", "$BOX_LABEL=$tag", cfg.box_dir.clone()]
     let r = run_shown(Run { argv, job: job.clone(), merge: true, timeout_ms: 3_600_000 }, "build-box", "bash", "Builds the box", "podman build ${cfg.box_dir}")?
-    if !r.ok() { fail Halt.Failed { why: "Factory cannot build the box image: ${last_part(r.trouble(), 400)}" } }
+    if !r.ok() { fail Halt.Failed { why: "Abduct cannot build the box image: ${last_part(r.trouble(), 400)}" } }
     find_ready()?
 }

@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "text, reasoning, usage and the end are read" {
     let r = Reply {}

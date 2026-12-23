@@ -1,4 +1,4 @@
-// Factory. Keeps the state, draws home, and sends events to the job view and the inbox.
+// Abduct. Keeps the state, draws home, and sends events to the job view and the inbox.
 import { $, h, put, calm, workLink, outLink, span, ago, post, plural, STAGES, isOver } from "./dom.js";
 import { play, bindMute, TICK, DROP, PRESS, STAMP, CALL, DONE, FAIL } from "./sfx.js";
 import { makeDrop } from "./fluid.js";
@@ -35,7 +35,7 @@ async function load() {
     const res = await fetch("api/state");
     if (!res.ok) throw 0;
     const s = await res.json();
-    if (s.seq < seq) view.close(); // a new factory: read the job again
+    if (s.seq < seq) view.close(); // a new start of the app: read the job again
     view.pause();
     seq = s.seq; ready = s.ready; inbox = s.inbox || [];
     jobs.clear();
@@ -75,7 +75,7 @@ function take(e, quiet) {
 
 function tell(card) {
   if (!document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
-  try { const note = new Notification("factory needs you", { body: card.title, tag: card.id }); note.onclick = () => { focus(); note.close(); }; } catch {}
+  try { const note = new Notification("abduct needs you", { body: card.title, tag: card.id }); note.onclick = () => { focus(); note.close(); }; } catch {}
 }
 
 // ---- home
@@ -87,10 +87,10 @@ const rows = new Map();
 function paint() {
   const all = [...jobs.values()], busy = all.filter((j) => j.status === "working"), line = all.filter((j) => j.status === "queued").sort((a, b) => a.created_at - b.created_at);
   const cards = waiting(), open = all.filter((j) => !isOver(j));
-  put($("calm"), !loaded || cards ? "" : open.length ? "nothing needs you. the factory works." : "nothing needs you. the factory rests.");
+  put($("calm"), !loaded || cards ? "" : open.length ? "nothing needs you. abduct works." : "nothing needs you. abduct rests.");
   sign(cards);
 
-  const t = $("trouble"), bad = !online ? "no connection to the factory. it will try again." : ready && !ready.gh ? "gh is not signed in. run gh auth login." : ready && !ready.podman ? "podman is not here. the factory cannot work without it." : ready && !ready.box ? "the work box is not built yet." : "";
+  const t = $("trouble"), bad = !online ? "no connection to abduct. it will try again." : ready && !ready.gh ? "gh is not signed in. run gh auth login." : ready && !ready.podman ? "podman is not here. the abduct cannot work without it." : ready && !ready.box ? "the work box is not built yet." : "";
   put(t, bad); t.hidden = !bad;
   document.body.toggleAttribute("data-offline", !online);
 
@@ -271,7 +271,7 @@ addEventListener("hashchange", () => { play(PRESS, 0.7); route(); });
 let signed = null;
 function sign(cards) {
   const one = view.id && jobs.get(view.id);
-  const title = cards ? `(${cards}) needs you - Factory` : one ? `#${one.number} ${one.title} - Factory` : "Factory";
+  const title = cards ? `(${cards}) needs you - Abduct` : one ? `#${one.number} ${one.title} - Abduct` : "Abduct";
   if (document.title !== title) document.title = title;
   if (signed === !!cards) return;
   signed = !!cards;

@@ -1,5 +1,5 @@
 /// The events of a job. Each function writes one type from the contract.
-namespace factory
+namespace abduct
 
 @derive(std.Json)
 pub struct StageBody { stage: str, status: str, note: str }

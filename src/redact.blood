@@ -1,6 +1,6 @@
 /// Cleans a CI log before the model and the user see it. GitHub hides the secrets that it knows.
 /// This removes other text that looks like a secret.
-namespace factory
+namespace abduct
 
 priv const HIDDEN: str = "[removed]"
 

@@ -1,6 +1,6 @@
 /// Reads the CI checks of a PR and decides what comes next. This file only reads values. The calls to
 /// GitHub are in `watch.blood`.
-namespace factory
+namespace abduct
 
 @derive(Copy, std.Eq, std.Show)
 pub enum CheckState {
@@ -126,7 +126,7 @@ pub fn actions_job(url: str, repo: str) -> str {
 pub struct WatchTimes {
     /// No check started in this time: the PR has no CI.
     pub none: u64
-    /// Other checks still run this long after a failure: Factory does not wait for them.
+    /// Other checks still run this long after a failure: Abduct does not wait for them.
     pub grace: u64
     /// The end of the watch.
     pub all: u64

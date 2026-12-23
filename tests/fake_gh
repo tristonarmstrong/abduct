@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake `gh` for the tests. It reads $FAKE_GH/data.json and records writes in $FAKE_GH/writes.jsonl.
 
-`ci` in the data has one list of checks for each push of Factory. A check has a `name`, a `conclusion` (or
+`ci` in the data has one list of checks for each push of Abduct. A check has a `name`, a `conclusion` (or
 `status`) and a `log`. The last list also counts for later pushes. `base_ci` has the checks of the base."""
 import json, os, re, subprocess, sys
 
@@ -25,7 +25,7 @@ def writes():
 
 
 def created():
-    """The PRs that Factory opened: 99, 100 and so on."""
+    """The PRs that Abduct opened: 99, 100 and so on."""
     return [w["args"] for w in writes() if w["args"][:2] == ["pr", "create"]]
 
 

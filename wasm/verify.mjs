@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const out = process.argv[2] ?? join(tmpdir(), 'factory-wasm-check')
+const out = process.argv[2] ?? join(tmpdir(), 'abduct-wasm-check')
 mkdirSync(out, { recursive: true })
 const bytes = readFileSync(join(here, '../web/blood.wasm'))
 const mod = new WebAssembly.Module(bytes)

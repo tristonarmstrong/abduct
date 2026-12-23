@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv const LINK: Link = Link { kind: .Issue, repo: "a/b", number: 4 }
 
@@ -121,7 +121,7 @@ test "a job that was active in three crashes fails, and other jobs continue" {
             }
         }
         provide { Desk.Live(crashed, "sk-0123456789") } {
-            assert Desk.state_json().contains("Factory crashed 3 times during this job")
+            assert Desk.state_json().contains("Abduct crashed 3 times during this job")
             assert Desk.take_trash() == ["j1"]
             let .Some(rec) = Desk.take() else { fail NotFound {} }
             assert rec.job.id == "j2" && rec.crashes == 0

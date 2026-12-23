@@ -1,5 +1,5 @@
 /// Stage `setup`: a clean clone, a container with the dependencies, and a baseline of the checks.
-namespace factory
+namespace abduct
 
 /// Files that tools make and that never belong to a change.
 priv const PREPARE: str = """
@@ -34,7 +34,7 @@ priv fn read_tree(dir: str) -> Tree needs { std.sys.Fs } {
     }
 }
 
-/// Runs a script of Factory in a container. A failure ends the job.
+/// Runs a script of Abduct in a container. A failure ends the job.
 priv fn must(r: Run, what: str) needs { Rig } fails { Halt } {
     let ran = run(r)?
     if !ran.ok() { fail Halt.Failed { why: "$what: ${last_part(ran.trouble(), 400)}" } }
@@ -91,7 +91,7 @@ pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { 
         tell_check(id, "box", step, status, r.ms, text)
         if base && late {
             s.rec.slow.push(step.name.clone())
-            tell_note(id, "The check ${step.name} did not end in ${seconds / 60} minutes. Factory does not use it for this job.")
+            tell_note(id, "The check ${step.name} did not end in ${seconds / 60} minutes. Abduct does not use it for this job.")
         }
         out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code, blocks, fresh })
     }
@@ -140,24 +140,24 @@ priv fn make_base(mut s: Shift) needs { Rig } fails { Halt } {
     if !open {
         s.rec.installed = 0
         start_box(cfg, id, first, cfg.box_image, .Setup)?
-        must(Run { argv: ["podman", "cp", "${clone_dir(cfg, id)}/.", "$first:$WORKDIR"], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot copy the code to the box")?
-        must(in_box(id, first, PREPARE, []), "Factory cannot prepare the box")?
+        must(Run { argv: ["podman", "cp", "${clone_dir(cfg, id)}/.", "$first:$WORKDIR"], job: id.clone(), timeout_ms: 600_000 }, "Abduct cannot copy the code to the box")?
+        must(in_box(id, first, PREPARE, []), "Abduct cannot prepare the box")?
     }
     while s.rec.installed < s.rec.installs.len() {
         let step = s.rec.installs[s.rec.installed].clone()
         let number = s.rec.installed + 1
         if !is_any(step.command, s.rec.skipped) && !install(mut s, first, step, number)? {
             ask_user(mut s.rec, Card {
-                kind: "trouble", title: "Factory cannot install the dependencies", body: "This command failed: ${step.command}. Without the dependencies, the agent cannot test its work.",
+                kind: "trouble", title: "Abduct cannot install the dependencies", body: "This command failed: ${step.command}. Without the dependencies, the agent cannot test its work.",
                 evidence: s.get("install.txt"),
                 options: [option("again", "Try again"), Choice { id: "skip", label: "Continue without these dependencies" }, option("stop", "Stop the job")],
             }, FOR_INSTALL)?
         }
         s.rec.installed += 1
     }
-    must(Run { timeout_ms: 300_000, ..in_box(id, first, SETTLE, []) }, "Factory cannot prepare the box")?
+    must(Run { timeout_ms: 300_000, ..in_box(id, first, SETTLE, []) }, "Abduct cannot prepare the box")?
     // The work continues in a copy that has no network. The check stage uses the same copy later.
-    must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Factory cannot save the box")?
+    must(Run { argv: ["podman", "commit", "--quiet", first.clone(), base_image(cfg, id)], job: id.clone(), timeout_ms: 600_000 }, "Abduct cannot save the box")?
     remove_box(id, first)?
 }
 
@@ -168,13 +168,13 @@ pub fn rebuild_box(mut s: Shift) needs { Rig } fails { Halt } {
     s.now("Makes the container again")
     ensure_box_image(cfg, id)?
     if !has_image(base_image(cfg, id))? {
-        let _ = git_or_fail(cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Factory cannot reset the clone")?
-        let _ = git_or_fail(cfg, id, ["clean", "--quiet", "-ffdx"], "Factory cannot clean the clone")?
+        let _ = git_or_fail(cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Abduct cannot reset the clone")?
+        let _ = git_or_fail(cfg, id, ["clean", "--quiet", "-ffdx"], "Abduct cannot clean the clone")?
         make_base(mut s)?
     }
     start_box(cfg, id, s.box(), base_image(cfg, id), .Off)?
     let patch = s.patch()
-    if !patch.is_empty() { must(Run { stdin: patch, timeout_ms: 120_000, ..in_box(id, s.box(), APPLY, []) }, "Factory cannot put the change in the container")? }
+    if !patch.is_empty() { must(Run { stdin: patch, timeout_ms: 120_000, ..in_box(id, s.box(), APPLY, []) }, "Abduct cannot put the change in the container")? }
 }
 
 pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
@@ -193,7 +193,7 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         s.rec.commit = ""
         s.rec.slow = []
         clean_job(cfg, id)?
-        std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot remove old messages." } }
+        std.sys.Fs.remove_tree(s.messages_file()) catch { std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot remove old messages." } }
         ensure_box_image(cfg, id)?
         s.now("Gets the code")
         s.rec.base_sha = clone_clean(cfg, id, s.rec.push_repo, s.rec.base_branch)?
@@ -209,7 +209,7 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         if c.has_no_tests() { s.rec.checks.retain { x => x != c.step } }
     }
     s.rec.known = [c.step.name.clone() for c in checks if !c.ok]
-    must(Run { timeout_ms: 300_000, ..in_box(id, s.box(), SETTLE, []) }, "Factory cannot prepare the box")?
+    must(Run { timeout_ms: 300_000, ..in_box(id, s.box(), SETTLE, []) }, "Abduct cannot prepare the box")?
     s.alive = true
     s.h = History.load(s.messages_file())
     s.h.add(system_message(SYSTEM))?

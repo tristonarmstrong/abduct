@@ -1,5 +1,5 @@
 # The box where the agent works. It has tools only. It has no secrets.
-# Factory builds it again when this file changes.
+# Abduct builds it again when this file changes.
 FROM registry.fedoraproject.org/fedora:45
 
 # Line 1: basic tools. Line 2: compilers. Line 3: libraries that Node, Python, Go, Rust and PHP packages build against.
@@ -13,7 +13,7 @@ RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         rust cargo clippy rustfmt \
         composer php-cli php-bcmath php-gd php-gmp php-intl php-ldap php-mbstring php-mysqlnd php-opcache php-pdo php-pecl-redis6 php-pecl-zip php-pgsql php-process php-soap php-sodium php-xml \
     && dnf clean all \
-    && printf 'memory_limit=2G\n' > /etc/php.d/99-factory.ini
+    && printf 'memory_limit=2G\n' > /etc/php.d/99-abduct.ini
 
 # corepack gives the yarn version that a repository asks for. pnpm does this itself.
 RUN npm install --global --no-fund --no-audit bun corepack pnpm && corepack enable yarn && npm cache clean --force
@@ -39,7 +39,7 @@ ENV CI=1 GIT_TERMINAL_PROMPT=0 LANG=C.UTF-8 GOTOOLCHAIN=auto GOPROXY=https://pro
 
 USER dev
 WORKDIR /work
-RUN git config --global user.name Factory && git config --global user.email factory@localhost \
+RUN git config --global user.name Abduct && git config --global user.email abduct@localhost \
     && git config --global safe.directory '*' && git config --global advice.detachedHead false
 
 # Python packages go to a virtual environment. Python 3.13 has ready packages for more libraries than the newest version.

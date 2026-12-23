@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "links to other issues of the same repository are found" {
     let body = "See #12, https://github.com/a/b/pull/13 and https://github.com/x/y/issues/14. Not #7, a#15, #16x or #12."

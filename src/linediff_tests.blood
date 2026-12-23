@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 test "an edit shows the changed lines with three lines around them" {
     let d = LineDiff.of("1\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\n3\n4\nfive\n5b\n6\n7\n8\n")

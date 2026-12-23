@@ -1,6 +1,6 @@
 /// Stage `watch`: follows the CI of an open PR. It does not use the queue. When the CI fails, the job
 /// goes back to the queue for a repair.
-namespace factory
+namespace abduct
 
 priv const MAX_REPAIRS: u64 = 2
 priv const MAX_LOGS: u64 = 4
@@ -64,9 +64,9 @@ pub fn watch_loop() needs { Rig } {
                         t.fails = std.num.min(t.fails + 1, MAX_BACKOFF)
                         t.calm = 0
                         if ms_since(t.failed_at) >= WatchTimes.of(Desk.config().poll_ms).all {
-                            finish(mut r, "The pull request is open. GitHub did not answer for 60 minutes, so Factory does not know its CI result.")
+                            finish(mut r, "The pull request is open. GitHub did not answer for 60 minutes, so Abduct does not know its CI result.")
                         } else {
-                            say_now(mut r, "GitHub does not answer. Factory tries again.")
+                            say_now(mut r, "GitHub does not answer. Abduct tries again.")
                         }
                     }
                     Halt.Over { note } => finish(mut r, note)
@@ -139,7 +139,7 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
     if head == r.head() {
         checks = read_rollup(v)
     } else if !is_any(head, r.pushed) && !(r.job.kind == "pr" && head == r.base_sha) {
-        // An older commit of Factory is normal: GitHub needs some seconds after a push.
+        // An older commit of Abduct is normal: GitHub needs some seconds after a push.
         fail Halt.Over { note: MOVED }
     }
     // Work on a PR must make its checks pass, so there the base is the branch that gets the PR.
@@ -158,7 +158,7 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
     match next {
         .Wait => ()
         .Nothing => no_checks(cfg, r)?
-        // GitHub can add a check some seconds after the others end, so Factory looks two times.
+        // GitHub can add a check some seconds after the others end, so Abduct looks two times.
         .AllPass => if t.calm >= 2 { fail Halt.Over { note: pass_note(checks) } }
         .Broken => {
             broken(mut r)?
@@ -268,7 +268,7 @@ priv fn broken(mut r: Rec) needs { Rig } fails { Halt } {
             Desk.save(r)
             return
         }
-        ask_ci(mut r, "CI fails, but Factory cannot read the log", names, "")?
+        ask_ci(mut r, "CI fails, but Abduct cannot read the log", names, "")?
         return
     }
     let text = ""

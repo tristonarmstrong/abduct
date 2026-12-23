@@ -120,8 +120,8 @@ export function patchFiles(patch) {
 
 export async function post(path, body) {
   let res, data = {};
-  try { res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Factory": "1" }, body: JSON.stringify(body) }); }
-  catch { throw new Error("The factory does not answer."); }
+  try { res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Abduct": "1" }, body: JSON.stringify(body) }); }
+  catch { throw new Error("The abduct does not answer."); }
   try { data = await res.json(); } catch {}
   if (!res.ok) throw new Error(data.error || "That did not work. Try again.");
   return data;

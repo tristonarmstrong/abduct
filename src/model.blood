@@ -1,5 +1,5 @@
 /// Calls DeepSeek with `curl`. The key goes to `curl` through stdin, so no other process can see it.
-namespace factory
+namespace abduct
 
 priv const RETRIES: u64 = 5
 
@@ -125,7 +125,7 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
     let body_file = "${Desk.config().job_dir(rec.job.id)}/request.json"
     let body = request_body(model, t, lines, tools)
     write_private(body_file, body) catch {
-        std.sys.IoError { .. } => fail Halt.Failed { why: "Factory cannot write the request file." }
+        std.sys.IoError { .. } => fail Halt.Failed { why: "Abduct cannot write the request file." }
     }
     rec.job.model = model.clone()
     let trouble = ""
@@ -146,7 +146,7 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
         let fault = if reply.looped { "The model said the same thing again and again." } else if verdict is .Good { fault_of(reply, tools != "") } else { "" }
         if fault != "" {
             trouble = fault.clone()
-            tell_note(rec.job.id, "$fault Factory asks again.")
+            tell_note(rec.job.id, "$fault Abduct asks again.")
             Desk.save(rec)
             continue
         }
@@ -170,7 +170,7 @@ pub fn ask_model(mut rec: Rec, model: str, t: Thinking, lines: [str], tools: str
         }
     }
     ask_user(mut rec, Card {
-        kind: "trouble", title: "DeepSeek does not answer correctly", body: "Factory tried again and it did not help.",
+        kind: "trouble", title: "DeepSeek does not answer correctly", body: "Abduct tried again and it did not help.",
         evidence: last_part(trouble, 1500), options: [option("again", "Try again"), option("stop", "Stop the job")],
     }, FOR_BALANCE)?
     fail Halt.Waiting

@@ -1,5 +1,5 @@
 /// Random input from outside must never stop the app. To try more: blood test -k random --seeds 0:5000
-namespace factory
+namespace abduct
 
 priv const PIECES: [str; 40] = [
     " ", "\n", "\t", "\r\n", "a", "Z9", "\u{e9}", "\u{1f600}", "\u{1b}[31m", "\u{1e}", "\"", "'", "\\", "{", "}", "[", "]", ":", ",", "/", "@", "://", "=", "-", "+", "#",

@@ -1,6 +1,6 @@
 /// Stage `check`: the change must pass in a new container that the agent never used, and it must
 /// follow the diff rules.
-namespace factory
+namespace abduct
 
 /// How many names of failed tests the agent gets.
 priv const MAX_NAMES: u64 = 30
@@ -25,7 +25,7 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
     if !s.wake_box()? { return }
     let files = try { s.take_patch()? } catch {
         BadPatch { message } => {
-            s.back_to_work("The patch is not valid", "Error: Factory cannot use your change, because $message.")?
+            s.back_to_work("The patch is not valid", "Error: Abduct cannot use your change, because $message.")?
             return
         }
         _ => ?
@@ -84,7 +84,7 @@ priv fn check_clean(mut s: Shift) -> bool needs { Rig } fails { Halt } {
     }
     if failed.is_empty() { return true }
     s.rec.check_fails += 1
-    report = "Factory ran the checks on a clean copy with your change. Some checks fail. Find the cause, solve it, and call done again.\n\n$report"
+    report = "Abduct ran the checks on a clean copy with your change. Some checks fail. Find the cause, solve it, and call done again.\n\n$report"
     let names = std.text.join(failed, ", ")
     if s.rec.check_fails % MAX_ROUNDS != 0 {
         s.back_to_work("Failed: $names", report)?

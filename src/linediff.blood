@@ -1,5 +1,5 @@
 /// A small line diff for one edit: the lines that are the same at both ends are left out.
-namespace factory
+namespace abduct
 
 @derive(std.Eq, std.Show)
 pub struct LineDiff {

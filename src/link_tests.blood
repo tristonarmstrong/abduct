@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn refused(text: str) -> bool {
     (try Link.parse(text)).is_err()

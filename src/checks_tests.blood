@@ -1,4 +1,4 @@
-namespace factory
+namespace abduct
 
 priv fn rollup(items: str) -> Vec<CiCheck> { read_rollup(std.json.Value.parse("{\"statusCheckRollup\":[$items]}") catch { std.json.Bad { .. } => return [] }) }
 
@@ -47,7 +47,7 @@ test "a look comes each 30 seconds, for 3, 10 and 60 minutes" {
     assert t.none == 180_000 && t.grace == 600_000 && t.all == 3_600_000
 }
 
-test "a push needs the commit that Factory expects" {
+test "a push needs the commit that Abduct expects" {
     assert PushPlan.of("aaa", "aaa", "bbb") is .Push && PushPlan.of("", "", "bbb") is .Push
     assert PushPlan.of("bbb", "aaa", "bbb") is .Done
     assert PushPlan.of("ccc", "aaa", "bbb") is .Moved && PushPlan.of("", "aaa", "bbb") is .Moved

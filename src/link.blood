@@ -1,5 +1,5 @@
 /// The link that the user drops.
-namespace factory
+namespace abduct
 
 /// What a GitHub link points to.
 @derive(Copy, std.Eq, std.Show)
@@ -29,7 +29,7 @@ pub fn Link.url(l: Link) -> str {
     "https://github.com/${l.repo}/$path/${l.number}"
 }
 
-/// Why a dropped text is not a link that Factory can use. `message` is for the user.
+/// Why a dropped text is not a link that Abduct can use. `message` is for the user.
 pub struct BadLink {
     pub message: str
 }

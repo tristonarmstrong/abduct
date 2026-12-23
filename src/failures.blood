@@ -1,11 +1,11 @@
-/// Reads the names of failed tests from the output of test programs. With the names, Factory sees a
+/// Reads the names of failed tests from the output of test programs. With the names, Abduct sees a
 /// new failure in a check that failed before the change too.
-namespace factory
+namespace abduct
 
 /// The failed tests in one output. A name is `file > test`, or only `file` if the complete file failed.
 priv struct Found {
     names: Vec<str> = []
-    /// The output comes from a test program that Factory knows.
+    /// The output comes from a test program that Abduct knows.
     known: bool = false
     /// The names and the counts of the program do not agree.
     wrong: bool = false
@@ -18,7 +18,7 @@ priv fn Found.add(mut f: Found, name: str) {
     if n != "" && !is_any(n, f.names) { f.names.push(n) }
 }
 
-/// The names of the failed tests, or `.None` if Factory cannot read them. On the base, the list must be complete.
+/// The names of the failed tests, or `.None` if Abduct cannot read them. On the base, the list must be complete.
 pub fn failed_tests(output: str, base: bool) -> Option<Vec<str>> {
     let lines = [plain(l).trim_end() for l in output.lines()]
     let f = Found {}
