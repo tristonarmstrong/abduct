@@ -43,13 +43,22 @@ let over = null, crossed = false, ledge = null, ledgeY = 0, ledgeOn = 0;
 export function setPlaces(where, jump) { Object.assign(nodes, where); ledge = where.ledge || null; stale = true; if (jump) jumpNext = true; wake(); }
 let jumpNext = true, bigger = 1;
 export function moved() { stale = true; wake(true); }
+// The box of the letters. The box of the elements is wider than the words.
+function inkOf(lines) {
+  const range = document.createRange(), box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const el of lines) {
+    range.selectNodeContents(el); const r = range.getBoundingClientRect();
+    if (r.width) { box.left = Math.min(box.left, r.left); box.top = Math.min(box.top, r.top); box.right = Math.max(box.right, r.right); box.bottom = Math.max(box.bottom, r.bottom); }
+  }
+  return box;
+}
 
 function measure() {
   stale = false;
   spots.alien.measure(nodes.alien, jumpNext); spots.ufo.measure(nodes.ufo, jumpNext); if (nodes.bed) spots.bed.measure(nodes.bed, jumpNext);
   for (const p of pods.values()) if (p.node && !p.place.measure(p.node, jumpNext || p.fresh)) p.lost = true; else { p.lost = false; p.fresh = false; }
   if (ledge && ledge.isConnected) ledgeY = ledge.getBoundingClientRect().top;
-  over = nodes.words && nodes.words.offsetParent ? nodes.words.getBoundingClientRect() : null;
+  over = nodes.words && nodes.words.offsetParent ? inkOf(nodes.words.querySelectorAll("h1 > *")) : null;
   if (jumpNext) { ufo.home = homeOf(); ufo.x = ufo.home.x; ufo.y = ufo.home.y; ufo.vx = ufo.vy = 0; ufo.wide.set(ufo.home.w); }
   jumpNext = false;
 }
@@ -202,7 +211,7 @@ export function park(id) {
 // ---- mood and sleep
 
 let mood = "idle", sleepMs = 240000, restless = performance.now();
-try { sleepMs = Number(sessionStorage.getItem("factory-sleep-ms")) || sleepMs; } catch {}
+try { sleepMs = Number(sessionStorage.getItem("abduct-sleep-ms")) || sleepMs; } catch {}
 export function setMood(m) { wakeUpIf(m !== "idle"); if (m === mood) return; mood = m; restless = performance.now(); need = 40; wake(); }
 function wakeUp() { restless = performance.now(); if (alien.mood === "sleep") alien.jolt(1); }
 function wakeUpIf(yes) { if (yes) restless = performance.now(); }
@@ -221,7 +230,7 @@ function moods() {
 const LEVELS = [[2, 1300], [1.5, 1000], [1.15, 700], [.85, 400], [.6, 200]];
 let level = 0, patience = 900, fixed = false, slow = 0, good = 0, n = 0, unit = 1, frames = 0, work = 0, gap = 16.7;
 const ratio = () => Math.min(devicePixelRatio || 1, LEVELS[level][0]);
-try { const q = sessionStorage.getItem("factory-quality"); if (q != null) { level = +q; fixed = true; } } catch {}
+try { const q = sessionStorage.getItem("abduct-quality"); if (q != null) { level = +q; fixed = true; } } catch {}
 function judge(ms) {
   gap += (Math.min(ms, 100) - gap) * .05;
   if (fixed || ms > 120 || frames < 150) return;      // a start or one long stop is not a slow computer
@@ -363,7 +372,7 @@ function drawPod(p, dt, c) {
 export async function start() {
   await wasmReady;
   const [cast, maps] = await Promise.all([picture("assets/cast.webp"), picture("assets/maps.png")]);
-  try { paint = await makePainter(el, { cast, maps }); } catch (e) { console.warn("factory: no WebGL.", e && e.message); }
+  try { paint = await makePainter(el, { cast, maps }); } catch (e) { console.warn("abduct: no WebGL.", e && e.message); }
   if (!paint) { let c = el; if (paint === null && !el.getContext("2d")) { c = el.cloneNode(); el.replaceWith(c); } paint = makeFlat(c, { cast }); }
   sow(); stale = true; wake();
 }
