@@ -35,7 +35,7 @@ pub const SYSTEM: str = """
     """
 
 /// The first message about an issue or a PR.
-pub fn first_message(kind: str, text: str, checks: [Step], known: [str], slow: [str], missing: [str]) -> str {
+pub fn first_message(kind: str, text: str, checks: [Step], known: [str], unable: [str], slow: [str], missing: [str]) -> str {
     let goal = if kind == "pr" {
         "Finish this pull request. The branch of the pull request is in /work. Solve what the reviews and the comments ask for, and make its checks pass."
     } else {
@@ -46,6 +46,8 @@ pub fn first_message(kind: str, text: str, checks: [Step], known: [str], slow: [
     for c in checks {
         let note = if is_any(c.name, slow) {
             " (too slow, so Abduct does not run it)"
+        } else if is_any(c.name, unable) {
+            " (could not run before your change, so it tested nothing)"
         } else if is_any(c.name, known) { " (fails before your change too)" } else { "" }
         out.push("- ${c.command}$note\n")
     }
@@ -85,10 +87,10 @@ pub const TESTER: str = """
     """
 
 /// The first message for the reviewer that tests the change.
-pub fn test_message(text: str, diff: str, checks: [Step], known: [str]) -> str {
+pub fn test_message(text: str, diff: str, checks: [Step], known: [str], unable: [str]) -> str {
     let out = "$text\n<diff>\n${quote_text(head_and_tail(diff, 60_000))}\n</diff>\n"
     if !checks.is_empty() { out.push("\nAbduct ran these checks on the change, so you do not have to run them all again:\n") }
-    for c in checks { out.push("- ${c.command}${if is_any(c.name, known) { " (fails before the change too)" } else { "" }}\n") }
+    for c in checks { out.push("- ${c.command}${if is_any(c.name, unable) { " (could not run before the change, so do not trust it)" } else if is_any(c.name, known) { " (fails before the change too)" } else { "" }}\n") }
     out
 }
 

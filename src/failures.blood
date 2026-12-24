@@ -33,6 +33,19 @@ pub fn failed_tests(output: str, base: bool) -> Option<Vec<str>> {
     .Some(f.names.clone())
 }
 
+/// True if a failed check tested nothing: its program is absent, or it stopped before the first test.
+pub fn could_not_run(code: i64, output: str) -> bool {
+    if failed_tests(output, false) is .Some(_) { return false }
+    if code == 126 || code == 127 { return true }
+    for raw in output.lines() {
+        let l = plain(raw).trim()
+        // `blood check`, and then the last line of `blood test`.
+        if l.starts_with("error: package.lock: ") { return true }
+        if l.starts_with("listed=") && l.contains(" executed=0 ") && !l.ends_with(" refused=0") { return true }
+    }
+    false
+}
+
 /// The tests in `now` that did not fail in `before`.
 pub fn new_failures(before: [str], now: [str]) -> Vec<str> {
     let old: std.Set<str> = std.Set.new()

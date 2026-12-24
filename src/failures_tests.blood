@@ -35,3 +35,13 @@ test "only a test that did not fail before is new" {
     assert new_failures(["a > x", "b"], ["a > x", "a > y", "b > z", "b", "bb"]) == ["a > y", "bb"]
     assert new_failures([], []).is_empty()
 }
+
+test "a check that tested nothing is not a failed test" {
+    let lock = "error: package.lock: official dependency http path cannot be verified; run blood pkg fetch"
+    let none = "query-v2 test scope=workspace\nrefused request: x\nlisted=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n"
+    assert could_not_run(1, lock) && could_not_run(2, none) && could_not_run(127, "sh: 1: vitest: not found")
+    assert !could_not_run(1, "listed=0 picked=9 executed=9 passed=8 failed=1 skipped=0 refused=0")
+    assert !could_not_run(1, "src/a.js\n  1:1  error  'x' is never used")
+    // Tests ran before the command that is absent.
+    assert !could_not_run(127, "=== short test summary info ===\nFAILED tests/test_a.py::test_x - assert 1\n1 failed in 0.1s\nsh: report: not found")
+}
