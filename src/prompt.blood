@@ -20,6 +20,7 @@ pub const SYSTEM: str = """
     7. Run the checks of the repository. Then call done.
 
     Rules:
+    - No magic numbers. Give each number a name that says what it means: use named constants or variables, for example MAX_ATTEMPTS = 3. A number such as 0 or 1 needs no name when its meaning is clear.
     - If you see a possible wrong result, run it. If it is wrong, correct it. Do not decide that a case is unlikely, and do not guess what tests or reviewers check. The user needs correct behavior, not only tests that pass.
     - Never weaken, skip or delete an existing test. Put new tests in a new test file when the conventions permit it. A change in an existing test file needs the approval of the user.
     - If an existing test looks wrong, use ask. Do not change the test to get a pass.
