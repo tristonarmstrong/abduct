@@ -76,11 +76,12 @@ priv fn add_finding(mut s: Shift, finding: Finding, left_ms: u64) -> str needs {
         }
         start_old(s, name)?
         let old = run_shown(command_in_box(s.id(), name, f.command, limit), "proof-${std.sys.Clock.now()}-old", "bash", "Runs the proof with the old code", f.command)?
-        // If a program of the command is only in the pull request, the old code cannot have the problem.
-        let was = old.code != 0 && old.code != 126 && old.code != 127
+        // A command about new code fails with the old code too, because the new code is absent there. So a
+        // problem on a line of the pull request is new. A command that cannot start says nothing.
+        let was = old.code != 0 && old.code != 126 && old.code != 127 && !f.is_new(new_spans(s.patch()))
         f.prove(if was { OLD } else { SHOWN }, now.text())
         out = "The proof is ${f.proof}.\n$seen\n\nWith the old code: ${status_text(old, limit)}\n${head_and_tail(old.text(), 3000)}"
-        if was { out.push("\n\nThe command fails with the old code too, so the problem counts as old. If it fails there only because the new code is absent, send the finding again with its id and a command that ends with 0 when the new code is absent.") }
+        if was { out.push("\n\nThe command fails with the old code too, and the line is not one that the pull request wrote, so the problem counts as old. If the pull request caused it, give the path and the line of the new code that causes it. If it fails there only because the new code is absent, send the finding again with its id and a command that ends with 0 when the new code is absent.") }
     }
     let .Some(id) = s.rec.code.put(f) else { return "Error: the finding is not stored. The maximum is $MAX_FINDINGS. Replace a less important finding with its id, or call finish." }
     f.id = id.clone()

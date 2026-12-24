@@ -40,6 +40,7 @@ A job has a mode. `work` is the mode that Abduct always had. `review` reads a pu
 - `severity`: `hard` (data loss, security hole, broken flow, significant defect), `soft` (a real, moderate concern), `nice` (small improvement).
 - `place`: `this` (this PR) or `later` (a follow-up PR).
 - `proof`: `shown` (the command failed with the PR, and did not fail on the base), `old` (it fails on the base too), `none` (no command can show it). With `none`, `output` has the reason.
+- A finding on a line that the PR wrote is never `old`. A command about new code also fails on the base, because the new code is absent there.
 - `path` can be "" and `line` can be 0.
 - A `hard` finding with the proof `old` becomes `soft` and `later`: the PR did not cause it.
 - 12 findings maximum. Text has one paragraph.

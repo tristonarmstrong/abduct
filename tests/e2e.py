@@ -1371,8 +1371,8 @@ def test_pr_review(t):
         return [
             say(call("bash", title="Looks", command="git diff HEAD --stat; git status --short; ls; git stash -q; ls; grep -c half calc.py; git stash pop -q; grep -c half calc.py; ls /sys/class/net"), call("edit", path="a", old="", new="")),
             say(problem("true"), problem("nofly"), problem("if"), problem(severity="huge")),
-            say(problem("python3 -c 'import calc; assert calc.half(3) == 1.5'")),
-            say(problem(SHOWN, id="f1"), problem("python3 -c 'import calc; assert calc.add(2, 3) == 5'", title="add() is wrong", line=2, path="calc.py")),
+            say(problem("python3 -c 'import calc; assert calc.half(3) == 1.5'", line=2)),
+            say(problem("python3 -c 'import calc; assert calc.half(3) == 1.5, \"token=ghp_0123456789abcdefghijABCDEFGHIJ0123\"'", id="f1"), problem("python3 -c 'import calc; assert calc.add(2, 3) == 5'", title="add() is wrong", line=2, path="calc.py")),
             say(problem(title="The printer stops", severity="soft", path="", line=0), problem(title="Far away", severity="nice", path="tests/test_calc.py", line=1), problem("true"), call("finish", text="Early", not_tested="")),
             END][n]
     app = t.app(script(say(FIX), say(DONE)), change=HALF, closes=["https://github.com/acme/calc/issues/7"])
@@ -1401,7 +1401,7 @@ def test_pr_review(t):
     review = card["review"]
     findings = {f["id"]: f for f in review["findings"]}
     assert [(f["id"], f["severity"], f["place"], f["proof"]) for f in review["findings"]] == [("f1", "hard", "this", "shown"), ("f2", "soft", "later", "old"), ("f3", "soft", "this", "none"), ("f4", "nice", "this", "none")], findings
-    assert "token=[removed]" in findings["f1"]["output"] and findings["f1"]["command"] == SHOWN and findings["f3"]["output"] == "It needs a printer"
+    assert "token=[removed]" in findings["f1"]["output"] and "calc.half(3)" in findings["f1"]["command"] and findings["f3"]["output"] == "It needs a printer"
     head = app.git("rev-parse", "refs/pull/8/head").strip()
     assert review["commit"] == head and review["not_tested"] == "The printer" and review["verdict"] == "blocked" and card["title"] == "Not ready to merge" and "adds half()" in card["body"]
     assert [(o["id"], o["recommended"]) for o in card["options"]] == [("post", True), ("fix", False), ("keep", False)]

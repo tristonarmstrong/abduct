@@ -231,6 +231,8 @@ pub struct Span {
     pub path: str
     pub from: u64
     pub count: u64
+    /// The lines that are new, not only near a change.
+    pub added: Vec<u64> = []
 }
 
 /// The parts of the new files that `text` shows. This reads the diff of a pull request, so it also
@@ -247,13 +249,27 @@ pub fn new_spans(text: [u8]) -> Vec<Span> {
         try {
             let header = text_of(line)?
             let s = Section { file: FilePatch { path: path.clone() } }
+            let start = l.at
             read_hunk(mut s, mut l, text, header)?
             let range = header.split(" ")[2].clone()
             let from = std.num.parse_u64(range[1..].clone().split(",")[0]) ?? 0
-            if path != "" && from > 0 { out.push(Span { path: path.clone(), from, count: range_count(range)? }) }
+            if path != "" && from > 0 { out.push(Span { path: path.clone(), from, count: range_count(range)?, added: added_lines(text[start..std.num.min(l.at, text.len())], from) }) }
         } catch {
             BadPatch { .. } => break
         }
+    }
+    out
+}
+
+/// The numbers of the new lines in a valid hunk. `from` is the number of its first line.
+priv fn added_lines(hunk: [u8], from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let l = Lines {}
+    let number = from
+    while next_line(mut l, hunk) is .Some(span) {
+        let mark: u8 = if span.0 == span.1 { ' ' } else { hunk[span.0] }
+        if mark == '+' { out.push(number) }
+        if mark == '+' || mark == ' ' { number += 1 }
     }
     out
 }

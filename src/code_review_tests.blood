@@ -117,11 +117,12 @@ test "text of the model cannot do something on GitHub" {
 test "a comment goes only on a line that the diff shows" {
     let diff = "diff --git a/old.ts b/src/a.ts\nsimilarity index 90%\nrename from old.ts\nrename to src/a.ts\n--- a/old.ts\n+++ b/src/a.ts\n@@ -40,3 +44,4 @@ function f() {\n one\n-two\n+++ b/fake.ts\n+@@ -1 +1 @@\n three\n@@ -90 +95 @@\n-a\n+b\ndiff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\ndiff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+1\n+2\n\\ No newline at end of file\n@@ broken"
     let spans = new_spans(diff)
-    assert spans == [Span { path: "src/a.ts", from: 44, count: 4 }, Span { path: "src/a.ts", from: 95, count: 1 }, Span { path: "n", from: 1, count: 2 }]
+    assert spans == [Span { path: "src/a.ts", from: 44, count: 4, added: [45, 46] }, Span { path: "src/a.ts", from: 95, count: 1, added: [95] }, Span { path: "n", from: 1, count: 2, added: [1, 2] }]
     let f = found(HARD, THIS)
     for (line, yes) in [(43u64, false), (44, true), (47, true), (48, false), (95, true), (0, false)] {
         f.line = line
         assert f.has_line(spans) == yes
+        assert f.is_new(spans) == (line == 95)
     }
 }
 

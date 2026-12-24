@@ -259,6 +259,9 @@ pub fn Finding.has_line(f: Finding, spans: [Span]) -> bool {
     f.line > 0 && spans.any({ s => s.path == f.path && f.line >= s.from && f.line < s.from + s.count })
 }
 
+/// True if the pull request wrote the line of this finding. Then the old code cannot have the problem.
+pub fn Finding.is_new(f: Finding, spans: [Span]) -> bool { spans.any({ s => s.path == f.path && s.added.contains(f.line) }) }
+
 /// The mark that Abduct finds again. It is different for each review.
 pub fn review_mark(job: Job, commit: str) -> str { "abduct:review ${first_part(commit, 12)}-${job.created_at}" }
 
