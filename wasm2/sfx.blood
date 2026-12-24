@@ -80,6 +80,15 @@ priv fn add(i: u64, v: f32) needs { std.Unsafe } {
     poke(SFX_MONO, i, peek(SFX_MONO, i) + v)
 }
 
+/// A factor around 1, at most `amount` away. Each layer of a cue asks for its own, so a variant has
+/// its own timing, length and color, not only its own pitch.
+priv fn loose(amount: f32) -> f32 needs { std.Unsafe } {
+    let state = peek_u32(SFX_LOOSE)
+    let by = 1.0 + amount * (2.0 * rng_unit(mut state) - 1.0)
+    poke_u32(SFX_LOOSE, state)
+    by
+}
+
 priv fn frames_at(seconds: f32) -> u64 { bound(seconds * RATE, 0.0, 196608.0, 0.0).to_u64() }
 
 priv fn resonance(f: f32, center: f32, width: f32) -> f32 {
@@ -94,27 +103,32 @@ priv fn gate(t: f32, dur: f32, attack: f32, release: f32) -> f32 {
 
 /// Additive formant synthesis: every harmonic below 5 kHz gets the gain of the mouth shape.
 priv fn voice(n: u64, p: f32, c: Voice) needs { std.Unsafe } {
-    let start = frames_at(c.at)
-    let count = frames_at(c.dur)
+    let start = frames_at(c.at * loose(0.05))
+    let long = c.dur * loose(0.07)
+    let count = frames_at(long)
+    let tune = p * loose(0.012)
+    let bend = c.f1 * loose(0.035)
+    let mouth = 1.12 * loose(0.07)
+    let gain = c.gain * loose(0.12)
     let phase: f32 = 0.0
     for j in 0..count {
         let i = start + j
         if i >= n { break }
         let t = j.to_f32() / RATE
-        let u = t / c.dur
+        let u = t / long
         let base = if u < c.mid {
-            glide(c.f0, c.f1, smooth(u / c.mid))
+            glide(c.f0, bend, smooth(u / c.mid))
         } else {
-            glide(c.f1, c.f2, smooth((u - c.mid) / (1.0 - c.mid)))
+            glide(bend, c.f2, smooth((u - c.mid) / (1.0 - c.mid)))
         }
-        let hz = base * p * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
+        let hz = base * tune * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
         phase += TAU * hz / RATE
         if phase > TAU { phase -= TAU }
         let m = smooth((u - 0.2) / 0.6)
         // A small creature: the formants are a little higher than in a human mouth.
-        let form1 = 1.12 * mix(c.a1, c.b1, m)
-        let form2 = 1.12 * mix(c.a2, c.b2, m)
-        let env = gate(t, c.dur, c.attack, c.release)
+        let form1 = mouth * mix(c.a1, c.b1, m)
+        let form2 = mouth * mix(c.a2, c.b2, m)
+        let env = gate(t, long, c.attack, c.release)
         let pulse = 1.0 - c.trem * (0.5 + 0.5 * std.f32.cos(TAU * c.trem_hz * t))
         let twice = 2.0 * std.f32.cos(phase)
         let before: f32 = 0.0
@@ -132,26 +146,32 @@ priv fn voice(n: u64, p: f32, c: Voice) needs { std.Unsafe } {
             now = next
         }
         // Keep the loudness even while harmonics cross the formants.
-        add(i, c.gain * env * pulse * sum / root(power))
+        add(i, gain * env * pulse * sum / root(power))
     }
 }
 
 priv fn bub(n: u64, p: f32, c: Bub) needs { std.Unsafe } {
-    let start = frames_at(c.at)
+    let start = frames_at(c.at * loose(0.06))
+    let tune = p * loose(0.012)
+    let end = c.f1 * loose(0.05)
+    let decay = c.decay * loose(0.22)
+    let gain = c.gain * loose(0.20)
     let phase: f32 = 0.0
     for i in start..n {
         let t = (i - start).to_f32() / RATE
-        let env = if t < c.attack { smooth(t / c.attack) } else { std.f32.exp(-(t - c.attack) / c.decay) }
+        let env = if t < c.attack { smooth(t / c.attack) } else { std.f32.exp(-(t - c.attack) / decay) }
         if t > c.attack && env < 0.001 { break }
-        phase += TAU * p * glide(c.f0, c.f1, lo(t / (3.0 * c.decay), 1.0)) / RATE
+        phase += TAU * tune * glide(c.f0, end, lo(t / (3.0 * decay), 1.0)) / RATE
         if phase > TAU { phase -= TAU }
-        add(i, c.gain * env * sine(phase))
+        add(i, gain * env * sine(phase))
     }
 }
 
 priv fn air(n: u64, p: f32, mut seed: u32, c: Air) needs { std.Unsafe } {
     let start = frames_at(c.at)
     let count = frames_at(c.dur)
+    let tune = p * loose(0.10)
+    let gain = c.gain * loose(0.20)
     let low: f32 = 0.0
     let band: f32 = 0.0
     let damp = 1.0 / c.q
@@ -162,7 +182,7 @@ priv fn air(n: u64, p: f32, mut seed: u32, c: Air) needs { std.Unsafe } {
         let t = j.to_f32() / RATE
         let u = t / c.dur
         let center = if u < 0.5 { glide(c.c0, c.c1, smooth(u * 2.0)) } else { glide(c.c1, c.c2, smooth(u * 2.0 - 1.0)) }
-        let hz = bound(p * center * (1.0 + c.wob * sine(TAU * c.wob_hz * t)), 20.0, 6000.0, 500.0)
+        let hz = bound(tune * center * (1.0 + c.wob * sine(TAU * c.wob_hz * t)), 20.0, 6000.0, 500.0)
         let k = 2.0 * sine(3.1415927 * hz / RATE)
         let white = rng_unit(mut seed) * 2.0 - 1.0
         low += k * band
@@ -170,13 +190,16 @@ priv fn air(n: u64, p: f32, mut seed: u32, c: Air) needs { std.Unsafe } {
         band += k * high
         // A second slope above the band keeps the noise soft.
         soft += lo(1.4 * k, 0.9) * (band - soft)
-        add(i, c.gain * gate(t, c.dur, c.attack, c.release) * soft * root(damp))
+        add(i, gain * gate(t, c.dur, c.attack, c.release) * soft * root(damp))
     }
 }
 
 priv fn fm(n: u64, p: f32, c: Fm) needs { std.Unsafe } {
     let start = frames_at(c.at)
     let count = frames_at(c.dur)
+    let tune = p * loose(0.004)
+    let color = loose(0.25)
+    let gain = c.gain * loose(0.15)
     let carrier: f32 = 0.0
     let modulator: f32 = 0.0
     for j in 0..count {
@@ -184,13 +207,13 @@ priv fn fm(n: u64, p: f32, c: Fm) needs { std.Unsafe } {
         if i >= n { break }
         let t = j.to_f32() / RATE
         let u = t / c.dur
-        let hz = p * glide(c.f0, c.f1, smooth(u)) * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
+        let hz = tune * glide(c.f0, c.f1, smooth(u)) * (1.0 + c.vib * sine(TAU * c.vib_hz * t))
         carrier += TAU * hz / RATE
         if carrier > TAU { carrier -= TAU }
         modulator += TAU * hz * c.ratio / RATE
         while modulator > TAU { modulator -= TAU }
-        let index = mix(c.i0, c.i1, smooth(u))
-        add(i, c.gain * gate(t, c.dur, c.attack, c.release) * sine(carrier + index * sine(modulator)))
+        let index = color * mix(c.i0, c.i1, smooth(u))
+        add(i, gain * gate(t, c.dur, c.attack, c.release) * sine(carrier + index * sine(modulator)))
     }
 }
 
@@ -574,7 +597,8 @@ pub fn sfx_render(kind: u32, variant: u32) -> u32 {
     let cyclic = kind == 12 || kind == 13
     provide { std.Unsafe } {
         for i in 0..n { poke(SFX_MONO, i, 0.0) }
-        let seed: u32 = 0x9E3779B9 ^ (kind * 7919 + variant % 8 * 104729 + 1)
+        let seed: u32 = 0x9E3779B9 ^ (kind * 7919 + variant % 64 * 104729 + 1)
+        poke_u32(SFX_LOOSE, seed ^ 0x5BD1E995)
         // The chirp variants differ by themselves. Later groups of eight shift their pitch.
         let p = if kind == 8 { variant_pitch(variant / 8) } else { variant_pitch(variant) }
         if cyclic {

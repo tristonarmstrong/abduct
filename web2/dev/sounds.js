@@ -1,6 +1,6 @@
 // The sound board. The user plays each cue, marks it, and copies the notes. Only the mock serves this page.
 import { h, put, $ } from "../dom.js";
-import { play, preview, POP, BLUB, PASS, TAKE, CHIRP } from "../sfx.js";
+import { play, preview, previewAny, POP, BLUB, PASS, TAKE, CHIRP } from "../sfx.js";
 
 const CUES = [
   ["call", 4, "A question opens. He needs you."], ["done", 5, "The pull request is ready."], ["hatch", 14, "A job is done: the glass opens. The done sound follows."], ["break", 15, "A job failed: the glass breaks. The fail sound follows."], ["freeze", 16, "A job stopped: ice grows over the glass."], ["take", 1, "The UFO takes your link."], ["pass", 3, "A stage passes, or the pull request opens."], ["fail", 6, "A stage or a job fails, or a link is bad."],
@@ -14,8 +14,9 @@ const drawn = [], isLoop = (kind) => kind === 12 || kind === 13;
 for (const [name, kind, when, voices] of CUES) {
   const cue = { name, kind, at: 0 }, loop = isLoop(kind), count = loop ? 1 : 8;
   cue.plays = Array.from({ length: count }, (_, i) => h("button.play", { type: "button", title: voices ? voices[i] : `${name} ${i + 1}`, "aria-label": `Play ${name} ${i + 1}${voices ? ", " + voices[i] : ""}`, onclick: () => hear(cue, i) }, loop ? "play" : voices ? voices[i] : String(i + 1), h("i")));
+  if (!loop) cue.any = h("button.play", { type: "button", title: "Each time a little different, as in Abduct", "aria-label": `Play ${name} as in Abduct`, onclick: async () => run(cue.any, await previewAny(kind)) }, "mix", h("i"));
   cue.marks = MARKS.map((m) => h("button.mark", { type: "button", "data-m": m, onclick: () => mark(cue, m) }, m));
-  $("board").append(h("div.cue", null, h("div", null, h("h2", null, name), h("p", null, when)), h("div.plays", null, cue.plays), h("div.marks", { role: "group", "aria-label": `What do you think of ${name}` }, cue.marks)));
+  $("board").append(h("div.cue", null, h("div", null, h("h2", null, name), h("p", null, when)), h("div.plays", null, cue.any || [], cue.plays), h("div.marks", { role: "group", "aria-label": `What do you think of ${name}` }, cue.marks)));
   drawn.push(cue);
 }
 
@@ -23,7 +24,10 @@ const id = (cue) => `${cue.name} ${cue.at + 1}`;
 async function hear(cue, i) {
   cue.at = i; draw();
   const s = await preview(cue.kind, i);
-  cue.plays[i].lastElementChild.animate([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], { duration: Math.max(150, s * 1000) });
+  run(cue.plays[i], s);
+}
+function run(button, s) {
+  button.lastElementChild.animate([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], { duration: Math.max(150, s * 1000) });
 }
 function mark(cue, m) {
   if (marks[id(cue)] === m) delete marks[id(cue)]; else marks[id(cue)] = m;

@@ -12,6 +12,8 @@ pub const DUST_STATE: u64 = 0x128000
 pub const GOO_OUT: u64 = 0x129000
 /// 16 slots x 1024 f32.
 pub const GOO_STATE: u64 = 0x130000
+/// One u32: the random state that makes each variant of a cue a little different.
+pub const SFX_LOOSE: u64 = 0x12C000
 /// Mono mix of one cue: at most 196608 frames.
 pub const SFX_MONO: u64 = 0x140000
 /// Stereo result: at most 196608 frames x 2 f32.

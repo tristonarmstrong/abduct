@@ -56,6 +56,8 @@ function cue(kind, variant) {
     for (let i = 0; i < n; i++) { l[i] = from[i * 2]; r[i] = from[i * 2 + 1]; }
     buf = ctx.createBuffer(2, n, 48000); buf.copyToChannel(l, 0); buf.copyToChannel(r, 1);
   }
+  // Many variants: keep the newest, and make the others again when they come.
+  if (cache.size >= 60) for (const k of cache.keys()) if (k !== BEAM * 64 && k !== HUM * 64) { cache.delete(k); break; }
   cache.set(key, buf);
   return buf;
 }
@@ -75,10 +77,18 @@ export function play(kind, { loud = 1, x = null, variant = null } = {}) {
 }
 function sound(ctx, out, kind, p, x) {
   const g = ctx.createGain(); g.gain.value = p.gain;
-  g.connect(panner(side(x))).connect(out);
+  const f = ctx.createBiquadFilter(); f.type = "highshelf"; f.frequency.value = 1400; f.gain.value = p.shine || 0;
+  g.connect(f).connect(panner(side(x))).connect(out);
   const buf = cue(kind, p.variant);
   if (buf) { const s = ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = p.rate; s.connect(g); s.start(); }
-  else synth(kind, p.variant, g);
+  else synth(kind, p.variant, g, p.rate);
+}
+// For the sound board: one play as the page makes it, each time a little different, with no rules about time.
+export async function previewAny(kind) {
+  await wasmReady; wake(null, true); if (!ctx) return 0;
+  used = performance.now() + 5000; resting = false; await ctx.resume();
+  const p = mixer.vary(kind); sound(ctx, out, kind, { ...p, gain: LEVEL(kind, p.variant) }, null);
+  return (cue(kind, p.variant)?.duration || .5) / p.rate;
 }
 
 // For the sound board in dev/: one cue exactly as the page plays it, with no rules about time. The loops play for some seconds.
@@ -151,8 +161,8 @@ const NOTES = [
   [[1900, 700, .06, 0, "triangle"], [2300, 1700, .14, .1, "sine"], [1600, 1300, .16, .24, "sine"], [180, 90, .3, .42, "sine"]],
   [[330, 110, .5, 0, "sine"], [1975, 1975, .22, .55, "sine"]],
 ];
-function synth(kind, variant, g) {
-  const bend = 2 ** (((variant % 8) - 3.5) / (kind === CHIRP ? 9 : 24)), t0 = ctx.currentTime + .005;
+function synth(kind, variant, g, rate = 1) {
+  const bend = rate * 2 ** (((variant % 8) - 3.5) / (kind === CHIRP ? 9 : 24)), t0 = ctx.currentTime + .005;
   for (const [a, b, len, wait, wave] of NOTES[kind]) {
     const o = ctx.createOscillator(), e = ctx.createGain(), t = t0 + wait;
     o.type = wave; o.frequency.setValueAtTime(a * bend, t); o.frequency.exponentialRampToValueAtTime(b * bend, t + len);

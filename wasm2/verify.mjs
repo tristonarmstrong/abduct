@@ -100,9 +100,9 @@ function measure(s) {
   return { n, peak, dl: dl / n, dr: dr / n, rms: Math.sqrt(sq / n), jump, finite, centroid }
 }
 console.log('cue        ms   peak    rms     dc        centroidHz  renderMs')
-const main = sheet(NAMES.length), chirps = sheet(9)
+const main = sheet(NAMES.length), chirps = sheet(16)
 for (let kind = 0; kind < NAMES.length; kind++) {
-  for (let v = 0; v < 8; v++) {
+  for (let v = 0; v < 16; v++) {
     const t0 = performance.now()
     const s = render(e, kind, v)
     const ms = performance.now() - t0
@@ -144,7 +144,7 @@ for (const k of [0, 1, 3, 13]) check(!Buffer.from(render(e, k, 0).buffer).equals
 check(e.sfx_render(NAMES.length, 0) === 0 && e.sfx_render(0xffffffff, 0xffffffff) === 0, 'unknown kind')
 check(e.sfx_render(0, 0xffffffff) === 960 && e.sfx_render(8, 0xffffffff) > 0, 'large variant')
 png(join(out, 'sfx.png'), SW * COLS, SH * Math.ceil(NAMES.length / COLS), main)
-png(join(out, 'chirps.png'), SW * COLS, SH * 3, chirps)
+png(join(out, 'chirps.png'), SW * COLS, SH * Math.ceil(16 / COLS), chirps)
 
 // ---- Goo ----
 const COUNT = e.goo_count()
