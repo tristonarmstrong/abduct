@@ -10,8 +10,24 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 
 - **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the state of the app: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
 - **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it.
-- **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events. Each tube also has a wax seal for its state: a check for done, a cross for failed, a stop for stopped, a pause for queued, a live dot for working, an orbit for watching, a question mark for waiting. A finished job is also sealed with a bright cap (done), cracked glass (failed) or a dark stopper (stopped). The lab uses the same seal on the tube of the stage that runs, failed or stopped; a failed stage is cracked and a stopped stage has the stopper.
+- **Goo.** Glowing alien goo, one pod for each job. The goo is a creature, and its life is the story of the job: see "The story of the goo". The level of the goo shows the stage, and the goo moves with real events.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.
+
+## The story of the goo
+
+A job is a small creature that grows in its pod. The status is never a badge on the glass: the body, the face and the glass show it. Each state has its own shape, so it is clear without the color too.
+
+| Job | Goo | Face | Glass |
+|---|---|---|---|
+| queued | small, dim | asleep | closed |
+| working | green, bubbles, larger with each stage | awake, looks around and at the pointer | closed |
+| needs you | violet, pulses | large eyes that look at you, a small "o" | closed |
+| watching | blue, large | looks up at the UFO | closed |
+| done | stands out of the glass | happy | open: it hatched |
+| failed | red, low, a part ran out on the floor | crosses for eyes | broken, with pieces on the floor |
+| stopped | pale blue | asleep | frost |
+
+The antennae start to grow in the work stage. They become longer with each stage and are complete when it hatches. In the lab only the pod of the present stage has a face. `storyOf` and `grownOf` in `stages.js` say what a state means, `creature` in `stage.js` finds the head in the goo, and `gl.js` and `flat.js` paint it. The mock scenes `story`, `ends`, `grow` and `change` show all of it.
 
 ## Job page
 
@@ -27,11 +43,11 @@ The page of a job is a lab. It has three levels, and the technical details are n
 | queued | no goo in the lab | the UFO waits in the sky |
 | working | large, green, bubbles | the UFO parks above it, the alien types |
 | waiting | violet; the lab is small below the card | the alien asks |
-| watching | large, green, calm | stronger blue light |
+| watching | large, blue, looks up at the UFO | stronger blue light |
 | CI failed, waits in the line | dim red | the UFO waits |
 | done | all pods green and the same size | the UFO holds the pull request in its beam |
-| failed | large, red, cracked glass and a cross seal, with the reason in words | the antennae hang |
-| stopped | dim, dark stopper and a stop seal | the UFO waits |
+| failed | broken glass, red goo that ran out, with the reason in words | the antennae hang |
+| stopped | frozen: frost on the glass, pale goo | the UFO waits |
 
 A stage that did not run says "skipped". A stage that found a problem says "sent it back".
 

@@ -5,11 +5,6 @@ export const STAGES = ["read", "setup", "work", "check", "review", "ship", "watc
 export const NAMES = { read: "Read", setup: "Set up", work: "Work", check: "Check", review: "Review", ship: "Ship", watch: "Watch" };
 export const nameOf = (stage) => NAMES[stage] || String(stage);
 export const isOver = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
-// The glyph on the tube of a job, and on the tube of the stage that a job is in.
-export const SEAL = { queued: "queue", working: "live", watching: "orbit", waiting: "ask", done: "check", failed: "cross", stopped: "stop" };
-export const STAGE_SEAL = { again: "queue", now: "live", watch: "orbit", ask: "ask", bad: "cross", cut: "stop" };
-export const sealOf = (status) => SEAL[status] || null;
-export const sealOfStage = (state) => STAGE_SEAL[state] || null;
 // These stages can send the work back.
 export const BACK = ["check", "review", "watch"];
 
@@ -103,10 +98,26 @@ export function sentenceOf(job, lab) {
   }
 }
 
+// ---- the story of the goo. It sleeps, wakes, grows antennae stage by stage, and hatches when the pull request is ready.
+// eyes: how it looks at the world. Weights from 0 to 1, so one mood can change into the next.
+//   open, happy, cross, shut: the eyes. wide: it looks at the user and asks. blue: the light of the UFO.
+//   hatch: the glass is open and it stands out. broken: the glass is broken. ice: the goo is frozen.
+const CALM = { open: 0, happy: 0, cross: 0, shut: 0, wide: 0, blue: 0, hatch: 0, broken: 0, ice: 0 };
+const STORY = {
+  queued: { shut: 1 }, again: { shut: 1 }, working: { open: 1 }, watching: { open: 1, blue: 1 }, waiting: { open: 1, wide: 1 },
+  done: { happy: 1, hatch: 1 }, failed: { cross: 1, broken: 1 }, stopped: { shut: 1, ice: 1 },
+};
+export const TRAITS = Object.keys(CALM);
+// null: only goo, no creature. That is an empty pod, or a stage that the job left.
+export const storyOf = (state) => (STORY[state] ? { ...CALM, ...STORY[state] } : null);
+// The antennae start to grow when the work starts.
+export const grownOf = (j) => (j.status === "done" ? 1 : Math.max(0, STAGES.indexOf(j.stage) - 1) / STAGES.length);
+
 // ---- the pod on the home page: the height of the goo is the stage. The surface at level l is at .83 - .86 l + .17 l².
-const markAt = (i) => .785 - i * (.61 / (STAGES.length - 1));
+const markAt = (i) => .785 - i * (.50 / (STAGES.length - 1));
 export function levelOf(j) {
   if (j.status === "done") return .97;
-  if (j.status === "queued" && !j.pr_url) return .07;
-  return Math.max(.08, (.86 - Math.sqrt(.7396 - .68 * (.83 - markAt(Math.max(0, STAGES.indexOf(j.stage)))))) / .34);
+  if (j.status === "queued" && !j.pr_url) return .13;
+  const level = Math.max(.13, (.86 - Math.sqrt(.7396 - .68 * (.83 - markAt(Math.max(0, STAGES.indexOf(j.stage)))))) / .34);
+  return j.status === "failed" ? Math.min(.46, level) : level;     // the glass is broken, and goo ran out
 }

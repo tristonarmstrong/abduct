@@ -1,8 +1,8 @@
 // Abduct. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
-import { $, h, put, mark, workLink, outLink, ago, post } from "./dom.js";
+import { $, h, put, workLink, outLink, ago, post } from "./dom.js";
 import * as stage from "./stage.js";
 import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP, CHIRP } from "./sfx.js";
-import { isOver, levelOf, sealOf } from "./stages.js";
+import { isOver, levelOf, grownOf } from "./stages.js";
 import { JobView, prNo } from "./job.js";
 import { bindInbox, setCards, waiting, cardKey } from "./inbox.js";
 import "./feel.js";
@@ -169,7 +169,7 @@ function pots(shown = []) {
   if (view.id && view.lab) { stage.setLab(view.tubes()); stage.setPods(view.pods()); left = view.pod; }
   else if (!home.hidden) { stage.setLab(null); stage.setPods(shown.map((j) => ({ id: j.id, as: left && left.startsWith(j.id + "/") ? left : null, node: rows.get(j.id).glass, ...look(j) }))); }
 }
-const look = (j) => ({ state: j.status, level: levelOf(j), heat: j.status === "working" ? .55 : j.status === "waiting" ? .3 : j.status === "watching" ? .16 : 0 });
+const look = (j) => ({ state: j.status, level: levelOf(j), grown: grownOf(j), heat: j.status === "working" ? .55 : j.status === "waiting" ? .3 : j.status === "watching" ? .16 : 0 });
 
 function fits() {
   const W = document.documentElement.clientWidth, w = home.hidden ? 0 : pods.clientWidth;
@@ -180,11 +180,11 @@ function fits() {
 function pod(j) {
   const r = {};
   r.node = h("div.pod", null, h("a.in", { href: "#" + j.id, onpointerenter: (e) => play(TICK, { x: e.clientX }), onclick: (e) => { from = r.glass; } },
-    r.glass = h("span.glass", null, r.seal = h("span.seal", { "aria-hidden": "true" })), r.title = h("b"), r.now = h("span.now"), r.repo = h("small")), r.pr = h("span.pr", { hidden: true }));
+    r.glass = h("span.glass"), r.title = h("b"), r.now = h("span.now"), r.repo = h("small")), r.pr = h("span.pr", { hidden: true }));
   return r;
 }
 function fill(r, j, place) {
-  r.node.dataset.status = j.status; r.node.toggleAttribute("data-coming", stage.isComing(j.id)); mark(r.seal, sealOf(j.status));
+  r.node.dataset.status = j.status; r.node.toggleAttribute("data-coming", stage.isComing(j.id));
   put(r.title, j.title); put(r.repo, `${j.repo} #${j.number}`);
   const ci = j.status === "watching" && (j.now || "").match(/(\d+) of (\d+)/);
   put(r.now, ci ? `CI: ${ci[1]} of ${ci[2]} ready` : j.status === "queued" && j.pr_url ? "CI failed, I fix it next" : j.status === "queued" ? (place > 0 ? `Next after ${place}` : "Next") : { waiting: "Needs you", done: "Pull request is ready", failed: "Did not work", stopped: "Stopped", watching: "I watch its checks" }[j.status] || j.now);
