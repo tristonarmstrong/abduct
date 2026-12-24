@@ -131,7 +131,7 @@ void main(){
   vec3 c = mix(vec3(.30, .72, 1.), vec3(.56, .58, 1.), au * .7 + .2 * v);
   gl_FragColor = vec4((c * a + vec3(.75, .93, 1.) * core * sm(0., .05, v) * sm(1., .7, v)) * power, 0.);
 }`,
-  goo: NOISE + SMOOTH + `varying vec2 p; uniform vec4 balls[32]; uniform float px, time, dim, alarm, need, glass, hot, lampOn, bare; uniform vec2 lamp;
+  goo: NOISE + SMOOTH + `varying vec2 p; uniform vec4 balls[32]; uniform vec3 tone; uniform float px, time, dim, alarm, need, cool, glass, hot, lampOn, bare; uniform vec2 lamp;
 float box(vec2 q){ q -= vec2(.5, .5); float r = q.y < 0. ? .46 : .17; vec2 d = abs(q) - vec2(.485, .485) + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
 void main(){
   float f = 0., glow = 0., fs = 0.; vec2 gr = vec2(0.), gs = vec2(0.);
@@ -148,6 +148,7 @@ void main(){
   vec2 sl = gs / max(fs, 1e-5), nn = sl / max(length(sl), 5.);
   vec3 n = normalize(vec3(-nn * (1. - h * .92), z + .12));
   vec3 deep = mix(vec3(.030, .17, .115), vec3(.06, .36, .22), z), bright = vec3(.525, .89, .65);
+  deep = mix(deep, tone * vec3(.10, .22, .34) + vec3(.0, .02, .03), cool); bright = mix(bright, tone, cool);
   deep = mix(deep, vec3(.21, .12, .36), need); bright = mix(bright, vec3(.80, .62, .98), need);
   deep = mix(deep, vec3(.20, .045, .05), alarm); bright = mix(bright, vec3(.95, .38, .36), alarm);
   mat2 R = mat2(.80, .60, -.60, .80); vec2 sp = R * p * 4.2 + vec2(time * .10, -time * .17);
@@ -330,7 +331,7 @@ export async function makePainter(canvas, images) {
     },
     pod(o) {
       const m = .12;
-      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-m, -m, 1 + m, 1 + m], { balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
+      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-m, -m, 1 + m, 1 + m], { balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, cool: o.cool, tone: o.tone, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
     },
     // o: m puts the space of the tube on the page, n, d, tops (where the two legs of a way back start), r, goo [from, to], col, live 0..1
     tube(o) {

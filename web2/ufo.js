@@ -8,7 +8,7 @@ export class Ufo {
   constructor() {
     this.x = -200; this.y = 100; this.vx = this.vy = 0; this.w = 190; this.wide = new Spring(190, 90, 14); this.home = { x: 0, y: 0, w: 190 }; this.fade = 1;
     this.bank = new Spring(0, 90, 11); this.gulp = new Spring(0, 240, 12); this.legs = new Spring(0, 90, 13); this.beam = 0; this.beamT = 0; this.aim = null; this.foot = 60;
-    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.drift = this.t; this.park = null; this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.prize = null; this.light = .42; this.asleep = false; this.nose = null; this.speed = 0;
+    this.power = 1; this.powerT = 1; this.alarm = 0; this.t = rand(0, 20); this.drift = this.t; this.park = null; this.trips = []; this.trip = null; this.goal = null; this.item = null; this.drag = null; this.prize = null; this.light = .42; this.asleep = false; this.nose = null; this.speed = 0; this.rests = false; this.restT = 0;
   }
   get busy() { return !!(this.trip || this.trips.length); }
   send(make) { this.trips.push(make); }
@@ -27,15 +27,23 @@ export class Ufo {
     this.item = item; const self = this;
     this.send(function* () {
       const above = () => ({ x: item.x, y: Math.max(self.w * .3, item.y - self.w * .78) });
-      item.mode = "held";
+      item.mode = "held"; self.item = item;      // the link before this one is gone now
       yield self.fly(above, 34);
       self.shine(() => [item.x, item.y + item.h * .75], self.w * .34);
       item.glow = .25;
-      yield () => state.done;
+      // While the user chooses, it can hold the link for a long time: then the stage needs only a few frames.
+      yield (dt) => { self.rests = !state.done && !!item.goal && self.speed < .07 && !item.fast; self.restT = item.goal ? self.restT + dt : 0; if (state.done) { self.rests = false; self.restT = 0; } return state.done; };
       if (!state.ok) {
         self.alarm = 1; self.bank.v += 5; play(FAIL, { x: self.x, loud: .55 });
         item.mode = "fall"; item.vy = -90; item.vx = rand(-60, 60); item.vr = rand(-5, 5);
-        self.dark(); yield self.wait(.8); self.item = null; self.goal = null; return;
+        self.dark(); yield self.wait(.8); if (self.item === item) self.item = null; self.goal = null; return;
+      }
+      if (state.ok.into) {
+        // Into the pod that the user chose. The UFO is above it before the link goes down.
+        const limit = self.t + 1.4; yield () => self.t > limit || (self.speed < .12 && Math.hypot(item.x - item.goal().x, item.y - item.goal().y) < 14);
+        play(TAKE, { x: self.x }); item.from = null; item.v = 0; item.to = state.ok.into; item.mode = "land";
+        yield () => item.mode === "gone";
+        self.item = null; self.dark(); state.ok.in(); yield self.wait(.3); self.goal = null; return;
       }
       item.mode = "rise"; item.v = 0; play(TAKE, { x: self.x });
       yield () => item.mode === "gone";
@@ -100,7 +108,14 @@ export class Ufo {
   carry(i, dt, calm) {
     const [mx, my] = this.mouth();
     i.t = (i.t || 0) + dt;
-    if (i.mode === "held") { i.spin += dt * (1.1 + this.beam * 1.6); i.rot = Math.sin(i.t * 1.7) * .10; i.y += Math.sin(i.t * 3) * dt * 9; i.fade = Math.min(1, i.fade + dt * 6); }
+    if (i.mode === "held" && i.goal) {
+      // It waits for the choice: large, almost still, so the user can read it. Or it is in the hand of the user.
+      const g = i.goal(), s = i.fast ? .035 : .17, on = i.fast ? 1.06 : 1, q = clamp(this.w / 190, .7, 1.1) * on, face = Math.round(i.spin / Math.PI) * Math.PI;
+      if (calm) { i.x = g.x; i.y = g.y; i.w = 126 * q; i.spin = face; i.rot = 0; i.fade = 1; }
+      else { const x = i.x; i.x = near(i.x, g.x, dt, s); i.y = near(i.y, g.y + Math.sin(i.t * 1.6) * 4, dt, s); i.w = near(i.w, 126 * q, dt, .16); i.spin = near(i.spin, face + (i.fast ? 0 : Math.sin(i.t * .9) * .22), dt, .14); i.rot = near(i.rot, i.fast ? clamp((i.x - x) / dt * .0005, -.4, .4) : Math.sin(i.t * 1.1) * .05, dt, .1); i.fade = Math.min(1, i.fade + dt * 6); }
+      i.h = i.w * 2 / 3;
+    }
+    else if (i.mode === "held") { i.spin += dt * (1.1 + this.beam * 1.6); i.rot = Math.sin(i.t * 1.7) * .10; i.y += Math.sin(i.t * 3) * dt * 9; i.fade = Math.min(1, i.fade + dt * 6); }
     else if (i.mode === "rise") {
       i.v += dt * (calm ? 9 : 2.0); i.from = i.from || { x: i.x, y: i.y, w: i.w, h: i.h };
       const q = clamp(i.v * i.v * .82), e = q; i.spin += dt * (4 + 20 * q); i.rot = Math.sin(i.t * 2) * .1 * (1 - q);

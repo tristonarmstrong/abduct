@@ -124,6 +124,6 @@ export async function post(path, body) {
   try { res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Abduct": "1" }, body: JSON.stringify(body) }); }
   catch { throw new Error("The abduct does not answer."); }
   try { data = await res.json(); } catch {}
-  if (!res.ok) throw new Error(data.error || "That did not work. Try again.");
+  if (!res.ok) throw Object.assign(new Error(data.error || "That did not work. Try again."), { choose: data.choose === true });
   return data;
 }

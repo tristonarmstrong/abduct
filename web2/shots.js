@@ -17,7 +17,8 @@ export function shotsView(it) {
 }
 
 // One picture on the full page. The arrow keys go through all pictures, so before and after change in place.
-function large(list, i) {
+export function large(list, i) {
+  if (!list.length) return;
   play(PRESS);
   const name = h("h2", { id: "large-name" }), sum = h("p.facts", { role: "status" }, h("b"), h("span")), img = h("img");
   const go = (step) => {

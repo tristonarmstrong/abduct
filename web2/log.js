@@ -6,7 +6,7 @@ const isJson = (t) => /^\s*($|\{|```)/.test(t);
 let n = 0;
 
 export class Log {
-  constructor() { this.items = []; this.track = new Track(); this.calls = new Map(); this.checks = new Map(); this.cards = new Map(); this.live = null; this.seq = 0; this.stage = this.answer = ""; this.dirty = new Set(); }
+  constructor() { this.items = []; this.track = new Track(); this.calls = new Map(); this.checks = new Map(); this.cards = new Map(); this.live = null; this.findings = new Map(); this.verdict = null; this.seq = 0; this.stage = this.answer = ""; this.dirty = new Set(); }
 
   add(it) { it.id = ++n; it.visit = Math.max(0, this.track.visits.length - 1); this.items.push(it); return it; }
   touch(it) { this.dirty.add(it); return it; }
@@ -73,6 +73,15 @@ export class Log {
         return this.touch(it);
       }
       case "shots": this.close(e.at); return this.add({ k: "shots", job: e.job, views: Array.isArray(e.views) ? e.views : [], at: e.at });
+      // The same id is the same finding with new facts, so its line stays where it is.
+      case "finding": {
+        if (!e.value || !e.value.id) return;
+        let it = this.findings.get(e.value.id);
+        if (it) { it.f = e.value; return this.touch(it); }
+        this.close(e.at); it = this.add({ k: "finding", f: e.value, at: e.at }); this.findings.set(e.value.id, it);
+        return it;
+      }
+      case "verdict": this.close(e.at); return (this.verdict = this.add({ k: "verdict", verdict: e.verdict, text: e.text || "", not_tested: e.not_tested || "", commit: e.commit || "", at: e.at }));
       case "note": this.close(e.at); return this.add({ k: "note", text: e.text, at: e.at });
       case "card": { this.close(e.at); const it = this.add({ k: "card", card: e.value, at: e.at }); this.cards.set(e.value.id, it); return it; }
       case "answered": {
@@ -87,6 +96,14 @@ export class Log {
 
   // The newest screenshots, or undefined.
   get shots() { return this.items.findLast((it) => it.k === "shots"); }
+
+  // The review as the page shows it. The card has the last word, because it is what the user decides about.
+  get review() {
+    const card = [...this.cards.values()].findLast((it) => it.card.review), r = card && card.card.review, v = this.verdict;
+    const findings = r && Array.isArray(r.findings) ? r.findings : [...this.findings.values()].map((it) => it.f);
+    if (!r && !v) return findings.length ? { verdict: "", text: "", not_tested: "", findings } : null;
+    return { verdict: (r || v).verdict, text: (card && card.card.body) || (v ? v.text : ""), not_tested: (r || v).not_tested || "", findings };
+  }
 
   // The last actions that ended, oldest first.
   // `but`: the sentence that the page shows already.

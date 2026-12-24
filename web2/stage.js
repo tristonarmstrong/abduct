@@ -70,7 +70,7 @@ const homeOf = () => { const p = spots.ufo.at; return { x: p.x, y: p.y - p.h / 2
 
 const pods = new Map(), free = Array.from({ length: SLOTS }, (_, i) => SLOTS - 1 - i);
 class Pod {
-  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
+  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.cool = -1; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
 }
 // list: [{id, node, level, heat, state, as}]. Pods that are not in the list shrink and go. `as`: the pod with this name can become it,
 // so the pod of the home page flies into the lab and back.
@@ -83,7 +83,7 @@ export function setPods(list) {
     if (p.node !== w.node) { p.node = w.node; } p.want = w; keep.add(w.id);
   }
   for (const p of pods.values()) if (!keep.has(p.id)) p.want = null;
-  const now = list.map((w) => w.id + w.state + w.level).join(); if (now !== podKey) { podKey = now; need = 40; }
+  const now = list.map((w) => w.id + w.state + w.level + !!w.cool).join(); if (now !== podKey) { podKey = now; need = 40; }
   stale = true; wake(true);
 }
 let podKey = "";
@@ -91,6 +91,8 @@ let podKey = "";
 // ---- the lab: glass tubes between the pods of one job, and the goo that goes through them
 
 const TUBE = 8.5, BACK_TUBE = 4.2, GREEN = [.39, .83, .57], RED = [1, .54, .50];
+// The colour of a review. Its one home is `--review` in style.css.
+const COOL = (getComputedStyle(document.documentElement).getPropertyValue("--review").match(/[\da-f]{2}/gi) || ["6f", "cf", "ff"]).map((v) => parseInt(v, 16) / 255);
 let lab = null, flow = null;
 // {ids: the pods in order, column, open: so many tubes have goo, back: [{from, to, used}], faint}
 export function setLab(v) { lab = v; if (!v) endFlow(); need = 40; }
@@ -108,12 +110,12 @@ function drawLab(dt) {
     if (p && !p.hold && !flow.hit) { flow.hit = true; stir(flow.to, 1, .5, .55); }
     if (flow.q >= 1) endFlow();
   }
-  const { ids, column, open, back, faint } = lab, i0 = flow ? ids.indexOf(flow.from) : -1, i1 = flow ? ids.indexOf(flow.to) : -1;
+  const { ids, column, open, back, faint, cool } = lab, i0 = flow ? ids.indexOf(flow.from) : -1, i1 = flow ? ids.indexOf(flow.to) : -1;
   for (let i = 0; i < ids.length - 1; i++) {
     const a = at(ids[i]), b = at(ids[i + 1]); if (!a || !b) continue;
     const x0 = a.x + a.w / 2 - 1, n = column ? b.y - b.h - a.y + 2 : b.x - b.w / 2 + 1 - x0; if (n < 3) continue;
     const moves = flow && !flow.back && i >= i0 && i < i1, q = moves ? clamp(flow.q * 1.2) * (i1 - i0) - (i - i0) : 1;
-    paint.tube({ m: column ? [0, 1, 1, 0, a.x, a.y - 1] : [1, 0, 0, 1, x0, Math.min(a.y, b.y) - Math.min(TUBE, Math.min(a.w, b.w) * .11) * 2], n, d: 0, r: column ? TUBE * .72 : Math.min(TUBE, Math.min(a.w, b.w) * .11), tops: [0, 0], col: GREEN.map((v) => v * (moves ? 1 : .60)), live: moves ? 1 - clamp(flow.q * 5 - 4) : 0, time: clock, faint,
+    paint.tube({ m: column ? [0, 1, 1, 0, a.x, a.y - 1] : [1, 0, 0, 1, x0, Math.min(a.y, b.y) - Math.min(TUBE, Math.min(a.w, b.w) * .11) * 2], n, d: 0, r: column ? TUBE * .72 : Math.min(TUBE, Math.min(a.w, b.w) * .11), tops: [0, 0], col: (cool ? COOL : GREEN).map((v) => v * (moves ? 1 : .60)), live: moves ? 1 - clamp(flow.q * 5 - 4) : 0, time: clock, faint,
       goo: moves ? [-20, q >= 1 ? n + 20 : clamp(q) * n] : i < open ? [-20, n + 20] : [0, 0] });
   }
   back.forEach((w, k) => {
@@ -169,9 +171,11 @@ function drawPrize() { const i = ufo.prize; drawCard(i.kind, i.title, i.sub); fa
 export function drag(x, y) { if (!ufo.drag) { alien.jolt(.6); ufo.nose = null; } ufo.drag = { x, y }; pointer.x = x; pointer.y = y; pointer.still = 0; pointer.here = true; wake(); }
 export function dragEnd() { ufo.drag = null; wake(); }
 
-// The link is in the hands of the UFO. `answer({ok, id, deliver})` says how it ends.
-export function take(x, y, title, sub) {
-  drawCard("issue", title, sub);
+// The link is in the hands of the UFO. The call that comes back says how it ends: with the job, or with null. Its other parts are for the
+// choice: `hold(goal)` keeps the link at a place, `grip(on)` gives it to the hand of the user, `swap` puts a new link in its place.
+// `{into, in}` as the answer: the link goes down to the place `into()`, and then `in()` runs.
+export function take(x, y, title, sub, kind = "issue") {
+  drawCard(kind, title, sub);
   const state = { done: false, ok: null }, item = { x, y, w: 96, h: 64, spin: 0, rot: 0, fade: 0, glow: 0, mode: "held" };
   alien.see(x, y, 1.6);
   ufo.grab(item, state, function* (ok) {
@@ -185,7 +189,12 @@ export function take(x, y, title, sub) {
     yield ufo.wait(.62); ufo.dark(); yield ufo.wait(.12);
   });
   wake();
-  return (answer) => { state.ok = answer; state.done = true; wake(); };
+  const answer = (a) => { state.ok = a; state.done = true; item.fast = false; wake(); };
+  answer.hold = (goal) => { item.goal = goal; wake(); };
+  answer.grip = (on) => { item.fast = on; wake(); };
+  answer.swap = (x, y, title, sub) => { drawCard("pr", title, sub); item.x = x; item.y = y; item.fade = 0; item.fast = false; ufo.gulp.v += 2; wake(); };
+  answer.at = () => [item.x, item.y];
+  return answer;
 }
 
 // The UFO comes with a result in its beam and puts it on an element.
@@ -309,11 +318,12 @@ let need = 0;
 const moving = (s, v) => Math.abs(s.v) > v;
 // The time to the next frame in ms. 0 is the next one.
 function pace(now) {
-  if (now - touched < 600 || ufo.drag || ufo.busy || ufo.item || shown < .97 || alien.hop >= 0 || alien.giggle > 0) return 0;
+  if (now - touched < 600 || ufo.drag || (ufo.busy || ufo.item) && !ufo.rests || shown < .97 || alien.hop >= 0 || alien.giggle > 0) return 0;
   if (ufo.speed > (parked != null ? .03 : .07)) return 0;
   for (const k in spots) { const p = spots[k]; if (moving(p.ox, 12) || moving(p.oy, 12) || moving(p.oh, 12)) return 0; }
   for (const p of pods.values()) if (moving(p.size, .05) || moving(p.fall, 8) || moving(p.place.ox, 12) || moving(p.place.oy, 12) || moving(p.place.oh, 12)) return 0;
   const near_ = now - touched < 3000;
+  if (ufo.rests && !near_) return slowly ? 130 : 50;
   if (alien.lively) return near_ ? 33 : 50;
   if (alien.mood === "sleep") return 900;
   if (!slowly) return near_ ? 33 : mood === "work" || mood === "ask" ? 50 : 66;
@@ -332,7 +342,7 @@ function loop(now) {
   work += (performance.now() - t0 - work) * .05; frames++;
   // With less motion, the scene is a picture: it is drawn when something changes, and while a change settles.
   raf = 0;
-  if (c) { need = need > 0 ? need - 1 : 0; smooth = false; if (need > 0 || ufo.busy || ufo.drag) next(0); else last = 0; }
+  if (c) { need = need > 0 ? need - 1 : 0; smooth = false; if (need > 0 || ufo.busy && !ufo.rests || ufo.drag) next(0); else last = 0; }
   else { const step = pace(now); smooth = !step; next(step); }
 }
 // The wasm module takes 100 ms at most in one step.
@@ -394,7 +404,7 @@ function frame(dt, c) {
   if (thing && thing.fade > .01) paint.item(thing);
   paint.ufo(u);
   paint.end(); if (!seen) { seen = true; document.documentElement.setAttribute("data-stage", paint.kind); }
-  engine(ufo.scan ? ufo.beam * .4 : ufo.beam, ufo.speed, ufo.x, !slowly && !ufo.asleep && !c && shown > .5);
+  engine(ufo.scan ? ufo.beam * .4 : ufo.beam * Math.max(0, 1 - ufo.restT / 4), ufo.speed, ufo.x, !slowly && !ufo.asleep && !c && shown > .5);
 }
 let drift = 0, near_dust = .9;
 
@@ -410,6 +420,7 @@ function drawPod(p, dt, c) {
   p.on = near(p.on, on, dt, .15); p.lx = near(p.lx, clamp(mx, .02, .98), dt, .08); p.ly = near(p.ly, clamp(my, .05, .95), dt, .08);
   if (w) { p.level = p.hold ? Math.min(.05, w.level) : w.level; p.heat = near(p.heat, w.heat, dt, .6); }
   const fade = (v, to, s) => (c ? to : near(v, to, dt, s));
+  const cool = w ? +!!w.cool : Math.max(0, p.cool); p.cool = p.cool < 0 ? cool : fade(p.cool, cool, .5);
   const red = flow && flow.back && flow.from === p.id;      // the goo that goes back is red
   p.alarm = fade(p.alarm, st === "failed" || red ? 1 : st === "again" ? 1 : 0, red ? .06 : .5); p.need = fade(p.need, st === "waiting" ? 1 : 0, .4); p.dim = fade(p.dim, st === "stopped" ? .45 : st === "past" ? .78 : st === "queued" || st === "again" ? .7 : st === "failed" ? .85 : 1, .4); p.flash = (p.flash || 0) * Math.exp(-dt / .35); p.t += dt * (1 + p.heat);
   if (c && !p.set) { p.set = p.level; for (let i = 0; i < 90; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); } else if (c && p.set !== p.level) { p.set = p.level; for (let i = 0; i < 60; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); }
@@ -417,10 +428,10 @@ function drawPod(p, dt, c) {
   if (!c && !empty) steps(st === "working" || st === "waiting" ? dt : dt * tempo, (ms) => goo.step(p.slot, ms, p.lx, p.ly, p.on * .95, p.level, p.heat));
   if (empty) p.balls.fill(0); else { p.balls.set(goo.balls(p.slot)); const z_ = clamp(p.full / .07); if (z_ < 1) for (let i = 2; i < p.balls.length; i += 4) p.balls[i] *= z_; }
   const sq = clamp(p.fall.v * .00018, -.12, .12), beat = st === "waiting" && !c ? .5 + .5 * Math.sin(clock * 4.4) : 0;
-  const x = a.x, y = a.y + Math.min(0, p.fall.x), light = empty ? 0 : (.10 + .10 * p.heat + .22 * p.flash + .16 * beat) * z * p.dim, col = p.alarm > .5 ? [.9, .3, .28] : p.need > .5 ? [.75, .6, 1] : [.45, .9, .6];
+  const x = a.x, y = a.y + Math.min(0, p.fall.x), light = empty ? st === "choice" ? .13 * z : 0 : (.10 + .10 * p.heat + .22 * p.flash + .16 * beat) * z * p.dim, col = p.alarm > .5 ? [.9, .3, .28] : p.need > .5 ? [.75, .6, 1] : p.cool > .5 ? COOL : [.45, .9, .6];
   paint.glow(x, y - H_ * .06, W_ * .85, H_ * .16, col.map((v) => v * light).concat(0), 1.4);
   paint.glow(x, y - 1, W_ * .52, H_ * .04, [0, 0, 0, .7], 1.1);
-  paint.pod({ x, y, w: a.w, h: a.h, sx: z * (1 - sq), sy: z * (1 + sq), balls: p.balls, time: c ? 3 : p.t, dim: p.dim, alarm: p.alarm, need: p.need, glass: st === "later" ? .6 : 1, hot: clamp(p.heat * .5 + p.flash + beat * .7), lamp: [p.lx, p.ly], lampOn: p.on });
+  paint.pod({ x, y, w: a.w, h: a.h, sx: z * (1 - sq), sy: z * (1 + sq), balls: p.balls, time: c ? 3 : p.t, dim: p.dim, alarm: p.alarm, need: p.need, cool: p.cool, tone: COOL, glass: st === "later" ? .6 : 1, hot: clamp(p.heat * .5 + p.flash + beat * .7), lamp: [p.lx, p.ly], lampOn: p.on });
 }
 
 export async function start() {

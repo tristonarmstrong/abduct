@@ -19,7 +19,7 @@ const waits = new Map(); // card id -> resolve
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms / speed));
 const enc = new TextEncoder();
 const frame = (e) => enc.encode(`event: e\ndata: ${JSON.stringify(e)}\n\n`);
-const savedTypes = new Set(["stage", "say", "tool", "tool_end", "edit", "check", "note", "shots", "card", "answered"]);
+const savedTypes = new Set(["stage", "say", "tool", "tool_end", "edit", "check", "note", "shots", "card", "answered", "finding", "verdict"]);
 
 function emit(job, type, fields = {}, at = Date.now()) {
   const e = { seq: (seq += 1 + (Math.random() < .1 ? 7 : 0)), job: job ? job.id : null, at, type, ...fields };
@@ -101,6 +101,21 @@ const drawing = (file) => {
   const rows = [0, 1, 2, 3].map((i) => `<rect x="40" y="${190 + i * 70}" width="${w - 80}" height="54" rx="6" fill="#fff"/><rect x="60" y="${211 + i * 70}" width="${phone ? 120 : 300 + i * 40}" height="12" rx="6" fill="#c9c4b8"/>`).join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="800" viewBox="0 0 ${w} 800"><rect width="${w}" height="800" fill="#f3f0e9"/><text x="40" y="110" font-family="sans-serif" font-size="40" font-weight="700" fill="#26241f">${["Orders", "Export", "Login", "Settings"][n - 1]}</text>${after && n !== "4" ? `<rect x="${w - 190}" y="70" width="150" height="52" rx="8" fill="#0a7d4f"/><text x="${w - 148}" y="104" font-family="sans-serif" font-size="22" fill="#fff">Export</text>` : ""}${rows}</svg>`;
 };
+// ---- a code review: what the reviewer finds. `raw` is the first form, before Abduct ran the command.
+const FINDINGS = [
+  { id: "f1", severity: "hard", place: "this", title: "Escape closes the menu and also deletes the search text", text: "The key handler of the menu does not stop the event. The search field gets the same Escape and clears itself, so a user who only closes the menu loses the text.",
+    fix: "Call event.stopPropagation() in onMenuKey after the menu closes.", path: "src/menu/keyboard.ts", line: 45, proof: "shown", command: "npx playwright test menu-escape", output: "\u001b[31m✗\u001b[0m menu-escape.spec.ts:12 keeps the search text\n\n  Expected: \"boots\"\n  Received: \"\"\n\n  1 failed\n  3 passed (4.1s)" },
+  { id: "f2", severity: "soft", place: "this", title: "Focus stays on a hidden item after the sub menu closes", text: "closeSub() hides the list, but the focus stays inside. The next Tab goes to the start of the page.", fix: "Move the focus to the button of the sub menu in closeSub().", path: "src/menu/SubMenu.tsx", line: 88, proof: "shown", command: "npx playwright test submenu-focus", output: "✗ submenu-focus.spec.ts:8 returns the focus\n  Expected: button \"Products\"\n  Received: body" },
+  { id: "f3", severity: "soft", place: "later", title: "The language switch has no name for a screen reader", text: "The button has only a flag, so a screen reader says \"button\".", fix: "Add aria-label with the name of the language.", path: "src/header/LanguageSwitch.tsx", line: 14, proof: "old", command: "npx axe http://localhost:5173 --rules button-name", output: "1 violation: button-name\n  <button class=\"lang\">" },
+  { id: "f4", severity: "nice", place: "this", title: "Two key handlers do the same work", text: "onMenuKey and onSubKey have the same six cases. <b>A change in one of them</b> is easy to forget in the other.", fix: "Use one handler with the list as its argument.", path: "src/menu/keyboard.ts", line: 71, proof: "none", command: "", output: "" },
+];
+const MANY = [...FINDINGS, ...["The arrow keys skip an item that is disabled", "Home and End do nothing in a sub menu", "The menu listens for keys while it is closed", "A right-to-left page moves the wrong way", "The focus ring has a contrast of 2.1 to 1 in the dark theme", "The new test waits for a fixed time of 500 ms", "The type MenuItem allows an item with no label", "The changelog does not name the new keys"].map((title, i) => ({
+  id: "f" + (i + 5), severity: ["hard", "soft", "soft", "soft", "nice", "nice", "nice", "nice"][i], place: i === 3 ? "later" : "this", title, text: "The user sees this with the menu open and a long list of items.", fix: "See the pattern in the main menu.", path: i === 7 ? "CHANGELOG.md" : "src/a/very/long/path/to/the/parts/of/the/navigation/menu-item-" + i + ".tsx", line: i === 7 ? 0 : 20 + i, proof: ["shown", "none", "shown", "old", "none", "none", "none", "none"][i], command: i % 2 ? "" : "npm test -- menu", output: i % 2 ? "" : "1 failed" }))];
+const SAYS = { ready: ["Ready to merge", "I found no problems. The keyboard works in the menu, in the sub menus and in the search field."], conditions: ["Ready with conditions", "The change does what it says. Repair the soft blockers first."],
+  blocked: ["Not ready to merge", "The keyboard works in the menu, but the Escape key deletes the text of the search field."], open: ["The review did not finish", "The review used its 20 minutes. These are the findings until then."] };
+const verdictOf = (list) => list.some((f) => f.severity === "hard") ? "blocked" : list.some((f) => f.severity === "soft" && f.place === "this") ? "conditions" : "ready";
+const COMMIT = "9f1c2ab44d0e5b7c8a90e1f2d3c4b5a697887766";
+
 const cardKinds = {
   question: { title: "Which date format should the export use?", body: "The issue asks for \"a normal date\". The code has two formats now.",
     evidence: "src/export/csv.ts:41    format(row.date, \"yyyy-MM-dd\")\nsrc/export/pdf.ts:88    format(row.date, \"dd/MM/yyyy\")",
@@ -137,7 +152,7 @@ function addJob(i, over = {}) {
   return newJob(kind, repo, number, title, over);
 }
 function newJob(kind, repo, number, title, over = {}) {
-  const j = { id: "j" + ++jobNo, kind, repo, number, title, url: `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${number}`,
+  const j = { id: "j" + ++jobNo, kind, repo, number, title, mode: "work", verdict: "", url: `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${number}`,
     status: "queued", stage: "read", now: "Waits in the queue", turns: 0, cost_usd: 0, model: "deepseek-flash",
     files: 0, added: 0, removed: 0, created_at: Date.now(), started_at: null, ended_at: null, pr_url: null, error: null, ...over };
   jobs.push(j); logs[j.id] = []; patches[j.id] = "";
@@ -148,7 +163,7 @@ function newJob(kind, repo, number, title, over = {}) {
 
 // `back`: the stages that send the work back, in order: "check", "review". `review: false`: the review is off.
 // `ci`: "" goes from ship to done, "pass", "fail" (it fails one time, he repairs it), "hold" (it runs until the scene ends).
-async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null, back = [], review = true, shots = false } = {}) {
+async function play(j, { ends = "done", card = "question", until = null, quick = false, ci = "", from = null, back = [], review = true, shots = false, found = FINDINGS, limit = false, choice = "" } = {}) {
   const mine = run;
   let clock = Date.now() - (quick ? 340000 : 0);
   const live = () => mine === run && ["working", "watching", "waiting", "queued"].includes(j.status);
@@ -205,6 +220,45 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
     await wait(900); ev("stage", { stage: "ship", status: "pass", note: "" });
     await watch(false);
   };
+  // The five stages of a review, then the card. Gives true if the user selects "Fix these".
+  const review_ = async () => {
+    push(j, { status: "working", started_at: clock, stage: "read", now: "Reads the pull request" }); ev("stage", { stage: "read", status: "start", note: "" });
+    await wait(1100); ev("note", { text: "The pull request comes from a fork. It has 2 earlier comments, and its CI passes." }); ev("stage", { stage: "read", status: "pass", note: "14 files, 2 comments" }); stop("read");
+    push(j, { stage: "setup", now: "Clones the pull request" }); ev("stage", { stage: "setup", status: "start", note: "" });
+    await tool("bash", "Clones the pull request", `git fetch origin pull/${j.number}/head`, "From github.com:" + j.repo + "\n * branch            refs/pull/318/head -> FETCH_HEAD", { ms: 900 });
+    patches[j.id] = PATCH + PATCH2; push(j, { files: 2, added: 25, removed: 3 });
+    await tool("bash", "Installs the dependencies", "bun install --frozen-lockfile", "214 packages installed [1.84s]", { ms: 1300 }); ev("stage", { stage: "setup", status: "pass", note: "bun, 214 packages" });
+    push(j, { stage: "check", now: "Runs the checks on the pull request" }); ev("stage", { stage: "check", status: "start", note: "" }); stop("check");
+    await check("typecheck", "bun run typecheck", "pass", 900, ""); await check("test", "bun run test", found.length > 4 ? "fail" : "pass", 1500, found.length > 4 ? " 36 pass\n 1 fail" : " 37 pass\n 0 fail"); await check("lint", "bun run lint", "known", 700, "1 problem");
+    ev("stage", { stage: "check", status: found.length > 4 ? "fail" : "pass", note: found.length > 4 ? "Failed: test" : "2 pass, 1 known" });
+    push(j, { stage: "review", now: "Reads the change" }); ev("stage", { stage: "review", status: "start", note: "" });
+    await tool("read", "Reads keyboard.ts", "src/menu/keyboard.ts", "export function onMenuKey(e) {", { ms: 500 }); stop("review-early");
+    await type("think", "The handler closes the menu on Escape. The event goes on to the search field, because nothing stops it. The search field also listens for Escape and clears itself. I will write a short test that shows it.");
+    if (shots) { ev("shots", { views: SHOTS }); now("Tries the keyboard in the menu"); }
+    for (const f of found) {
+      await tool("bash", ["Opens the menu and presses Escape", "Closes the sub menu with the keyboard", "Reads the page as a screen reader", "Compares the two key handlers"][found.indexOf(f) % 4], f.command || "sed -n 60,90p " + f.path, f.output || "ok", { ok: !f.command, ms: 1300, says: "Tries the keyboard in the menu" });
+      ev("finding", { value: { ...f, proof: "none", command: "", output: "" } }); await wait(900);
+      if (f.command) { ev("finding", { value: f }); await wait(500); }
+      if (f === found[1]) stop("review");
+    }
+    if (!found.length) await tool("bash", "Tries the keyboard in the menu", "npx playwright test menu", "12 passed (6.0s)", { ms: 1400 });
+    ev("stage", { stage: "review", status: limit ? "fail" : "pass", note: limit ? "The time is over" : "" });
+    push(j, { stage: "report", now: "Writes the review" }); ev("stage", { stage: "report", status: "start", note: "" });
+    const v = limit ? "open" : verdictOf(found), [title, body] = SAYS[v], not_tested = found.length ? "The menu on a phone with a real screen reader." : "";
+    ev("verdict", { verdict: v, text: body, not_tested, commit: COMMIT }); push(j, { verdict: v }); await wait(500);
+    const card = { id: "c" + ++cardNo, job: j.id, kind: "review", title, body, evidence: "", input: null, created_at: clock, review: { verdict: v, not_tested, commit: COMMIT, findings: found },
+      options: [{ id: "post", label: "Post the review", recommended: found.length > 0 }, ...(found.length ? [{ id: "fix", label: "Fix these", recommended: false }] : []), { id: "keep", label: "Keep it private", recommended: !found.length }] };
+    let a = { id: choice, skip: ["f4"] };
+    if (choice) { ev("card", { value: card }); clock += 20000; ev("answered", { card: card.id, choice, text: "" }); }
+    else { quick = false; inbox.push(card); push(j, { status: "waiting", now: "Waits for your answer" }); emit(j, "card", { value: card }); a = await new Promise((r) => waits.set(card.id, r)); if (mine !== run || j.status === "stopped") throw "gone"; }
+    ev("stage", { stage: "report", status: "pass", note: "" });
+    if (a.id === "fix") {
+      const left = found.filter((f) => !a.skip.includes(f.id)); ev("note", { text: `You selected "Fix these". I start to work on:\n${left.map((f) => "- " + f.title).join("\n")}` });
+      push(j, { mode: "work", verdict: "", status: "queued", stage: "read", now: "Waits in the queue" }); if (!quick) await sleep(1200); return true;
+    }
+    push(j, { status: "done", ended_at: quick ? clock : Date.now(), ...(a.id === "post" ? { now: "The review is on GitHub", pr_url: j.url } : { now: "The review is ready" }) });
+  };
+
   const tests = (fail) => Array.from({ length: 34 }, (_, i) => `✓ test/${["csv", "cart", "invoice", "dates", "menu"][i % 5]}.test.ts > case ${i + 1} [${(Math.random() * 9).toFixed(2)}ms]`).join("\n")
     + (fail ? "\n✗ test/csv.last-row.test.ts > keeps the last row [1.20ms]\n  expected 2 rows, got 1\n\n 34 pass\n 1 fail" : "\n\n 37 pass\n 0 fail\nRan 37 tests across 6 files. [412.00ms]");
 
@@ -240,8 +294,9 @@ async function play(j, { ends = "done", card = "question", until = null, quick =
   };
 
   try {
+    if (j.mode === "review") { if (!(await review_())) return; card = null; }
     if (from === "ship") return await ship();
-    push(j, { status: "working", started_at: clock, stage: "read", now: "Reads the issue" });
+    push(j, { status: "working", started_at: clock, stage: "read", now: j.kind === "pr" ? "Reads the pull request" : "Reads the issue" });
     ev("stage", { stage: "read", status: "start", note: "" });
     await wait(900); ev("note", { text: "The issue is open. No other PR fixes it. You can push to this repository." });
     await wait(500); ev("stage", { stage: "read", status: "pass", note: "4 comments, 1 link" }); stop("read");
@@ -371,7 +426,29 @@ const cardScene = (kind) => async () => {
 };
 // The first part of the job is history. It starts to live at the watch.
 const later = async (j, how) => { await play(j, { ...how, quick: true, until: "ship" }); setTimeout(() => play(j, { ...how, from: "ship" }), 2500 / speed); };
+const revJob = (over = {}) => addJob(2, { mode: "review", ...over });
+// The review is history until its card. Then it is live: each answer works.
+const asked = async (how, j = revJob()) => { play(j, { quick: true, ...how }); while (!inbox.length) await Bun.sleep(5); return j; };
+const TITLES = ["Export to PDF cuts long names", "Dark theme for the settings page", "Search finds nothing with an accent", "Upgrade the date library", "The cart forgets the coupon", "Slow start on Windows", "Add keyboard navigation to the menu", "Print view has no page numbers", "Login fails after a long pause", "Remove the old import screen"];
 const scenes = {
+  // A pull request in the beam of the UFO: the page gets the link itself, see the end of this file.
+  choose: async () => { await past(); return "choose"; },
+  review: async () => { const j = revJob(); play(j, {}); return j; },
+  "review-work": async () => { const j = revJob(); await play(j, { quick: true, until: "review" }); return j; },
+  "review-card": () => asked({ shots: true }),
+  "review-home": async () => { await past(); await asked({ shots: true }); return null; },
+  "review-many": () => asked({ found: MANY }),
+  "review-clean": () => asked({ found: [] }),
+  "review-limit": () => asked({ found: FINDINGS.slice(1, 3), limit: true }),
+  "review-posted": async () => { const j = revJob(); await play(j, { quick: true, shots: true, choice: "post" }); return j; },
+  "review-private": async () => { const j = revJob(); await play(j, { quick: true, choice: "keep" }); return j; },
+  "review-to-fix": async () => { const j = revJob(); await play(j, { quick: true, choice: "fix", until: "work" }); return j; },
+  thirty: async () => {
+    for (let i = 0; i < 30; i++) {
+      const review = i % 3 === 1, j = newJob(review ? "pr" : "issue", ["acme/orders", "acme/website", "tinker/kiln"][i % 3], 100 + i, TITLES[i % 10], { mode: review ? "review" : "work", created_at: Date.now() - (31 - i) * 36e5 });
+      await play(j, { quick: true, card: null, ends: i % 11 === 5 ? "failed" : "done", choice: i % 2 ? "post" : "keep", found: [FINDINGS, [], FINDINGS.slice(1), FINDINGS.slice(3)][i % 4] }); push(j, { ended_at: Date.now() - (30 - i) * 36e5 });
+    }
+  },
   empty: async () => {},
   idle: past,
   busy: async () => { await past(); const j = addJob(0); addJob(2); addJob(1); await play(j, { quick: true, until: "work" }); },
@@ -392,7 +469,7 @@ const scenes = {
   // The states of the lab.
   queued: async () => { const a = addJob(0); await play(a, { quick: true, until: "work" }); return addJob(2); },
   check: async () => { const j = addJob(0); await play(j, { quick: true, until: "check" }); return j; },
-  review: async () => { const j = addJob(0); await play(j, { quick: true, until: "review" }); return j; },
+  "work-review": async () => { const j = addJob(0); await play(j, { quick: true, until: "review" }); return j; },
   round2: async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["check"], until: "round2" }); return j; },
   "review-back": async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["check", "review"], until: "again-review" }); return j; },
   "review-found": async () => { const j = addJob(0); await play(j, { quick: true, card: null, back: ["review"], until: "round2" }); return j; },
@@ -424,7 +501,7 @@ Bun.serve({
       const s = scenes[url.searchParams.get("scene")];
       if (!s) return new Response("scenes: " + Object.keys(scenes).join(" "), { status: 404 });
       reset(); const j = await s();
-      return new Response(null, { status: 302, headers: { Location: j ? "/#" + j.id : "/" } });
+      return new Response(null, { status: 302, headers: { Location: j === "choose" ? "/?choose" : j ? "/#" + j.id : "/" } });
     }
     if (path === "/api/state") return json({ seq, ready, jobs, inbox });
     if (path === "/api/events") {
@@ -448,22 +525,30 @@ Bun.serve({
       if (path === "/api/drop") {
         const g = String(b.url).match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d+)/);
         if (!g) return json({ error: "This is not a GitHub issue or pull request." }, 400);
-        await sleep(500);
+        // A pull request needs a mode, and an issue is always work.
+        if (g[2] === "pull" && !["work", "review"].includes(b.mode)) return json({ error: "Review it, or work on it?", choose: true }, 400);
+        if (g[2] === "issues" && b.mode === "review") return json({ error: "Abduct reviews pull requests, not issues." }, 400);
+        await sleep(900);
         if (g[3] === "404") return json({ error: "GitHub has no issue with this number." }, 400);
         const known = sampleJobs.find((s) => s[1] === g[1] && s[2] === +g[3]);
-        const j = newJob(g[2] === "pull" ? "pr" : "issue", g[1], +g[3], known ? known[3] : "Make the export button work on small screens");
+        const j = newJob(g[2] === "pull" ? "pr" : "issue", g[1], +g[3], known ? known[3] : "Make the export button work on small screens", { mode: b.mode || "work" });
         push(j); pump();
         return json({ job: j });
       }
       if (path === "/api/answer") {
         const i = inbox.findIndex((c) => c.id === b.card);
         if (i < 0) return json({ error: "This card is closed." }, 400);
+        if (inbox[i].review) {
+          const ids = inbox[i].review.findings.map((f) => f.id), skip = b.skip || [];
+          if (skip.some((id) => !ids.includes(id))) return json({ error: "There is no such finding." }, 400);
+          if (b.choice === "fix" && skip.length >= ids.length) return json({ error: "Keep a finding to fix." }, 400);
+        }
         const [card] = inbox.splice(i, 1), j = jobs.find((x) => x.id === card.job) || null;
         const opt = card.options.find((o) => o.id === b.choice);
         emit(j, "answered", { card: card.id, choice: b.choice, text: card.input?.secret ? "" : b.text || "" });
         if (card.kind === "key") { ready.model = true; tellReady(); }
         const w = waits.get(card.id); waits.delete(card.id);
-        if (w) w({ label: opt?.label, text: b.text });
+        if (w) w({ id: b.choice, skip: b.skip || [], label: opt?.label, text: b.text });
         else if (j) push(j, { status: "working", now: "Continues with your answer" });
         return json({ ok: true });
       }
@@ -478,6 +563,8 @@ Bun.serve({
       }
     }
     if (path === "/klectr.wasm" && process.env.NO_WASM) return new Response("", { status: 404 });
+    // The scene `choose`: a small script gives the page a link, as a person who pastes it.
+    if (path === "/" && url.searchParams.has("choose")) return new Response((await Bun.file(join(web, "index.html")).text()).replace("</head>", '<script type="module" src="dev/choose.js"></script></head>'), { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CSP, "Cache-Control": "no-store" } });
     const file = Bun.file(join(web, normalize(path === "/" ? "/index.html" : path)));
     if (!(await file.exists())) return new Response("not found", { status: 404 });
     return new Response(file, { headers: { "Content-Security-Policy": CSP, "Cache-Control": "no-store" } });

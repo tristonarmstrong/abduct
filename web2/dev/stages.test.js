@@ -1,6 +1,6 @@
 // bun test web2/dev
 import { describe, expect, test } from "bun:test";
-import { STAGES, labOf, levelOf, moveOf, noteOf, hearOf, sentenceOf } from "../stages.js";
+import { STAGES, groupsOf, hearOf, labOf, levelOf, moveOf, noteOf, placeOf, reviewWords, sentenceOf, stagesOf } from "../stages.js";
 import { Log, actOf, shotList, shotUrl } from "../log.js";
 
 const T = 1000000;
@@ -106,5 +106,44 @@ describe("the screenshots", () => {
     const { log } = story(TO_WORK); expect(log.shots).toBe(undefined);
     log.take({ seq: 90, at: T, job: "j1", type: "shots", views: [] }); log.take({ seq: 91, at: T, job: "j1", type: "shots", views });
     expect([log.shots.views.length, log.acts(1)[0].text]).toEqual([3, "Took the screenshots"]);
+  });
+});
+
+describe("a code review", () => {
+  const TO_REPORT = "read+ read. setup+ setup. check+ check! review+ review. report+", mode = "review";
+  const f = (id, severity, more) => ({ id, severity, title: id, ...more });
+  test("has five stages, and nothing goes back", () => {
+    const { lab, job } = story("read+ read. setup+ setup. check+ check! review+", { mode });
+    expect(lab.nodes.map((n) => n.name).join()).toBe("Read,Set up,Check,Review,Report"); expect(states(lab)).toBe("past past past now later");
+    expect([lab.where, lab.sent, noteOf(lab.nodes[2]), sentenceOf(job, lab)]).toEqual(["Stage 4 of 5: Review", [], "found a problem", "Runs the tests."]);
+  });
+  test("a review with no end says so", () => { expect(noteOf(story("read+ read. setup+ setup. check+ check. review+ review! report+", { mode }).lab.nodes[3])).toBe("did not finish"); });
+  test("the end says the verdict, then where the review is", () => {
+    const { lab, job } = story(TO_REPORT + " report.", { mode, status: "done", verdict: "blocked", now: "The review is on GitHub" });
+    expect([sentenceOf(job, lab), lab.where, states(lab), lab.open]).toEqual(["Not ready to merge.", "The review is on GitHub", "past past past past past", 4]);
+  });
+  test("an old job with no mode is work", () => { expect(stagesOf({}).length).toBe(7); });
+  test("Fix these: seven stages, and only the new visits count", () => {
+    const wait = story(TO_REPORT + " report.", { mode: "work", status: "queued", stage: "read" });
+    expect([states(wait.lab), wait.lab.nodes[0].ms]).toEqual(["again later later later later later later", 0]);
+    const { lab, log } = story(TO_REPORT + " report. read+ read. setup+", { mode: "work" });
+    expect(states(lab)).toBe("past now later later later later later"); expect([lab.nodes[0].round, lab.round, lab.sent, log.track.visits.length, log.track.base]).toEqual([1, 1, [], 7, 5]);
+    expect(moveOf(story(TO_REPORT, { mode }).lab, lab)).toBe(null);
+  });
+  test("words on the home page", () => {
+    const say = (status, verdict = "") => reviewWords({ mode, status, verdict });
+    expect([say("queued"), say("working"), say("waiting"), say("waiting", "ready"), say("done", "conditions"), say("done", "open"), say("failed", "ready"), reviewWords({ status: "done", verdict: "ready" })])
+      .toEqual(["", "Reviews it", "", "Ready to merge", "Ready with conditions", "The review did not finish", "", ""]);
+  });
+  test("the goo rises with each stage", () => { const l = stagesOf({ mode }).map((stage) => levelOf({ mode, status: "working", stage })); expect(l).toEqual([...l].sort((a, b) => a - b)); expect(new Set(l).size).toBe(5); });
+  test("groups in order, without the empty ones", () => { expect(groupsOf([f("a", "nice"), f("b", "hard"), f("c", "odd")]).map((g) => g.name + ":" + g.list.map((x) => x.id))).toEqual(["Hard blockers:b", "Nice-to-have:a,c"]); expect(groupsOf([])).toEqual([]); });
+  test("the place of a finding", () => { expect([placeOf({ path: "a.ts", line: 4 }), placeOf({ path: "a.ts", line: 0 }), placeOf({ path: "", line: 4 })]).toEqual(["a.ts:4", "a.ts", ""]); });
+  test("the same id replaces the finding, and its title stays off the lab", () => {
+    const { log } = story(TO_REPORT, { mode }); let seq = 50; const ev = (type, x) => log.take({ seq: ++seq, at: T, type, ...x });
+    ev("finding", { value: f("f1", "hard", { proof: "none" }) }); ev("finding", { value: f("f2", "soft") }); ev("finding", { value: f("f1", "soft", { proof: "old" }) });
+    expect(log.items.map((it) => it.f.id + it.f.severity)).toEqual(["f1soft", "f2soft"]); expect(log.acts(9)).toEqual([]); expect(log.review.findings.length).toBe(2);
+    ev("verdict", { verdict: "conditions", text: "Repair it.", not_tested: "" }); expect([log.review.verdict, log.review.text]).toEqual(["conditions", "Repair it."]);
+    ev("card", { value: { id: "c1", kind: "review", title: "Ready with conditions", options: [{ id: "post", label: "Post the review" }], review: { verdict: "conditions", not_tested: "Phones", findings: [f("f2", "soft")] } } });
+    expect([log.review.findings.map((x) => x.id), log.review.not_tested]).toEqual([["f2"], "Phones"]); ev("answered", { card: "c1", choice: "post", text: "" }); expect(log.acts(1)[0].text).toBe("You answered: Post the review");
   });
 });
