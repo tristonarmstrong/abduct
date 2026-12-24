@@ -50,6 +50,8 @@ pub struct CheckRun {
     pub blocks: bool = false
     /// The tests that fail now and did not fail on the base.
     pub fresh: Vec<str> = []
+    /// Abduct could read which tests failed on the base.
+    pub clear: bool = false
 }
 
 /// The failed tests of one check on the base.
@@ -65,12 +67,20 @@ priv const BASE_FILE: str = "base_failures.json"
 pub fn CheckRun.has_no_tests(c: CheckRun) -> bool { c.code == 5 && c.step.command.contains("pytest") }
 
 /// Runs the checks in a container and shows each result. A `known` check blocks only if a new test fails in it.
+/// When a check passes, Abduct does not run the checks that it covers. If it fails, a covered check can be
+/// the reason, or it did not run at all, so Abduct runs it alone.
 pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { Rig } fails { Halt } {
     let out: Vec<CheckRun> = []
     let id = s.id()
     let failures: Vec<BaseFailures> = if base { [] } else { std.json.decode<Vec<BaseFailures>>(s.get(BASE_FILE)) ?? [] }
+    let proven: Vec<str> = []
+    // The change can say that a script does something else now.
+    let sure = base || !touches_scripts(s.patch())
+    if !base { s.rec.healed = [] }
     for step in s.rec.checks.clone() {
-        if is_any(step.name, s.rec.slow) { continue }
+        let skip = sure && is_any(step.name, proven)
+        if skip && !base && is_any(step.name, s.rec.known) { s.rec.healed.push(step.name.clone()) }
+        if skip || is_any(step.name, s.rec.slow) { continue }
         s.now(if base { "Runs ${step.name} before the change" } else { "Runs ${step.name}" })
         tell_check(id, "box", step, "run", 0, "")
         let seconds = if base { BASE_SECONDS } else { CHECK_SECONDS }
@@ -79,12 +89,18 @@ pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { 
         let text = if late { "${r.text()}\n(time limit: ${seconds / 60} minutes)" } else { r.text() }
         let known = is_any(step.name, s.rec.known)
         let fresh: Vec<str> = []
+        let clear = false
         if !r.ok() && !late && !r.cut && (base || known) && failed_tests(text, base) is .Some(tests) {
+            clear = true
             if base { failures.push(BaseFailures { check: step.name.clone(), tests: tests.clone() }) } else {
                 for f in failures {
                     if f.check == step.name { fresh = new_failures(f.tests, tests) }
                 }
             }
+        }
+        if r.ok() {
+            for c in step.covers { proven.push(c.clone()) }
+            if !base && known { s.rec.healed.push(step.name.clone()) }
         }
         let blocks = !r.ok() && !base && !is_any(step.name, s.rec.accepted) && (!known || !fresh.is_empty())
         let status = if r.ok() { "pass" } else if blocks { "fail" } else { "known" }
@@ -93,7 +109,7 @@ pub fn run_checks(mut s: Shift, name: str, base: bool) -> Vec<CheckRun> needs { 
             s.rec.slow.push(step.name.clone())
             tell_note(id, "The check ${step.name} did not end in ${seconds / 60} minutes. Abduct does not use it for this job.")
         }
-        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code, blocks, fresh })
+        out.push(CheckRun { step: step.clone(), ok: r.ok(), output: text, code: r.code, blocks, fresh, clear })
     }
     if base { s.put(BASE_FILE, std.json.encode(failures))? }
     out
@@ -218,12 +234,14 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
     }
     s.rec.known = [c.step.name.clone() for c in checks if !c.ok]
     s.rec.unable = [c.step.name.clone() for c in checks if !c.ok && could_not_run(c.code, c.output)]
+    s.rec.vague = [c.step.name.clone() for c in checks if !c.ok && !c.clear && !is_any(c.step.name, s.rec.unable) && !is_any(c.step.name, s.rec.slow)]
+    for name in s.rec.vague { tell_note(id, "The check $name fails before the change, and Abduct cannot read which part fails. It does not prove that this change is correct.") }
     for name in s.rec.unable { tell_note(id, "The check $name cannot run here, so it does not test this change. Its output shows the cause.") }
     must(Run { timeout_ms: 300_000, ..in_box(id, s.box(), SETTLE, []) }, "Abduct cannot prepare the box")?
     s.alive = true
     s.h = History.load(s.messages_file())
     s.h.add(system_message(SYSTEM))?
-    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.unable, s.rec.slow, s.rec.skipped)))?
+    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.unable, s.rec.vague, s.rec.slow, s.rec.skipped)))?
     let count = s.rec.checks.len()
     s.pass(if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" })
     s.enter(WORK, "Reads the code")

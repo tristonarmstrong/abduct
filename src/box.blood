@@ -69,9 +69,11 @@ pub fn shots_box(cfg: Config, job: str) -> str { box_name(cfg, job, "shots") }
 /// The image with the repository and its dependencies, before the agent works.
 pub fn base_image(cfg: Config, job: str) -> str { "localhost/abduct-base-${home_tag(cfg.home)}-$job" }
 
-priv const LIMITS: [str; 10] = [
+priv const LIMITS: [str; 11] = [
     "--cap-drop=all", "--security-opt=no-new-privileges", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024",
     "--cpus=4", "--http-proxy=false", "--init", "--pull=never", "--stop-timeout=0",
+    // Composer stops a script after 5 minutes. Abduct has its own time limit for each command.
+    "--env=COMPOSER_PROCESS_TIMEOUT=0",
 ]
 
 @derive(Copy, std.Eq)

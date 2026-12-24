@@ -35,7 +35,7 @@ pub const SYSTEM: str = """
     """
 
 /// The first message about an issue or a PR.
-pub fn first_message(kind: str, text: str, checks: [Step], known: [str], unable: [str], slow: [str], missing: [str]) -> str {
+pub fn first_message(kind: str, text: str, checks: [Step], known: [str], unable: [str], vague: [str], slow: [str], missing: [str]) -> str {
     let goal = if kind == "pr" {
         "Finish this pull request. The branch of the pull request is in /work. Solve what the reviews and the comments ask for, and make its checks pass."
     } else {
@@ -48,6 +48,8 @@ pub fn first_message(kind: str, text: str, checks: [Step], known: [str], unable:
             " (too slow, so Abduct does not run it)"
         } else if is_any(c.name, unable) {
             " (could not run before your change, so it tested nothing)"
+        } else if is_any(c.name, vague) {
+            " (fails before your change too, and Abduct cannot read which part fails, so test your change in a different way)"
         } else if is_any(c.name, known) { " (fails before your change too)" } else { "" }
         out.push("- ${c.command}$note\n")
     }

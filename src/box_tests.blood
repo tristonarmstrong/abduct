@@ -5,7 +5,7 @@ test "a work container has no network, no host folder, no capabilities and no se
     assert a.contains("--network=none") && a.contains("--cap-drop=all") && a.contains("--security-opt=no-new-privileges")
     assert a.contains("--memory=4g") && a.contains("--pids-limit=1024") && a.contains("--cpus=4")
     assert !a.contains("--volume") && !a.contains("-v ") && !a.contains("--mount") && !a.contains("--privileged") && !a.contains("KEY")
-    assert a.ends_with(" img")
+    assert a.contains("--env=COMPOSER_PROCESS_TIMEOUT=0") && a.ends_with(" img")
 }
 
 test "each app folder has its own container names" {

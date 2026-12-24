@@ -9,8 +9,7 @@ pub const APPLY: str = "cd /work && { git update-index -q --refresh; git apply -
 
 pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
     if take_answer(mut s.rec, FOR_DIFF) is .Some(a) {
-        answer_diff(mut s, a)?
-        return
+        if !answer_diff(mut s, a)? { return }
     }
     if take_answer(mut s.rec, FOR_CHECKS) is .Some(a) {
         if a.choice == "ship" {
@@ -35,9 +34,10 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
         return
     }
     if s.rec.head() != "" && s.patch() == s.bytes("pushed.diff") { ask_same(mut s)? }
-    if !check_clean(mut s)? { return }
+    // The user decides about these files first, because the checks can need a long time.
     let flags = not_approved(broken_rules(files), s.rec.approved)
     if !flags.is_empty() { ask_diff(mut s, flags)? }
+    if !check_clean(mut s)? { return }
     to_review(mut s)
 }
 
@@ -120,14 +120,14 @@ priv fn ask_diff(mut s: Shift, flags: [Flag]) needs { Rig } fails { Halt } {
     ask_user(mut s.rec, Card { kind: "diff", title, body: body.trim(), evidence, options: [allow, back, option("stop", "Stop the job")] }, FOR_DIFF)?
 }
 
-priv fn answer_diff(mut s: Shift, a: Answer) needs { Rig } fails { Halt } {
+/// True if the user approved the change. If not, the work goes back to the agent.
+priv fn answer_diff(mut s: Shift, a: Answer) -> bool needs { Rig } fails { Halt } {
     let keys = s.get("flags.txt").lines()
     if a.choice == "allow" {
         for k in keys { s.rec.approved.push(k.clone()) }
-        to_review(mut s)
-        return
+        return true
     }
-    if !s.wake_box()? { return }
+    if !s.wake_box()? { return false }
     let out = "The user does not permit a part of your change. Solve the issue without it:\n"
     for k in keys {
         if k.starts_with("test:") { out.push("- Put the test file ${k[5..]} back as it was (git checkout HEAD -- file). Put new tests in a new file.\n") }
@@ -135,4 +135,5 @@ priv fn answer_diff(mut s: Shift, a: Answer) needs { Rig } fails { Halt } {
         if k == "size" { out.push("- Make the change smaller.\n") }
     }
     s.back_to_work("You did not approve a part of the change", out)?
+    false
 }
