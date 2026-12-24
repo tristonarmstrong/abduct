@@ -228,7 +228,7 @@ stateDiagram-v2
     watching --> working: CI fails
     watching --> done: CI ends
     working --> failed: error or limit
-    working --> stopped: you press Stop
+    working --> stopped: you or the agent stop the job
     watching --> stopped: you press Stop
     waiting --> stopped: you press Stop
     done --> [*]

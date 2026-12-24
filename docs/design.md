@@ -45,7 +45,7 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 |---|---|---|
 | `read` | code | `gh` reads the issue or PR, its comments and its links. Code checks: open, not done by another open PR, push access. |
 | `setup` | code | Clean clone. Public submodules. Container from `localhost/abduct-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
-| `work` | agent | Free tool loop: understand, reproduce, change, test. |
+| `work` | agent | Free tool loop: understand, reproduce, change, test. Ends with `done`, or with `stop` when the job cannot move forward. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Abduct runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
 | `ship` | code | Takes screenshots of the changed views. See "Screenshots". Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
@@ -103,7 +103,8 @@ The CI checks use the `check` event with the field `where: "ci"`. Local checks h
 
 - Models: `deepseek-flash` first. After 2 failed check rounds, `deepseek-v4-pro`.
 - Send `reasoning_content` back on every assistant message, always. Keep the message prefix stable for the cache.
-- Tools: `bash {title, command, timeout_s}` (`title` is a short sentence for the user), `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`. All tools run through `podman exec`, also `read` and `edit`.
+- Tools: `bash {title, command, timeout_s}` (`title` is a short sentence for the user), `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`, `stop {why}`. All tools run through `podman exec`, also `read` and `edit`.
+- `stop` ends the job as `stopped` and writes the reason to the log and the job. It does not push or open a pull request. A pull request that is already open stays. The agent uses it when the issue needs no work or when the job cannot move forward.
 - One tool result has 12 KB maximum (head and tail).
 - A turn with no tool call is not success: remind 2 times, then open a card. The same call 3 times: remind. 5 times: open a card.
 - Limits for one job: 300 turns, 1.00 USD, 3 hours of work. The model thinks for a long time, and Abduct never cuts an answer while data arrives (300 s idle limit, 60 minutes for one answer).

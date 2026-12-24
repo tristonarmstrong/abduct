@@ -28,6 +28,10 @@ priv fn work_on(move rec: Rec) needs { Rig } fails { Halt } {
             tell_note(id, "You stopped the job.")
             end_job(mut s, STOPPED, "You stopped this job", "")
         }
+        Halt.StoppedByAgent { why } => {
+            tell_note(id, "The agent stopped the job: $why")
+            end_job(mut s, STOPPED, "The agent stopped the job: $why", why)
+        }
         Halt.Failed { why } => {
             tell_stage(id, s.rec.job.stage, "fail", why)
             end_job(mut s, FAILED, "The job failed", why)

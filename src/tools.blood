@@ -8,6 +8,7 @@ pub enum Tool {
     Read { path: str, start: u64, end: u64 }
     Edit { path: str, old: str, new: str }
     Ask { question: str, options: Vec<str>, recommended: u64, why: str }
+    Stop { why: str }
     Done { title: str, summary: str }
 }
 
@@ -61,12 +62,18 @@ pub fn Tool.of(call: Call) -> Tool fails { BadCall } {
         }
         "edit" => .Edit { path: repo_path(need(v, "path")?)?, old: need(v, "old")?, new: need(v, "new")? }
         "ask" => ask_of(v)?
+        "stop" => {
+            let key = if v.get_view("why") is .None && v.get_view("reason") is .Some(_) { "reason" } else { "why" }
+            let why = plain_line(need(v, key)?, 1000)
+            if why == "" { fail BadCall { message: "The reason is empty." } }
+            .Stop { why }
+        }
         "done" => {
             let title = one_line(need(v, "title")?)
             if title == "" { fail BadCall { message: "The title is empty." } }
             .Done { title: first_part(title, 100), summary: first_part(need(v, "summary")?.trim(), 3000) }
         }
-        _ => fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read, edit, ask or done." }
+        _ => fail BadCall { message: "There is no tool with the name ${call.name}. Use bash, read, edit, ask, stop or done." }
     }
 }
 

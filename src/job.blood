@@ -193,6 +193,8 @@ pub const LIMIT_MS: u64 = 10_800_000
 pub enum Halt {
     /// The user stopped the job.
     Stopped
+    /// The agent stopped the job. `why` is a sentence for the user.
+    StoppedByAgent { why: str }
     /// The app closes. The job continues after the next start.
     Closing
     /// A card is open.

@@ -1,0 +1,15 @@
+namespace abduct
+
+priv fn stop_tool(args: str) -> Tool fails { BadCall } { Tool.of(Call { id: "x", name: "stop", args: args.clone() })? }
+
+test "stop takes the reason in why, and reason as another name" {
+    assert stop_tool("{\"why\":\"The issue asks\\n only for documentation.\"}")? == .Stop { why: "The issue asks only for documentation." }
+    assert stop_tool("{\"reason\":\"There is nothing to change.\"}")? == .Stop { why: "There is nothing to change." }
+    assert stop_tool("{\"why\":\"a\\u001b\\u202eb\"}")? == .Stop { why: "ab" }
+    let long = "{\"why\":\"${"x".repeat(1200)}\"}"
+    assert stop_tool(long)? == .Stop { why: "x".repeat(1000) }
+    assert (try stop_tool("{}")).is_err()
+    assert (try stop_tool("{\"why\":\"  \"}")).is_err()
+    assert (try stop_tool("{\"why\":3}")).is_err()
+    assert (try stop_tool("{\"reason\":3}")).is_err()
+}
