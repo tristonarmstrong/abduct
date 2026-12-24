@@ -79,7 +79,7 @@ priv fn test_change(mut s: Shift) -> Outcome needs { Rig } fails { Halt } {
         if !start_changed(s, name)? { return Outcome { why: "The review could not start." } }
         h = History.load(file)
         h.add(system_message(TESTER))?
-        h.add(user_message(test_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known)))?
+        h.add(user_message(test_message(s.get("task.md"), std.text.from_utf8_lossy(s.patch()), s.rec.checks, s.rec.known, s.rec.unable)))?
     }
     let quiet: u64 = 0
     loop {

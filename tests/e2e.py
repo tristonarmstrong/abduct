@@ -943,6 +943,28 @@ def test_install(t):
     assert [e["status"] for e in app.seen("check", where="box", name="test")] == ["run", "pass"] * 2 and app.pushed()[1] == ["calc.py"]
 
 
+def test_blood(t):
+    """A Blood repository gets its packages in the setup step, so its checks run with no network. This test downloads a package."""
+    package = 'Package {\n    name: "calc"\n    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]\n    grants: [Grant { via: ["http", "schedule"], caps: [.Clock] }, Grant { via: ["http", "tls"], caps: [.Fs] }, Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }]\n}\n'
+    main = 'namespace calc\n\npub fn two() -> u64 { 2 }\n\ntest "two is 2" { assert two() == 2 }\n'
+    app = t.app(script(say(FIX), say(DONE)), files={"package.blood": package, "main.blood": main})
+    app.until(app.drop(), "done", 180)
+    ends = [e for e in app.seen("check", where="box") if e["name"].startswith("blood") and e["status"] != "run"]
+    assert [(e["name"], e["status"]) for e in ends] == [("blood check", "pass"), ("blood test", "pass")] * 2, ends
+    assert "executed=1 passed=1" in ends[1]["tail"], ends[1]
+    assert "- `blood test`: passes" in app.writes()[0]["body"] and app.pushed()[1] == ["calc.py"]
+
+
+def test_unable(t):
+    """A check that tests nothing on the base does not count as a test that failed before."""
+    app = t.app(script(say(FIX), say(DONE)), files={"package.json": '{"scripts": {"lint": "no-such-program"}}'})
+    app.until(app.drop(), "done")
+    assert any("The check lint cannot run here" in e["text"] for e in app.seen("note"))
+    assert "could not run before your change" in app.model.work()[0]["messages"][1]["content"]
+    body = app.writes()[0]["body"]
+    assert "- `npm run lint`: could not run before this change" in body and "failed before" not in body, body
+
+
 def test_install_card(t):
     """An install and its fallback fail. The user can try again, or continue without the dependencies."""
     app = t.app(script(say(FIX), say(DONE)), files={"requirements.txt": "./missing.whl\n"})

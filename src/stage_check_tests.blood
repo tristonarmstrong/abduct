@@ -8,8 +8,9 @@ test "a review answer is read, also with text around it" {
 
 test "the PR text says what failed and closes the issue" {
     let job = Job { id: "j1", kind: "issue", repo: "a/b", number: 4, title: "t", url: "", created_at: 0 }
-    let rec = Rec { job, summary: "Cause and fix by @bob.", checks: [Step { name: "test", command: "npm run test" }, Step { name: "lint", command: "npm run lint" }], known: ["lint"] }
+    let rec = Rec { job, summary: "Cause and fix by @bob.", checks: [Step { name: "test", command: "npm run test" }, Step { name: "lint", command: "npm run lint" }, Step { name: "blood test", command: "blood test" }], known: ["lint", "blood test"], unable: ["blood test"] }
     let body = pr_text(rec)
     assert body.contains("- `npm run test`: passes") && body.contains("- `npm run lint`: fails, and it failed before this change too")
+    assert body.contains("- `blood test`: could not run before this change, so Abduct did not use its result")
     assert body.contains("Fixes #4") && !body.contains("@bob")
 }

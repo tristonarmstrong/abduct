@@ -127,6 +127,8 @@ pub struct Rec {
     pub checks: Vec<Step> = []
     /// Checks that fail on the base too.
     pub known: Vec<str> = []
+    /// The part of `known` that tested nothing on the base, because the check could not run.
+    pub unable: Vec<str> = []
     /// Checks that the user permitted to fail.
     pub accepted: Vec<str> = []
     /// Keys of the broken diff rules that the user approved.

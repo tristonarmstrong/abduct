@@ -184,6 +184,8 @@ pub fn Plan.of(t: Tree) -> Plan {
     }
     detect_python(t, mut p)
     if has(t, "package.blood") {
+        // The checks have no network. "fetch" needs a lock file, and "lock" makes one and gets the packages too.
+        p.installs.push(Step { name: "blood", command: if has(t, "package.lock") { "blood pkg fetch" } else { "blood pkg lock" } })
         p.checks.push(Step { name: "blood check", command: "blood check" })
         p.checks.push(Step { name: "blood test", command: "blood test" })
     }

@@ -14,6 +14,8 @@ pub fn pr_text(r: Rec) -> str {
             "did not end in ${BASE_SECONDS / 60} minutes before this change, so Abduct did not use it"
         } else if is_any(c.name, r.accepted) {
             "**fails with this change**"
+        } else if is_any(c.name, r.unable) {
+            "could not run before this change, so Abduct did not use its result"
         } else if is_any(c.name, r.known) {
             "fails, and it failed before this change too"
         } else {

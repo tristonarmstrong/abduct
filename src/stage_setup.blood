@@ -210,11 +210,13 @@ pub fn stage_setup(mut s: Shift) needs { Rig } fails { Halt } {
         if c.has_no_tests() { s.rec.checks.retain { x => x != c.step } }
     }
     s.rec.known = [c.step.name.clone() for c in checks if !c.ok]
+    s.rec.unable = [c.step.name.clone() for c in checks if !c.ok && could_not_run(c.code, c.output)]
+    for name in s.rec.unable { tell_note(id, "The check $name cannot run here, so it does not test this change. Its output shows the cause.") }
     must(Run { timeout_ms: 300_000, ..in_box(id, s.box(), SETTLE, []) }, "Abduct cannot prepare the box")?
     s.alive = true
     s.h = History.load(s.messages_file())
     s.h.add(system_message(SYSTEM))?
-    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.slow, s.rec.skipped)))?
+    s.h.add(user_message(first_message(s.rec.job.kind, s.get("task.md"), s.rec.checks, s.rec.known, s.rec.unable, s.rec.slow, s.rec.skipped)))?
     let count = s.rec.checks.len()
     s.pass(if count == 0 { "No checks were found" } else if count == 1 { "1 check was found" } else { "$count checks were found" })
     s.enter(WORK, "Reads the code")

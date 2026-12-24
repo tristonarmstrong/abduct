@@ -53,7 +53,7 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 
 Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
 
-Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so.
+Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so. If it tested nothing there, because its program is absent or it stopped before the first test, the PR body says that it could not run.
 
 ## Screenshots
 
