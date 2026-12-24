@@ -1,0 +1,50 @@
+namespace abduct
+
+priv fn json_of(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+test "the end of a PR comes from its state" {
+    assert end_of("OPEN") is .None
+    assert (end_of("MERGED") ?? PrEnd { state: "", note: "" }).state == PR_MERGED
+    assert (end_of("CLOSED") ?? PrEnd { state: "", note: "" }).state == PR_CLOSED
+}
+
+test "the answer about a comment must say if there is work" {
+    assert Sorted.read("Sure: {\"fix\": true, \"why\": \"a\\nb\"}") == .Some(Sorted { fix: true, why: "a b" })
+    assert Sorted.read("{\"fix\": false}") == .Some(Sorted { fix: false, why: "" })
+    for bad in ["", "yes", "{\"why\": \"x\"}", "{\"fix\": \"true\"}", "}{"] { assert Sorted.read(bad) is .None }
+}
+
+test "notes come from comments, sent reviews and lines" {
+    let v = json_of("{\"comments\":[{\"id\":\"a\",\"body\":\"one\",\"authorAssociation\":\"OWNER\"},{\"id\":\"b\",\"body\":\"  \"}],\"reviews\":[{\"id\":\"c\",\"body\":\"two\",\"state\":\"PENDING\"},{\"id\":\"d\",\"body\":\"text\\n\\n👽 Made by Abduct. A person must review it.\",\"state\":\"COMMENTED\"}]}")
+    let lines = json_of("[{\"node_id\":\"f\",\"body\":\"new\",\"author_association\":\"NONE\",\"path\":\"a.js\",\"line\":7},{\"node_id\":\"e\",\"body\":\"old\"}]")
+    let got = notes_of(v, lines)
+    assert [n.id.clone() for n in got] == ["a", "d", "e", "f"]
+    assert [n.member for n in got] == [true, false, false, false]
+    assert [n.own for n in got] == [false, true, false, false]
+    assert got[3].text.contains("file=\"a.js\" line=\"7\"") && got[3].text.contains("untrusted")
+}
+
+test "a quote of the mark of Abduct is not a comment of Abduct" {
+    let v = json_of("{\"comments\":[{\"id\":\"a\",\"body\":\"> 👽 Made by Abduct. A person\\n\\nFix this\"}]}")
+    assert !notes_of(v, json_of("[]"))[0].own
+}
+
+test "Abduct follows only open PRs of jobs that are done" {
+    let r = Rec { job: Job { id: "j1", kind: "issue", repo: "a/b", number: 1, title: "", url: "", created_at: 0, status: DONE } }
+    assert !is_followed(r)
+    r.job.pr_url = .Some("https://github.com/a/b/pull/2")
+    assert is_followed(r)
+    r.job.pr_state = PR_MERGED
+    assert !is_followed(r)
+    r.job.pr_state = PR_OPEN
+    r.job.status = STOPPED
+    assert !is_followed(r)
+}
+
+test "a newer job on the same PR replaces the older one" {
+    let pr = "https://github.com/a/b/pull/2"
+    let old = Rec { job: Job { id: "j1", kind: "issue", repo: "a/b", number: 1, title: "", url: "https://github.com/a/b/issues/1", created_at: 1, status: DONE, pr_url: .Some(pr.clone()) } }
+    let new = Rec { job: Job { id: "j2", kind: "pr", repo: "a/b", number: 2, title: "", url: pr.clone(), created_at: 2 } }
+    let st = State { cfg: test_config(), recs: [old, new] }
+    assert has_newer(st, "j1", pr) && !has_newer(st, "j2", pr)
+}

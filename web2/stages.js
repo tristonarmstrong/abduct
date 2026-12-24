@@ -4,6 +4,10 @@
 export const STAGES = ["read", "setup", "work", "check", "review", "ship", "watch"];
 export const NAMES = { read: "Read", setup: "Set up", work: "Work", check: "Check", review: "Review", ship: "Ship", watch: "Watch" };
 export const nameOf = (stage) => NAMES[stage] || String(stage);
+// A job that is done can go back to the line, because a person wrote a comment on its pull request.
+export const hasComment = (j) => j.status === "queued" && j.stage === "watch" && /comment/i.test(j.now || "");
+// `done` in a few words. Only GitHub knows if a person merged the pull request.
+export const doneOf = (j) => ({ merged: "Merged", closed: "Closed, not merged" })[j.pr_state] || "Pull request is ready";
 export const isOver = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
 // These stages can send the work back.
 export const BACK = ["check", "review", "watch"];
@@ -49,7 +53,7 @@ export function labOf(track, job, now = Date.now()) {
     else if (done || i < at) state = v || !any ? "past" : "skip";
     else if (i === at) state = job.status === "stopped" && !any ? "later" : here;
     else state = v ? "back" : "later";
-    return { stage, name: NAMES[stage], state, round: all.length, ms: all.reduce((sum, x) => sum + timeOf(x, job, now), 0), sent: !!v && v.result === "fail" && i !== at };
+    return { stage, name: NAMES[stage], state, round: all.length, ms: all.reduce((sum, x) => sum + timeOf(x, job, now), 0), talk: i === at && hasComment(job), sent: !!v && v.result === "fail" && i !== at };
   });
   const where = `stage ${at + 1} of ${STAGES.length}: ${NAMES[STAGES[at]]}`;
   return {
@@ -75,7 +79,7 @@ export function noteOf(n) {
     case "ask": return "needs you";
     case "bad": return "failed";
     case "cut": return "stopped";
-    case "again": return n.stage === "watch" ? "CI failed" : "waits";
+    case "again": return n.talk ? "new comment" : n.stage === "watch" ? "CI failed" : "waits";
     case "back": return n.sent ? "sent it back" : "runs again";
     case "past": return n.sent ? "sent it back" : "";
     default: return "";
@@ -89,9 +93,10 @@ export const hearOf = (n) => `${n.name}. ${n.sent ? "Sent the work back" : HEAR[
 export function sentenceOf(job, lab) {
   const dot = (t) => t + (/[.?!…]$/.test(t) ? "" : "."), now = dot(job.now || "Works");
   switch (job.status) {
-    case "queued": return lab.fresh ? "I start this when the line is free." : job.stage === "watch" ? "CI failed. I repair it when the line is free." : "I continue when the line is free.";
+    case "queued": return lab.fresh ? "I start this when the line is free." : hasComment(job) ? "There is a new comment. I read it when the line is free." : job.stage === "watch" ? "CI failed. I repair it when the line is free." : "I continue when the line is free.";
     // After a watch, `now` says how it ended.
-    case "done": return job.stage === "watch" && job.now ? now : "The pull request is ready.";
+    case "done": if (job.pr_state === "merged") return "The pull request is merged.";
+      return job.stage === "watch" && job.now ? now : "The pull request is ready.";
     case "failed": return "This did not work.";
     case "stopped": return job.error ? "The agent stopped this job." : "You stopped this job.";
     default: return now;

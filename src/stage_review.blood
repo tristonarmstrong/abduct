@@ -30,12 +30,12 @@ pub fn stage_review(mut s: Shift) needs { Rig } fails { Halt } {
     if end.why != "" {
         s.rec.review_notes = [end.why.clone()]
         s.pass(end.why)
-        s.enter(SHIP, "Opens the pull request")
+        s.enter(SHIP, s.ship_text())
         return
     }
     if end.problems.is_empty() {
         s.pass(if end.dropped > 0 { "The review could not prove a problem" } else { "The review found no problems" })
-        s.enter(SHIP, "Opens the pull request")
+        s.enter(SHIP, s.ship_text())
         return
     }
     let list = prove(mut s, end.problems)?
@@ -216,7 +216,7 @@ priv fn blind_review(mut s: Shift) needs { Rig } fails { Halt } {
     let .Some(found) = problems else {
         s.rec.review_notes = ["The automatic review gave no clear answer."]
         s.pass("The review gave no clear answer")
-        s.enter(SHIP, "Opens the pull request")
+        s.enter(SHIP, s.ship_text())
         return
     }
     if !found.is_empty() && s.rec.reviews == 0 {
@@ -228,5 +228,5 @@ priv fn blind_review(mut s: Shift) needs { Rig } fails { Halt } {
     }
     s.rec.review_notes = found.clone()
     s.pass(if found.is_empty() { "The review found no problems" } else { "The review still has remarks. The PR shows them." })
-    s.enter(SHIP, "Opens the pull request")
+    s.enter(SHIP, s.ship_text())
 }

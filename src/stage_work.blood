@@ -96,6 +96,11 @@ priv fn do_stop(mut s: Shift, call: Call, why: str) needs { Rig } fails { Halt }
     tell_tool(id, call.id, "stop", "Stops the job", why)
     tell_end(id, call.id, true, 0, why)
     s.finish_call(call, "Stopped: $why")?
+    if s.rec.note_round {
+        // The PR is good without this round, so the job is not stopped.
+        s.pass("")
+        s.leave_notes("The pull request is open. The agent changed nothing for the comment: $why")?
+    }
     fail Halt.StoppedByAgent { why: why.clone() }
 }
 

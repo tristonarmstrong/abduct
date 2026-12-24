@@ -383,6 +383,18 @@ const scenes = {
   // The whole story of the goo on one shelf. `grow`: one job in each stage.
   story: async () => { shelf([["waiting", "check"], ["working", "work"], ["watching", "watch"], ["queued", "read"]]); },
   ends: async () => { shelf([["done", "watch"], ["failed", "check"], ["stopped", "review"], ["failed", "work"], ["stopped", "setup"]]); },
+  // The pull request of a job that is done: open, then a person merges it. `closed` and `comment` are the other ways.
+  merged: async () => { const j = addJob(0), mine = run; await play(j, { quick: true }); push(j, { pr_state: "open" }); setTimeout(() => { if (mine === run) push(j, { pr_state: "merged", now: "The pull request is merged" }); }, 6000 / speed); return j; },
+  closed: async () => { const j = addJob(0); await play(j, { quick: true }); push(j, { stage: "watch", pr_state: "closed", now: "A person closed the pull request" }); return j; },
+  comment: async () => {
+    const j = addJob(0), mine = run; await play(j, { quick: true, ci: "pass", card: null }); push(j, { pr_state: "open" });
+    const step = (ms, f) => setTimeout(() => { if (mine === run) f(); }, ms / speed);
+    step(4000, () => { emit(j, "stage", { stage: "watch", status: "start", note: "" }); push(j, { status: "queued", stage: "watch", ended_at: null, now: "There is a new comment. The job waits for its turn." }); });
+    step(8000, () => push(j, { status: "working", now: "Reads the new comment" }));
+    step(12000, () => { emit(j, "note", { text: "The new comment: It asks for a test with an empty file." }); emit(j, "stage", { stage: "watch", status: "fail", note: "A comment asks for a change" }); emit(j, "stage", { stage: "work", status: "start", note: "" }); push(j, { stage: "work", now: "Works on the comment" }); });
+    return j;
+  },
+  shelf: async () => { shelf([["done", "watch"], ["done", "watch"], ["done", "watch"], ["queued", "watch"]]); push(jobs[0], { pr_state: "open" }); push(jobs[1], { pr_state: "merged" }); push(jobs[2], { pr_state: "closed" }); push(jobs[3], { pr_url: "https://github.com/acme/orders/pull/9", now: "There is a new comment. The job waits for its turn." }); },
   // Three jobs end while you look: one hatches, one breaks, one freezes.
   change: async () => {
     shelf([["watching", "watch"], ["working", "check"], ["working", "work"]]); const mine = run, all = jobs;

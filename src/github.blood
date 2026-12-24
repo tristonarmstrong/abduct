@@ -15,6 +15,18 @@ pub struct Task {
     pub other_pr: str = ""
 }
 
+/// One comment on a PR.
+pub struct Note {
+    /// The name of the comment on GitHub.
+    pub id: str
+    /// The person is an owner, a member or a collaborator.
+    pub member: bool
+    /// Abduct wrote it.
+    pub own: bool
+    /// The text for the model.
+    pub text: str
+}
+
 /// `gh` failed. `why` is for the user.
 pub struct GhError { why: str }
 
@@ -78,18 +90,64 @@ priv fn comments_of(list: std.json.Value, tag: str) -> str {
     let from = if list.len() > MAX_COMMENTS { list.len() - MAX_COMMENTS } else { 0 }
     for i in from..list.len() {
         let .Some(c) = list.at_view(i) else { continue }
-        let body = str_at(c, "body").trim()
-        if body == "" { continue }
-        let who = str_in(c, "author", "login")
-        if who == "" { who = str_in(c, "user", "login") }
-        let link = str_at(c, "authorAssociation")
-        if link == "" { link = str_at(c, "author_association") }
-        let trust = if is_member(link) { "member" } else { "untrusted" }
-        let path = str_at(c, "path")
-        let place = if path == "" { "" } else { " file=\"${quote_text(path)}\"" }
-        out.push("<$tag from=\"${quote_text(who)}\" trust=\"$trust\"$place>\n${quote_text(first_part(body, MAX_COMMENT))}\n</$tag>\n")
+        out.push(note_of(c, tag).text)
     }
     out
+}
+
+/// The first words of the last line that Abduct writes in each of its texts on GitHub.
+pub const SIGNED: str = "👽 Made by Abduct."
+
+/// Reads one comment. Its text is "" if the comment is empty.
+priv fn note_of(c: std.json.Value, tag: str) -> Note {
+    let body = str_at(c, "body").trim()
+    let link = str_at(c, "authorAssociation")
+    if link == "" { link = str_at(c, "author_association") }
+    let member = is_member(link)
+    let id = str_at(c, "node_id")
+    if id == "" { id = str_at(c, "id") }
+    let note = Note { id, member, own: body.lines().any({ l => l.starts_with(SIGNED) }), text: "" }
+    if body == "" { return note }
+    let who = str_in(c, "author", "login")
+    if who == "" { who = str_in(c, "user", "login") }
+    let trust = if member { "member" } else { "untrusted" }
+    let path = str_at(c, "path")
+    let place = if path == "" { "" } else { " file=\"${quote_text(path)}\"" }
+    let line = u64_at(c, "line")
+    if line > 0 { place.push(" line=\"$line\"") }
+    note.text = "<$tag from=\"${quote_text(who)}\" trust=\"$trust\"$place>\n${quote_text(first_part(body, MAX_COMMENT))}\n</$tag>\n"
+    note
+}
+
+/// The fields of `gh pr view` that `read_notes` needs.
+pub const NOTE_FIELDS: str = "comments,reviews"
+
+/// All comments and reviews of a PR. `v` has `NOTE_FIELDS`, and `lines` has the last comments on lines of the
+/// change, the newest one first.
+pub fn notes_of(v: std.json.Value, lines: std.json.Value) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for part in [("comments", "comment"), ("reviews", "review")] {
+        let .Some(list) = v.get_view(part.0) else { continue }
+        for i in 0..list.len() {
+            let .Some(c) = list.at_view(i) else { continue }
+            // The user did not send this review yet.
+            if str_at(c, "state") == "PENDING" { continue }
+            add_note(mut out, note_of(c, part.1))
+        }
+    }
+    for i in 0..lines.len() {
+        if lines.at_view(lines.len() - 1 - i) is .Some(c) { add_note(mut out, note_of(c, "review_comment")) }
+    }
+    out
+}
+
+priv fn add_note(mut out: Vec<Note>, move n: Note) {
+    if n.id != "" && n.text != "" { out.push(move n) }
+}
+
+/// Reads the comments on lines of the change, and gives all comments of the PR.
+pub fn read_notes(cfg: Config, job: str, repo: str, number: str, v: std.json.Value) -> Vec<Note> needs { Rig } fails { Halt, GhError } {
+    notes_of(v, gh_json(cfg, job, ["api", "repos/$repo/pulls/$number/comments?per_page=100&sort=created&direction=desc"])?)
 }
 
 /// The numbers of issues and PRs of the same repository that `body` names, 3 at most.

@@ -51,6 +51,9 @@ pub fn Shift.back_to_work(mut s: Shift, note: str, text: str) needs { Desk, std.
     s.enter(WORK, "Works on the problems")
 }
 
+/// What the user sees when `ship` starts.
+pub fn Shift.ship_text(s: Shift) -> str { if s.rec.head() == "" { "Opens the pull request" } else { "Pushes the change" } }
+
 pub fn Shift.messages_file(s: Shift) -> str { "${s.dir()}/messages.jsonl" }
 
 /// Makes the work container ready. If it is gone, the job starts again from `setup`. After a push the

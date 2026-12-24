@@ -112,6 +112,13 @@ elif what == ["repo", "view"]:
     print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
 elif what == ["pr", "view"] and "statusCheckRollup" in flag("--json"):
     print(json.dumps(watched()))
+elif what == ["pr", "view"] and "reviews" in flag("--json") and "title" not in flag("--json"):
+    # `notes` has the comments that people write on a PR: {"99": [{"id", "body", "authorAssociation"}]}.
+    n = args[2].split("/")[-1]
+    head = watched() if "state" in flag("--json") else {}
+    notes = data.get("notes", {}).get(n, [])
+    own = live(args[2]) if int(n) < 99 else ""
+    print(json.dumps({**head, "comments": [{"id": "own", "body": own, "authorAssociation": "OWNER"}] * bool(own) + [c for c in notes if "state" not in c], "reviews": [c for c in notes if "state" in c]}))
 elif what == ["pr", "view"] and flag("--json") == "isDraft":
     print(json.dumps({"isDraft": draft(int(args[2].split("/")[-1]))}))
 elif what == ["pr", "view"] and flag("--json") == "body":

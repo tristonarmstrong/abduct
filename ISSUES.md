@@ -8,7 +8,7 @@ Status: `open`, `in work` or `fixed`.
 
 ### 1. The watch ends too early, and the result looks merged
 
-Status: `open`. Found: 2026-12-24.
+Status: `in work`, branch `watch-until-merged`. Found: 2026-12-24.
 
 **What happens**
 
@@ -24,13 +24,13 @@ Status: `open`. Found: 2026-12-24.
 
 **What it must do**
 
-- [ ] The card shows the real state: open, merged or closed. Only a merged pull request is purple.
-- [ ] After the CI ends, Abduct continues to look at the pull request from time to time, until a person merges or closes it.
-- [ ] When a person merges or closes it, the job and the card change to that state.
-- [ ] When a new comment or review arrives, Abduct reads it and decides if it asks for a fix.
-- [ ] If it asks for a fix, the job goes back to `work` with the comment, then through `check`, `review` and `ship` again, with a normal push to the same branch.
-- [ ] If it does not ask for a fix, the job does not change.
-- [ ] This continues to work after a restart of Abduct.
+- [x] The card shows the real state: open, merged or closed. Only a merged pull request is purple.
+- [x] After the CI ends, Abduct continues to look at the pull request from time to time, until a person merges or closes it.
+- [x] When a person merges or closes it, the job and the card change to that state.
+- [x] When a new comment or review arrives, Abduct reads it and decides if it asks for a fix.
+- [x] If it asks for a fix, the job goes back to `work` with the comment, then through `check`, `review` and `ship` again, with a normal push to the same branch.
+- [x] If it does not ask for a fix, the job does not change.
+- [x] This continues to work after a restart of Abduct.
 
 **Watch out for**
 

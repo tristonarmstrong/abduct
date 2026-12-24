@@ -146,15 +146,17 @@ export function stir(id, force = .4, x = .2 + Math.random() * .6, y = .5 + Math.
 // ---- the UFO's work
 
 const cards = document.createElement("canvas"); cards.width = 288; cards.height = 192;
+// The colors of GitHub: green is open, purple is merged. A closed one is grey, because nothing failed.
+const PR = { pr: ["#1f8a4c", "open"], merged: ["#7a4fc0", "merged"], closed: ["#6b6860", "closed"] };
 function drawCard(kind, title, sub) {
   const g = cards.getContext("2d"); g.clearRect(0, 0, 288, 192); g.fillStyle = "#ece8df"; g.beginPath(); g.roundRect(8, 8, 272, 176, 26); g.fill();
   g.strokeStyle = "#1f8a4c"; g.lineWidth = 9; g.lineCap = "round"; g.lineJoin = "round";
   if (kind === "ok") { g.beginPath(); g.moveTo(44, 62); g.lineTo(58, 76); g.lineTo(84, 48); g.stroke(); }
-  else if (kind === "pr") { g.fillStyle = "#7a4fc0"; g.strokeStyle = "#7a4fc0"; g.lineWidth = 7; for (const [x, y] of [[46, 42], [46, 82], [80, 82]]) { g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); } g.beginPath(); g.moveTo(46, 42); g.lineTo(46, 82); g.moveTo(80, 82); g.lineTo(80, 58); g.quadraticCurveTo(80, 42, 62, 42); g.stroke(); }
+  else if (PR[kind]) { g.fillStyle = g.strokeStyle = PR[kind][0]; g.lineWidth = 7; for (const [x, y] of [[46, 42], [46, 82], [80, 82]]) { g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); } g.beginPath(); g.moveTo(46, 42); g.lineTo(46, 82); g.moveTo(80, 82); g.lineTo(80, 58); g.quadraticCurveTo(80, 42, 62, 42); g.stroke(); }
   else { g.beginPath(); g.arc(62, 62, 22, 0, 7); g.stroke(); g.fillStyle = "#1f8a4c"; g.beginPath(); g.arc(62, 62, 6, 0, 7); g.fill(); }
   g.fillStyle = "#0d0d13"; g.font = '600 50px "Plex Sans", sans-serif'; g.fillText(title.slice(0, 8), 102, 80, 166);
   g.fillStyle = "#5d5a54"; g.font = '400 22px "Plex Mono", monospace'; g.fillText(sub.length > 17 ? sub.slice(0, 16) + "…" : sub, 38, 134, 214);
-  g.fillStyle = "#cfcabf"; g.fillRect(38, 152, 150, 6);
+  if (PR[kind]) { g.fillStyle = PR[kind][0]; g.font = '600 24px "Plex Sans", sans-serif'; g.fillText(PR[kind][1], 38, 166); } else { g.fillStyle = "#cfcabf"; g.fillRect(38, 152, 150, 6); }
   if (paint) paint.face(cards);
   face = null;
 }
@@ -162,7 +164,7 @@ let face = null;
 // The UFO keeps a result in its beam: the pull request of the job on the screen. null: it has nothing.
 export function keep(kind, title, sub, id) {
   if (!kind) { ufo.prize = null; return; }
-  const p = pods.get(id), a = p && !p.lost && p.place.at; if (ufo.prize && ufo.prize.title === title) return;
+  const p = pods.get(id), a = p && !p.lost && p.place.at; if (ufo.prize && ufo.prize.title === title && ufo.prize.kind === kind) return;
   ufo.prize = { kind, title, sub, x: a ? a.x : ufo.x, y: a ? a.y - a.h * .4 : ufo.y + ufo.w * .5, w: 96, h: 64, spin: 0, rot: 0, fade: 0, glow: .12, mode: "prize" }; wake();
 }
 function drawPrize() { const i = ufo.prize; drawCard(i.kind, i.title, i.sub); face = i; }

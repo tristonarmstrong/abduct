@@ -34,6 +34,7 @@ Abduct is a software factory that runs on your own computer. Give it a link to a
 - 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
 - 📸 **Screenshots.** If the change is visible in a browser, the PR has a table with pictures from before and after it.
 - 🔁 **CI repair.** Abduct follows the CI of the PR and repairs failed checks, 2 times at most.
+- 💬 **Comments.** Abduct follows its PR until you merge or close it. If a comment from a member asks for a fix, it does the work and pushes again.
 - 💾 **Safe restart.** Jobs continue after a restart or a crash.
 - 🚫 **You keep control.** Abduct never merges and never force-pushes.
 
@@ -135,6 +136,7 @@ flowchart TB
     ship --> watch["watch<br/>CI on GitHub"]
     watch -->|"CI fails, 2 times at most"| work
     watch -->|"CI passes"| done(["done"])
+    done -->|"comment asks for a fix"| work
     classDef agent fill:#2f7d55,stroke:#7fe0a8,color:#ffffff
     classDef code fill:#24324a,stroke:#6fb6ff,color:#ffffff
     class work,review agent
@@ -228,6 +230,7 @@ stateDiagram-v2
     working --> watching: PR is open
     watching --> working: CI fails
     watching --> done: CI ends
+    done --> queued: new comment on the PR
     working --> failed: error or limit
     working --> stopped: you or the agent stop the job
     watching --> stopped: you press Stop
@@ -259,6 +262,7 @@ abduct/
 │   ├── worker.blood        the queue
 │   ├── stage_*.blood       the stages of a job
 │   ├── watch.blood         CI of open PRs
+│   ├── follow.blood        merges and comments after the CI
 │   ├── model.blood         DeepSeek calls
 │   ├── prompt.blood        instructions for the agent
 │   ├── box.blood           containers

@@ -100,6 +100,20 @@ After `ship`, the job has the status `watching` and the stage `watch`. A job tha
 
 The CI checks use the `check` event with the field `where: "ci"`. Local checks have `where: "box"`.
 
+## Follow
+
+`done` means that Abduct has no work now. It does not mean that the PR is merged. Abduct follows the PR of each `done` job until a person merges or closes it.
+
+- Abduct looks at the PR every 2 minutes on the first day after the end of the job, and every 20 minutes after that. A problem with GitHub only makes the time to the next look longer.
+- `pr_state` of the job is `open`, `merged` or `closed`. When it changes to `merged` or `closed`, Abduct stops to follow the PR.
+- Abduct reads new comments, reviews and comments on lines. Only a comment of an owner, a member or a collaborator counts. A comment of Abduct ends with its own mark and does not count. A comment that was there before the job started does not count.
+- A new comment puts the job back in the queue, in the stage `watch`. The model reads the comment and says if it asks for a change. If it does not, the job is `done` again.
+- If it does, the job goes back to `work` with the comment, then through `check`, `review` and `ship`. The push goes to the same branch. The containers and the clone are gone at this time, so Abduct makes them again from the base commit and the last patch.
+- After 5 rounds from comments, a `trouble` card asks if Abduct continues.
+- If the agent finds nothing to change, the job is `done` again with the reason.
+- If a person pushed to the branch, or if a newer job works on the same PR, Abduct does not work on the comments.
+- `stopped` and `failed` jobs are not followed.
+
 ## Agent
 
 - Models: `deepseek-flash` first. After 2 failed check rounds, `deepseek-v4-pro`.
@@ -136,10 +150,10 @@ The client loads `/api/state`, then opens the SSE stream. When the stream breaks
 ```json
 {"id":"j12","kind":"issue","repo":"owner/name","number":42,"title":"...","url":"https://github.com/...",
  "status":"queued","stage":"read","now":"Runs the tests","turns":0,"cost_usd":0.0,"model":"deepseek-flash",
- "files":0,"added":0,"removed":0,"created_at":1798000000000,"started_at":null,"ended_at":null,"pr_url":null,"error":null}
+ "files":0,"added":0,"removed":0,"created_at":1798000000000,"started_at":null,"ended_at":null,"pr_url":null,"pr_state":"","error":null}
 ```
 
-`kind`: `issue`, `pr`. `status`: `queued`, `working`, `watching` (the PR is open and CI runs; `pr_url` is set), `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. Times are Unix ms.
+`kind`: `issue`, `pr`. `status`: `queued`, `working`, `watching` (the PR is open and CI runs; `pr_url` is set), `waiting` (a card is open), `done`, `failed`, `stopped`. `now` is one short sentence for the user. `pr_state`: `""` (no PR, or an old job), `open`, `merged`, `closed`. A `done` job can go back to `queued` when a comment arrives. Times are Unix ms.
 
 ### Card
 

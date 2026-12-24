@@ -31,21 +31,27 @@ pub fn start_watch(mut s: Shift) needs { Rig } fails { Halt } {
     s.rec.ci_failed_at = 0
     s.rec.ci_log_tries = 0
     s.put("ci.txt", "")?
+    s.rec.note_round = false
     s.rec.job.status = WATCHING
     s.enter(WATCH, "Waits for the CI checks")
 }
 
 /// Gives the CI logs to the agent. The worker runs it when the job gets its turn.
 pub fn stage_repair(mut s: Shift) needs { Rig } fails { Halt } {
+    if s.rec.notes != "" {
+        stage_notes(mut s)?
+        return
+    }
     if !s.wake_box()? { return }
     s.rec.check_fails = 0
     s.rec.quiet_turns = 0
     s.back_to_work("CI failed", s.get("ci.txt"))?
 }
 
-/// Looks at the CI of each job that watches, until the app closes.
+/// Looks at the CI of each job that watches, and at the open PRs of jobs that are done, until the app closes.
 pub fn watch_loop() needs { Rig } {
     let timers: Map<str, Timer> = Map.new()
+    let f = Follower {}
     while !Desk.is_closing() {
         for rec in Desk.watching() {
             let id = rec.job.id.clone()
@@ -78,6 +84,7 @@ pub fn watch_loop() needs { Rig } {
             }
             timers.insert(id, t)
         }
+        f.step()
         std.sys.Clock.sleep(std.time.millis(50))
     }
 }
@@ -85,7 +92,7 @@ pub fn watch_loop() needs { Rig } {
 /// The file with the job that the watcher looks at. After a crash, it tells which job was active.
 pub fn look_file(cfg: Config) -> str { "${cfg.home}/look" }
 
-priv fn note_look(id: str) needs { Desk, std.sys.Fs } {
+pub fn note_look(id: str) needs { Desk, std.sys.Fs } {
     write_private(look_file(Desk.config()), id) catch { std.sys.IoError { .. } => () }
 }
 
@@ -131,8 +138,10 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
     let url = r.job.pr_url.clone().unwrap_or("")
     let v = gh_json(cfg, "", ["pr", "view", url.clone(), "--json", "state,headRefOid,baseRefOid,statusCheckRollup,isDraft"])?
     let state = str_at(v, "state")
-    if state == "MERGED" { fail Halt.Over { note: "The pull request is merged" } }
-    if state == "CLOSED" { fail Halt.Over { note: "A person closed the pull request" } }
+    if end_of(state) is .Some(end) {
+        r.job.pr_state = end.state.clone()
+        fail Halt.Over { note: end.note.clone() }
+    }
     if !r.pr_ready {
         if needs_ready(r, v) { ready_pr(cfg, r.job.id, url)? }
         r.pr_ready = true
@@ -301,6 +310,10 @@ priv fn ask_ci(mut r: Rec, title: str, names: str, evidence: str) needs { Rig } 
 pub fn ask_same(mut s: Shift) needs { Rig } fails { Halt } {
     park_box(s.id(), s.box())?
     s.alive = false
+    if s.rec.note_round {
+        s.pass("The agent made no new change")
+        s.leave_notes("The pull request is open. The agent found nothing to change for the comment.")?
+    }
     tell_stage(s.id(), CHECK, "fail", "The agent made no new change")
     s.rec.job.stage = WATCH
     let names = std.text.join([one_line(c.name) for c in s.rec.ci if c.status == "fail"], ", ")

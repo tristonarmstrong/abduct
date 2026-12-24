@@ -91,7 +91,7 @@ code, kbd { font: inherit; }
 .pod .in { display: block; border-radius: 14px; }
 .pr { display: block; margin-top: 6px; font: 500 12.5px/1.5 var(--mono); } .pr a { padding: 2px 0; border-bottom: 1px solid rgba(232, 228, 218, .3); transition: color .15s, border-color .15s; } .pr a:hover { color: #fff; border-color: var(--green); } .pr svg { display: inline; width: .72em; height: .72em; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .pod[data-status=watching] .now, .pod[data-status=watching] .pr { color: var(--blue); } .pod[data-status=watching] .pr a { border-color: rgba(111, 207, 255, .45); }
-.pod:is([data-status=working], [data-status=done]) .now { color: var(--green); } .pod[data-status=waiting] .now { color: var(--violet); } .pod[data-status=failed] .now { color: var(--red); }
+.pod:is([data-status=working], [data-status=done]) .now { color: var(--green); } .pod[data-pr=closed][data-status=done] .now { color: var(--muted); } .pod[data-status=waiting] .now { color: var(--violet); } .pod[data-status=failed] .now { color: var(--red); }
 .landed { animation: landed 1.3s var(--ease); }
 @keyframes landed { 0% { color: #fff; text-shadow: 0 0 18px var(--blue); scale: 1.06; } }
 #older { margin-top: 18px; font-size: 13.5px; } #older:empty { display: none; } #older .quiet { color: var(--muted); }

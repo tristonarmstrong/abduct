@@ -36,6 +36,7 @@ The backend (`src/`) and the wasm modules (`wasm2/`) are in **Blood**, a new lan
 | `src/desk.blood` | The shared state: jobs, cards, events. One lock guards it. |
 | `src/worker.blood`, `shift.blood` | The queue, and one period of work on a job |
 | `src/stage_*.blood`, `watch.blood` | The stages: read, setup, work, check, review, ship, watch |
+| `src/follow.blood` | Follows the PR of a job that is done: a merge, a close or a new comment |
 | `src/job.blood` | `Job` and `Card` go to the UI. `Rec` is the complete record on disk. |
 | `src/model.blood`, `prompt.blood`, `tools.blood` | The model calls, the prompts and the tools of the agent |
 | `src/box.blood`, `box/` | The containers and their image |

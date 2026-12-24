@@ -43,15 +43,15 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
 
 priv fn to_review(mut s: Shift) needs { Desk, std.sys.Fs } {
     s.pass(if s.rec.checks.is_empty() { "There are no checks" } else { "The checks pass" })
-    if s.rec.head() != "" {
-        // The PR is open. The review was before its first push.
+    if s.rec.head() != "" && !s.rec.note_round {
+        // The PR is open, and the CI failed. The review was before the first push.
         s.enter(SHIP, "Pushes the repair")
         return
     }
     if s.cfg.review_mode == REVIEW_OFF || (s.cfg.review_mode == REVIEW_TOOLS && s.rec.reviews > 0) {
         // The agent had its answer to the review.
         note_ignored(mut s)
-        s.enter(SHIP, "Opens the pull request")
+        s.enter(SHIP, s.ship_text())
         return
     }
     s.enter(REVIEW, "Reviews the change")

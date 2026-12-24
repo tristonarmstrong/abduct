@@ -23,6 +23,8 @@ pub struct Job {
     pub started_at: Option<u64> = .None
     pub ended_at: Option<u64> = .None
     pub pr_url: Option<str> = .None
+    /// What Abduct saw last on GitHub: `PR_OPEN`, `PR_MERGED` or `PR_CLOSED`. "" if there is no PR.
+    pub pr_state: str = ""
     pub error: Option<str> = .None
 }
 
@@ -42,6 +44,10 @@ pub const CHECK: str = "check"
 pub const REVIEW: str = "review"
 pub const SHIP: str = "ship"
 pub const WATCH: str = "watch"
+
+pub const PR_OPEN: str = "open"
+pub const PR_MERGED: str = "merged"
+pub const PR_CLOSED: str = "closed"
 
 /// True when the job is over.
 pub fn Job.is_over(j: Job) -> bool {
@@ -105,6 +111,12 @@ pub const FOR_DIFF: str = "diff"
 pub const FOR_CHECKS: str = "checks"
 pub const FOR_INSTALL: str = "install"
 pub const FOR_CI: str = "ci"
+pub const FOR_NOTES: str = "notes"
+
+/// `Rec.notes`: the model did not read the new comments yet.
+pub const NOTES_NEW: str = "new"
+/// `Rec.notes`: the new comments ask for a change.
+pub const NOTES_FIX: str = "fix"
 
 /// The complete record of a job.
 @derive(std.Json)
@@ -169,6 +181,17 @@ pub struct Rec {
     /// When Abduct saw the first failure after the last push, or 0.
     pub ci_failed_at: u64 = 0
     pub ci_log_tries: u64 = 0
+    /// The comments on the PR that Abduct knows, as GitHub names them.
+    pub heard: Vec<str> = []
+    /// `heard` is complete. A job of an older version first learns which comments are there.
+    pub listens: bool = false
+    /// `NOTES_NEW` or `NOTES_FIX` while comments wait in `notes.txt`, or "".
+    pub notes: str = ""
+    /// The work since the last push comes from a comment.
+    pub note_round: bool = false
+    pub note_rounds: u64 = 0
+    /// The app crashed when it looked at this PR, so it does not follow it.
+    pub lost: bool = false
     /// How many times the app crashed while it worked on this job.
     pub crashes: u64 = 0
 }

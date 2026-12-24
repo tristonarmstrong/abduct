@@ -16,6 +16,12 @@ pub fn stage_read(mut s: Shift) needs { Rig } fails { Halt } {
     try {
         let access = read_access(s.cfg, job.id, job.repo)?
         if access.archived { fail Halt.Failed { why: "The repository ${job.repo} is archived." } }
+        if job.kind == "pr" {
+            // The agent gets these comments with the PR, so they are not new later.
+            let v = gh_json(s.cfg, job.id, ["pr", "view", "${job.number}", "--repo", job.repo.clone(), "--json", NOTE_FIELDS])?
+            s.rec.heard = [n.id.clone() for n in read_notes(s.cfg, job.id, job.repo, "${job.number}", v)?]
+        }
+        s.rec.listens = true
         let task = if job.kind == "pr" { read_pr(s.cfg, job)? } else { read_issue(s.cfg, job, access)? }
         s.rec.job.title = one_line(task.title)
         if !task.is_open { fail Halt.Failed { why: "The ${if job.kind == "pr" { "PR" } else { "issue" }} is not open." } }
