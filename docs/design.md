@@ -44,7 +44,7 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 | Stage | Who | What |
 |---|---|---|
 | `read` | code | `gh` reads the issue or PR, its comments and its links. Code checks: open, not done by another open PR, push access. |
-| `setup` | code | Clean clone. Public submodules. Container from `localhost/abduct-box:<hash of the Containerfile>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
+| `setup` | code | Clean clone. Public submodules. Container from `localhost/abduct-box:<hash of the files in box/>`. Dependency install with network (lockfile detection). Then the network is removed. Checks run once on the base to get a baseline. |
 | `work` | agent | Free tool loop: understand, reproduce, change, test. Ends with `done`, or with `stop` when the job cannot move forward. |
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Abduct runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
@@ -64,7 +64,7 @@ Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`
 3. Abduct runs the script in a clean container with the change. If a view has no good picture, the agent gets the output, 3 tries maximum. Then Abduct runs the same script in a clean container with the old code. There, `SHOT_OLD=1` is set: if the thing after `--wait` does not come, `shot` still takes the picture, because the change often adds that thing. Each run has 2 minutes. The limit of 8 minutes includes all runs except the run with the old code.
 4. The PR gets the section "Screenshots": a table with the columns View, Before and After. A view that the old code does not have says "New". A failure on the old code says "No picture". Views with two equal pictures are not in the table, and one sentence names them.
 
-The box has a headless Chromium and the command `shot URL NAME [options]`, which is a small layer on `playwright-core`. The viewport, the scale (2), the locale, the time zone and reduced motion are fixed, so two pictures of the same view are equal. A script can use the same function with `require("shot")`.
+The box bundles the tool in `box/shot/`, with a headless Chromium and the command `shot URL NAME [options]`, which is a small layer on `playwright-core`. The viewport, the scale (2), the locale, the time zone and reduced motion are fixed, so two pictures of the same view are equal. A script can use the same function with `require("shot")`, also from the work and review agents.
 
 Trust: only `/tmp/shots/<name>.png` leaves the container, and only a normal file that a strict parser accepts: a complete PNG as Chromium writes it, with correct checksums, no text parts, 4000 x 8000 pixels and 5 MB maximum. Abduct gives it a new name: `<round>-<view>-before.png` or `<round>-<view>-after.png`. A caption is one line, and all characters that mean something in Markdown or HTML are escaped. Nothing from this step goes into the patch.
 
@@ -104,6 +104,7 @@ The CI checks use the `check` event with the field `where: "ci"`. Local checks h
 - Models: `deepseek-flash` first. After 2 failed check rounds, `deepseek-v4-pro`.
 - Send `reasoning_content` back on every assistant message, always. Keep the message prefix stable for the cache.
 - Tools: `bash {title, command, timeout_s}` (`title` is a short sentence for the user), `read {path, start, end}`, `edit {path, old, new}` (`old` must match one time; empty `old` creates a file), `ask {question, options[2..4], recommended, why}`, `done {title, summary}`, `stop {why}`. All tools run through `podman exec`, also `read` and `edit`.
+- The box bundles the screenshot tool `shot`. The work and review agents can call `shot URL NAME [options]` through `bash` or use `require("shot")` in node, so they do not build a browser tool of their own. The tool writes `/tmp/shots/NAME.png` and prints the title, text and errors of the page; nobody can see the picture.
 - `stop` ends the job as `stopped` and writes the reason to the log and the job. It does not push or open a pull request. A pull request that is already open stays. The agent uses it when the issue needs no work or when the job cannot move forward.
 - One tool result has 12 KB maximum (head and tail).
 - A turn with no tool call is not success: remind 2 times, then open a card. The same call 3 times: remind. 5 times: open a card.

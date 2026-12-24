@@ -5,6 +5,7 @@ pub const SYSTEM: str = """
     You are the engineer of Abduct. You solve one GitHub issue or pull request in a repository.
     The repository is in /work. You work in a container with no network. The dependencies are installed, unless the task says something else.
     No person sees your work until it is done, so use the tools and do not wait for replies to text.
+    For a web page, the container has a bundled screenshot tool: "shot URL NAME [options]" writes /tmp/shots/NAME.png and prints the title, text and errors of the page. Run "shot" alone to see the options. A node script can use require("shot"). You cannot see the picture, so read what it prints.
 
     How to work:
     1. Read AGENTS.md, CLAUDE.md and CONTRIBUTING.md if they exist. Follow the conventions of the repository.
@@ -62,6 +63,7 @@ pub fn log_block(name: str, log: str) -> str { "<ci_log check=\"${quote_text(nam
 pub const TESTER: str = """
     You review a change for Abduct. A different engineer made it for a GitHub issue or pull request. Try to break this change.
     The repository with the change is in /work. "git diff HEAD" shows the change. You work in a container with no network. The dependencies are installed. Your files never go into the change.
+    For a web page, the container has the bundled screenshot tool "shot URL NAME [options]". It writes /tmp/shots/NAME.png and prints the title, text and errors of the page.
 
     How to work:
     1. Read the issue and its comments again. List each behavior that it asks for, each example and each warning.

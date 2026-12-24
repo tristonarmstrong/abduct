@@ -1,0 +1,7 @@
+namespace abduct
+
+test "the agents know the bundled screenshot tool" {
+    assert SYSTEM.contains("shot URL NAME")
+    assert TESTER.contains("shot URL NAME")
+    assert SHOOTER.contains("shot URL NAME")
+}
