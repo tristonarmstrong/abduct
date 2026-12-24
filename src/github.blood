@@ -241,6 +241,12 @@ pub fn comment_pr(cfg: Config, job: Job, files: [str]) needs { Rig } fails { Hal
     if !r.ok() { fail GhError { why: r.trouble() } }
 }
 
+/// Moves a draft PR out of draft mode, so that CI runs.
+pub fn ready_pr(cfg: Config, job: str, url: str) needs { Rig } fails { Halt, GhError } {
+    let r = gh(cfg, job, ["pr", "ready", url.clone()])?
+    if !r.ok() { fail GhError { why: r.trouble() } }
+}
+
 /// The text of Abduct on GitHub: the description of its PR, or its comment on a PR of a person. The
 /// result is "" if the text does not have the section `mark`.
 pub fn read_text(cfg: Config, job: Job, url: str, mark: str) -> str needs { Rig } fails { Halt, GhError } {

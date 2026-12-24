@@ -103,13 +103,14 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     let _ = take_answer(mut s.rec, FOR_ACCESS)
     take_shots(mut s)?
     let job = s.rec.job.clone()
+    let opened = job.pr_url is .None
     commit(mut s)?
     s.now("Pushes the branch")
     try { push(mut s)? } catch {
         GhError { why } => ask_github(mut s, "Abduct cannot push the branch", "The change is ready. The branch is ${s.rec.branch}.", why)?
         _ => ?
     }
-    if job.pr_url is .None {
+    if opened {
         s.now("Opens the pull request")
         s.rec.job.pr_url = .Some(publish(mut s, job)?)
         s.save()
@@ -121,8 +122,27 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     s.rec.pushed.push(commit_now)
     s.rec.commit = ""
     s.put("pushed.diff", s.patch())?
+    if !s.rec.pr_ready && job.kind == "issue" { open_for_review(mut s)? }
     s.pass("")
     start_watch(mut s)?
+}
+
+/// Moves a draft PR out of draft mode, so that CI runs. An already-ready PR stays as it is.
+/// If GitHub fails, the watcher tries again.
+priv fn open_for_review(mut s: Shift) needs { Rig } fails { Halt } {
+    let url = s.rec.job.pr_url.clone().unwrap_or("")
+    if url == "" { return }
+    try {
+        let v = gh_json(s.cfg, s.id(), ["pr", "view", url.clone(), "--json", "isDraft"])?
+        if v.get_view("isDraft") is .Some(f) {
+            if f.as_bool() ?? false { ready_pr(s.cfg, s.id(), url)? }
+            s.rec.pr_ready = true
+            s.save()
+        }
+    } catch {
+        GhError { .. } => tell_note(s.id(), "Abduct cannot move the pull request out of draft mode yet. It tries again.")
+        _ => ?
+    }
 }
 
 /// Opens the PR, or adds the comment to an existing PR. Gives its URL.

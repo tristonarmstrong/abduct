@@ -129,10 +129,15 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
     }
     let cfg = Desk.config()
     let url = r.job.pr_url.clone().unwrap_or("")
-    let v = gh_json(cfg, "", ["pr", "view", url, "--json", "state,headRefOid,baseRefOid,statusCheckRollup"])?
+    let v = gh_json(cfg, "", ["pr", "view", url.clone(), "--json", "state,headRefOid,baseRefOid,statusCheckRollup,isDraft"])?
     let state = str_at(v, "state")
     if state == "MERGED" { fail Halt.Over { note: "The pull request is merged" } }
     if state == "CLOSED" { fail Halt.Over { note: "A person closed the pull request" } }
+    if !r.pr_ready {
+        if needs_ready(r, v) { ready_pr(cfg, r.job.id, url)? }
+        r.pr_ready = true
+        Desk.save(r)
+    }
     let head = str_at(v, "headRefOid")
     if head == "" { fail GhError { why: "GitHub gave no commit." } }
     let checks: Vec<CiCheck> = []
@@ -173,6 +178,13 @@ priv fn look(mut r: Rec, mut t: Timer) needs { Rig } fails { Halt, GhError } {
         if !(c.state is .Pending) { ready += 1 }
     }
     say_now(mut r, if total == 0 { "Waits for the CI checks" } else { "CI runs: $ready of $total checks are complete" })
+}
+
+/// True if the watch must move the PR out of draft mode before it reads the checks. CI runs only
+/// after the PR leaves draft mode. A PR that Abduct opened always starts as a draft.
+priv fn needs_ready(r: Rec, v: std.json.Value) -> bool {
+    if r.pr_ready { return false }
+    if v.get_view("isDraft") is .Some(f) { f.as_bool() ?? false } else { r.job.kind == "issue" }
 }
 
 priv fn pass_note(checks: [CiCheck]) -> str {

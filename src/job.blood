@@ -121,6 +121,8 @@ pub struct Rec {
     pub push_repo: str = ""
     pub branch: str = ""
     pub commit: str = ""
+    /// Abduct moved the PR out of draft mode, so that CI runs.
+    pub pr_ready: bool = false
     pub installs: Vec<Step> = []
     pub checks: Vec<Step> = []
     /// Checks that fail on the base too.

@@ -74,6 +74,16 @@ def ci_round(sha):
     return min(n, len(rounds) - 1), rounds
 
 
+def draft(number):
+    """The PRs that Abduct created are drafts until `gh pr ready`. A test can mark an existing PR as a draft."""
+    if os.path.exists(f"{root}/ready-{number}"):
+        return False
+    if number >= 99:
+        return True
+    value = data.get("draft", False)
+    return bool(value.get(str(number), False)) if isinstance(value, dict) else bool(value)
+
+
 def watched():
     """The PR with its head and its checks."""
     number = int(args[2].split("/")[-1])
@@ -93,7 +103,7 @@ def watched():
         checks.append({"__typename": "CheckRun", "name": c["name"], "workflowName": "CI", "status": status, "conclusion": c.get("conclusion", ""),
                        "startedAt": "2026-12-23T01:00:00Z", "completedAt": "2026-12-23T01:00:05Z",
                        "detailsUrl": f"https://github.com/acme/calc/actions/runs/5/job/{n * 100 + i + 1}"})
-    return {"state": data.get("pr_state", "OPEN"), "headRefOid": head, "baseRefOid": git("rev-parse", "main"), "statusCheckRollup": checks}
+    return {"state": data.get("pr_state", "OPEN"), "headRefOid": head, "baseRefOid": git("rev-parse", "main"), "isDraft": draft(number), "statusCheckRollup": checks}
 
 
 if what == ["auth", "status"]:
@@ -102,6 +112,8 @@ elif what == ["repo", "view"]:
     print(json.dumps({"viewerPermission": data.get("permission", "WRITE"), "isArchived": False, "defaultBranchRef": {"name": "main"}}))
 elif what == ["pr", "view"] and "statusCheckRollup" in flag("--json"):
     print(json.dumps(watched()))
+elif what == ["pr", "view"] and flag("--json") == "isDraft":
+    print(json.dumps({"isDraft": draft(int(args[2].split("/")[-1]))}))
 elif what == ["pr", "view"] and flag("--json") == "body":
     print(json.dumps({"body": live(args[2])}))
 elif what == ["pr", "view"] and flag("--json") == "comments":
@@ -121,6 +133,10 @@ elif what == ["pr", "create"]:
     print("Warning: 1 uncommitted change")
     print(f"https://github.com/acme/calc/pull/{98 + len(created())}")
     sys.exit("could not upload one picture" if bad else 0)
+elif what == ["pr", "ready"]:
+    number = int(args[2].split("/")[-1])
+    open(f"{root}/ready-{number}", "w").write("")
+    print(f"Pull request #{number} is marked as \"ready for review\"")
 elif what in (["pr", "comment"], ["pr", "edit"]):
     bad = record()
     print("https://github.com/acme/calc/pull/8#issuecomment-1")

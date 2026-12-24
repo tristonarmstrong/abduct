@@ -49,7 +49,7 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 | `check` | code | New clean container, base plus patch. Runs the checks. Applies the diff rules. A failure goes back to `work` with the output, 3 rounds maximum. |
 | `review` | agent, new context | Tries to break the change in a clean container with no network. Each problem needs a command that shows it. Abduct runs the command itself. Limits: 40 turns, 10 minutes, 0.15 USD. Problems go back to `work` one time, and the next `check` goes directly to `ship`. |
 | `ship` | code | Takes screenshots of the changed views. See "Screenshots". Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
-| `watch` | code | Follows the CI of the PR. See "Watch". |
+| `watch` | code | Moves the PR out of draft mode so that CI runs, then follows the CI. See "Watch". |
 
 Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
 
@@ -87,6 +87,7 @@ The box has the PHP extensions that common Laravel applications need.
 
 After `ship`, the job has the status `watching` and the stage `watch`. A job that watches does not block the queue.
 
+- At the start, Abduct moves a draft PR out of draft mode with `gh pr ready`, so that CI runs. A PR that is already ready stays as it is.
 - Abduct reads the checks of the PR head commit every 30 seconds with `gh`.
 - No checks after 3 minutes: the job is `done`.
 - All checks pass (or are skipped or neutral): the job is `done`.

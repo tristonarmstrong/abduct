@@ -1,0 +1,12 @@
+namespace abduct
+
+test "a draft PR leaves draft mode one time, and an older GitHub answer counts for an issue" {
+    let draft = std.json.Value.parse("{\"isDraft\":true}")?
+    let open = std.json.Value.parse("{\"isDraft\":false}")?
+    let older = std.json.Value.parse("{}")?
+    let issue = Rec { job: Job { id: "j1", kind: "issue", repo: "a/b", number: 1, title: "t", url: "u", created_at: 0 } }
+    let pr = Rec { job: Job { id: "j2", kind: "pr", repo: "a/b", number: 1, title: "t", url: "u", created_at: 0 } }
+    assert needs_ready(issue, draft) && !needs_ready(issue, open) && needs_ready(issue, older)
+    assert needs_ready(pr, draft) && !needs_ready(pr, open) && !needs_ready(pr, older)
+    assert !needs_ready(Rec { pr_ready: true, ..issue }, draft)
+}
