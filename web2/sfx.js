@@ -107,13 +107,13 @@ function loop(kind) {
   }
   return (loops[kind] = l);
 }
-// The stage calls this on each frame: beam 0..1, speed 0..1, place x, and if the UFO is awake.
-export function engine(beam, speed, x, awake) {
+// The stage calls this on each frame: beam 0..1, speed 0..1, place x, if the user is here, if the UFO sleeps, and if the beam is only its soft light.
+export function engine(light, speed, x, here, asleep = false, soft = false) {
   if (!ctx) return;
-  const t = ctx.currentTime, tone = hum.level(awake, t), humOn = tone > 0;
-  if (resting && (beam > .02 || humOn) && !muted && !document.hidden) { resting = false; used = performance.now(); ctx.resume().catch(() => {}); }
+  const t = ctx.currentTime, { beam, hum: tone } = hum.loops(light, here, asleep, soft, t), heard = beam > .02 || tone > 0;
+  if (resting && heard && !muted && !document.hidden) { resting = false; used = performance.now(); ctx.resume().catch(() => {}); }
   if (ctx.state !== "running") return;
-  if ((humOn || beam > .02) && !muted && !document.hidden) used = performance.now();
+  if (heard && !muted && !document.hidden) used = performance.now();
   if (t - humT < .05 && t >= humT) return;
   humT = t;
   const quiet = muted || document.hidden;
@@ -124,7 +124,7 @@ export function engine(beam, speed, x, awake) {
     put("v", l.gain.gain, v, v ? .0008 : 0, .12); if (v) { put("r", l.rate, l.base * rate, .004 * l.base, .1); if (l.pan.pan) put("p", l.pan.pan, side(x), .02, .08); }
   };
   set(BEAM, beam * GAIN[BEAM], .94 + speed * .22);
-  set(HUM, awake ? GAIN[HUM] * (1 + speed * 1.6) * tone : 0, .92 + speed * .42);
+  set(HUM, GAIN[HUM] * (1 + speed * 1.6) * tone, .92 + speed * .42);
 }
 document.addEventListener("visibilitychange", () => {
   if (!ctx) return;

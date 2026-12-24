@@ -39,7 +39,7 @@ On a narrow window the lab stands at level 1 too, and at level 2 only the button
 
 The past does not move and makes no sound: a page that opens, or connects again, jumps to the present state. With reduced motion the goo does not travel.
 
-The hum of the UFO fades in when it wakes, holds for a few seconds, and then fades out. It is not a constant drone.
+The hum of the UFO, and the sound of its soft light over a pod or a result, fade in when it wakes, hold for a few seconds, and then fade out. They are not a constant drone. They come back only after the UFO sleeps, not after each short pause of the user. The beam that takes a link always sounds.
 
 Files: `stages.js` makes the state of each stage from the events (no page, tests in `dev/stages.test.js`, run `bun test web2/dev`), `log.js` makes steps from the events, `rows.js` draws the steps, `shots.js` draws the screenshots, `job.js` is the page, and `stage.js` paints pods and tubes in its one loop.
 

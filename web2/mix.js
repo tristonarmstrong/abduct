@@ -18,17 +18,24 @@ const SOFT = new Set([TICK, POP, BLUB, SLEEP, WHOOSH]);
 // After a minute with no such sound it is fresh again.
 const TIRED = { [TICK]: [.5, 6, .1], [POP]: [1, 9, .55], [BLUB]: [1, 8, .7], [WHOOSH]: [1, 6, .5], [CHIRP]: [.7, 5, .3] };
 const REST = 40000;
-// The hum of the UFO is a greeting, not a drone: it fades in when the UFO wakes, holds, then fades out.
+// The constant sounds of the UFO are a greeting, not a drone: the hum, and the soft light over a pod or a result.
+// They fade in when the UFO wakes, hold, then fade out. Only sleep makes them fresh again, a short pause of the user does not.
 // Hold and fade are in seconds of audio time.
 export const HUM_HOLD = 8, HUM_FADE = 4;
 export class Hum {
   constructor() { this.at = null; }
-  // 0..1 for the target gain, from audio time in seconds. `awake` false resets it for the next wake.
-  level(awake, t) {
-    if (!awake) { this.at = null; return 0; }
+  // 0..1: how much of the greeting is left.
+  level(asleep, t) {
+    if (asleep) { this.at = null; return 0; }
     if (this.at === null) this.at = t;
     const age = Math.max(0, t - this.at);
     return age <= HUM_HOLD ? 1 : Math.max(0, 1 - (age - HUM_HOLD) / HUM_FADE);
+  }
+  // The levels of the two loops. `here`: the user is here, else the hum is silent. `soft`: the beam is only the soft light.
+  // The beam that takes a link always sounds.
+  loops(beam, here, asleep, soft, t) {
+    const left = this.level(asleep, t);
+    return { beam: soft ? beam * left : beam, hum: here ? left : 0 };
   }
 }
 

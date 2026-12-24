@@ -394,7 +394,7 @@ function frame(dt, c) {
   if (thing && thing.fade > .01) paint.item(thing);
   paint.ufo(u);
   paint.end(); if (!seen) { seen = true; document.documentElement.setAttribute("data-stage", paint.kind); }
-  engine(ufo.scan ? ufo.beam * .4 : ufo.beam, ufo.speed, ufo.x, !slowly && !ufo.asleep && !c && shown > .5);
+  engine(ufo.scan ? ufo.beam * .4 : ufo.beam, ufo.speed, ufo.x, !slowly && !c && shown > .5, ufo.asleep, !!ufo.scan);
 }
 let drift = 0, near_dust = .9;
 
