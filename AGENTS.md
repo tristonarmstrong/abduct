@@ -24,6 +24,7 @@ The backend (`src/`) and the wasm modules (`wasm2/`) are in **Blood**, a new lan
 | UI, sound, animation, `wasm2/` | `docs/design-v2.md` |
 | Colors, type, brand | `docs/klectr-design.md` |
 | Prompts, model settings | `docs/model.md` and `bench/README.md` |
+| Speed of a job, checks, CI repair | `docs/job-time.md` |
 | A problem that the user found | `ISSUES.md` |
 
 `docs/design.md` and `docs/design-v2.md` are contracts. If you change the behavior, change the contract first.
