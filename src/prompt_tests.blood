@@ -1,0 +1,6 @@
+namespace abduct
+
+test "the agent is told not to use magic numbers" {
+    assert SYSTEM.contains("magic numbers")
+    assert SYSTEM.contains("named constant")
+}
