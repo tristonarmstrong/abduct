@@ -5,7 +5,7 @@ import { play, preview, POP, BLUB, PASS, TAKE, CHIRP } from "../sfx.js";
 const CUES = [
   ["call", 4, "A question opens. He needs you."], ["done", 5, "The pull request is ready."], ["take", 1, "The UFO takes your link."], ["pass", 3, "A stage passes, or the pull request opens."], ["fail", 6, "A stage or a job fails, or a link is bad."],
   ["chirp", 8, "He says something: you touch him, or he laughs.", ["curious", "happy", "surprised", "grumpy", "giggle", "hum", "question", "yawn"]], ["whoosh", 9, "The UFO flies far."], ["press", 7, "You press a button."], ["pop", 2, "The agent starts a tool."], ["blub", 10, "The goo moves."], ["tick", 0, "The pointer comes to a button."], ["sleep", 11, "He sleeps and breathes."],
-  ["beam", 12, "The tractor beam, a loop."], ["hum", 13, "The UFO hovers, a loop. You almost do not hear it."],
+  ["beam", 12, "The tractor beam, a loop."], ["hum", 13, "The UFO hovers, a loop. It fades in, then out. You almost do not hear it."],
 ];
 const MARKS = ["good", "too loud", "annoying"], KEY = "abduct-sounds";
 let marks = {}; try { marks = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}

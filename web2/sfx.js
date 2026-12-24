@@ -1,11 +1,11 @@
 // Sound. The cues come from klectr.wasm. A small synth stands in if it is not there.
 import { wasm, wasmReady } from "./wasm.js";
-import { Mixer, GAIN, MASTER, LEVEL } from "./mix.js";
+import { Mixer, Hum, GAIN, MASTER, LEVEL } from "./mix.js";
 
 export const TICK = 0, TAKE = 1, POP = 2, PASS = 3, CALL = 4, DONE = 5, FAIL = 6, PRESS = 7, CHIRP = 8, WHOOSH = 9, BLUB = 10, SLEEP = 11, BEAM = 12, HUM = 13;
 
 let ctx = null, out = null, muted = false, humT = 0, used = 0, resting = false, watch = 0;
-const mixer = new Mixer(), cache = new Map(), loops = {};
+const mixer = new Mixer(), hum = new Hum(), cache = new Map(), loops = {};
 try { muted = localStorage.getItem("abduct-muted") === "1"; } catch {}
 
 // Browsers allow sound only after a gesture.
@@ -110,9 +110,10 @@ function loop(kind) {
 // The stage calls this on each frame: beam 0..1, speed 0..1, place x, and if the UFO is awake.
 export function engine(beam, speed, x, awake) {
   if (!ctx) return;
-  if (resting && beam > .02 && !muted && !document.hidden) { resting = false; used = performance.now(); ctx.resume().catch(() => {}); }
+  const t = ctx.currentTime, tone = hum.level(awake, t), humOn = tone > 0;
+  if (resting && (beam > .02 || humOn) && !muted && !document.hidden) { resting = false; used = performance.now(); ctx.resume().catch(() => {}); }
   if (ctx.state !== "running") return;
-  const t = ctx.currentTime; if ((awake || beam > .02) && !muted && !document.hidden) used = performance.now();
+  if ((humOn || beam > .02) && !muted && !document.hidden) used = performance.now();
   if (t - humT < .05 && t >= humT) return;
   humT = t;
   const quiet = muted || document.hidden;
@@ -123,7 +124,7 @@ export function engine(beam, speed, x, awake) {
     put("v", l.gain.gain, v, v ? .0008 : 0, .12); if (v) { put("r", l.rate, l.base * rate, .004 * l.base, .1); if (l.pan.pan) put("p", l.pan.pan, side(x), .02, .08); }
   };
   set(BEAM, beam * GAIN[BEAM], .94 + speed * .22);
-  set(HUM, awake ? GAIN[HUM] * (1 + speed * 1.6) : 0, .92 + speed * .42);
+  set(HUM, awake ? GAIN[HUM] * (1 + speed * 1.6) * tone : 0, .92 + speed * .42);
 }
 document.addEventListener("visibilitychange", () => {
   if (!ctx) return;

@@ -18,6 +18,19 @@ const SOFT = new Set([TICK, POP, BLUB, SLEEP, WHOOSH]);
 // After a minute with no such sound it is fresh again.
 const TIRED = { [TICK]: [.5, 6, .1], [POP]: [1, 9, .55], [BLUB]: [1, 8, .7], [WHOOSH]: [1, 6, .5], [CHIRP]: [.7, 5, .3] };
 const REST = 40000;
+// The hum of the UFO is a greeting, not a drone: it fades in when the UFO wakes, holds, then fades out.
+// Hold and fade are in seconds of audio time.
+export const HUM_HOLD = 8, HUM_FADE = 4;
+export class Hum {
+  constructor() { this.at = null; }
+  // 0..1 for the target gain, from audio time in seconds. `awake` false resets it for the next wake.
+  level(awake, t) {
+    if (!awake) { this.at = null; return 0; }
+    if (this.at === null) this.at = t;
+    const age = Math.max(0, t - this.at);
+    return age <= HUM_HOLD ? 1 : Math.max(0, 1 - (age - HUM_HOLD) / HUM_FADE);
+  }
+}
 
 export class Mixer {
   constructor(random = Math.random) { this.random = random; this.last = NAMES.map(() => -1e9); this.any = this.big = -1e9; this.heat = NAMES.map(() => 0); this.bags = new Map(); }
