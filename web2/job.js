@@ -122,7 +122,7 @@ export class JobView {
       put(s.now, say); s.now.dataset.size = say.length <= 30 ? "s" : say.length <= 46 ? "m" : "l";
       rise(s.now); put(document.getElementById("say-now"), say);
     }
-    put(s.why, j.status === "failed" ? j.error || "" : ""); s.why.hidden = !s.why.textContent;
+    put(s.why, j.status === "failed" || j.status === "stopped" ? j.error || "" : ""); s.why.hidden = !s.why.textContent;
     put(s.where, L.where); put(s.round, L.round > 1 && !L.done ? `Round ${L.round}` : ""); put(s.cost, j.cost_usd > 0 ? money(j.cost_usd) : ""); put(s.model, (j.model || "").replace(/^deepseek-/, ""));
     const key = j.status + j.pr_url;
     if (s.key !== key) {

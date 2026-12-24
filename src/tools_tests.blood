@@ -46,7 +46,7 @@ test "a command gets a short title" {
 }
 
 test "the tool list is valid JSON" {
-    assert std.json.Value.parse(TOOLS)?.len() == 5
+    assert std.json.Value.parse(TOOLS)?.len() == 6
 }
 
 test "a long title is cut" {

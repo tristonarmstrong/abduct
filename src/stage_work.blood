@@ -1,4 +1,4 @@
-/// Stage `work`: the agent loop. One model answer, then its tool calls, until it calls `done`.
+/// Stage `work`: the agent loop. One model answer, then its tool calls, until it calls `done` or `stop`.
 namespace abduct
 
 /// Turns in a row with no tool call.
@@ -34,7 +34,7 @@ priv fn before_turn(mut s: Shift) needs { Rig } fails { Halt } {
     if s.h.model_spoke_last {
         s.rec.quiet_turns += 1
         if s.rec.quiet_turns > MAX_QUIET { ask_stuck(mut s, "The agent stopped, but it did not say that the work is complete.")? }
-        s.h.add(user_message("You did not call a tool. Continue the work with the tools. Call done when the work is complete, or ask when you need a decision."))?
+        s.h.add(user_message("You did not call a tool. Continue the work with the tools. Call done when the work is complete, ask when you need a decision, or stop when the job cannot move forward."))?
     }
 }
 
@@ -70,6 +70,7 @@ priv fn do_call(mut s: Shift, call: Call) needs { Rig } fails { Halt } {
         .Read { path, start, end } => do_read(mut s, call, path, start, end)?
         .Edit { path, old, new } => do_edit(mut s, call, path, old, new)?
         .Ask { question, options, recommended, why } => do_ask(mut s, call, question, options, recommended, why)?
+        .Stop { why } => do_stop(mut s, call, why)?
         .Done { title, summary } => {
             // The other calls of the same turn must run before the check.
             if s.h.pending.len() > 1 {
@@ -82,6 +83,20 @@ priv fn do_call(mut s: Shift, call: Call) needs { Rig } fails { Halt } {
             s.enter(CHECK, "Checks the change")
         }
     }
+}
+
+priv fn do_stop(mut s: Shift, call: Call, why: str) needs { Rig } fails { Halt } {
+    // The other calls of the same turn must run before the job stops.
+    if s.h.pending.len() > 1 {
+        s.finish_call(call, "Error: stop must be the last call. Look at the results of your other calls. Then call stop again.")?
+        return
+    }
+    let id = s.id()
+    s.now("Stops the job")
+    tell_tool(id, call.id, "stop", "Stops the job", why)
+    tell_end(id, call.id, true, 0, why)
+    s.finish_call(call, "Stopped: $why")?
+    fail Halt.StoppedByAgent { why: why.clone() }
 }
 
 /// Gives a result to the model.

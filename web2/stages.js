@@ -93,7 +93,7 @@ export function sentenceOf(job, lab) {
     // After a watch, `now` says how it ended.
     case "done": return job.stage === "watch" && job.now ? now : "The pull request is ready.";
     case "failed": return "This did not work.";
-    case "stopped": return "You stopped this job.";
+    case "stopped": return job.error ? "The agent stopped this job." : "You stopped this job.";
     default: return now;
   }
 }

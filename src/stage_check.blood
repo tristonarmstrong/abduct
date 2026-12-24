@@ -31,7 +31,7 @@ pub fn stage_check(mut s: Shift) needs { Rig } fails { Halt } {
         _ => ?
     }
     if files.is_empty() {
-        s.back_to_work("There is no change", "Error: you changed no files. If the issue needs no change, use ask and explain why.")?
+        s.back_to_work("There is no change", "Error: you changed no files. If the issue needs no change, use stop and explain why.")?
         return
     }
     if s.rec.head() != "" && s.patch() == s.bytes("pushed.diff") { ask_same(mut s)? }
