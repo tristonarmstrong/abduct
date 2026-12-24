@@ -99,13 +99,13 @@ export function sentenceOf(job, lab) {
 }
 
 // ---- the story of the goo. It sleeps, wakes, grows antennae stage by stage, and hatches when the pull request is ready.
-// eyes: how it looks at the world. Weights from 0 to 1, so one mood can change into the next.
-//   open, happy, cross, shut: the eyes. wide: it looks at the user and asks. blue: the light of the UFO.
-//   hatch: the glass is open and it stands out. broken: the glass is broken. ice: the goo is frozen.
-const CALM = { open: 0, happy: 0, cross: 0, shut: 0, wide: 0, blue: 0, hatch: 0, broken: 0, ice: 0 };
+// It has no face. Its size, its color, its glass and its antennae say how it is. Weights, so one state can change into the next.
+//   blue: the light of the UFO. hatch: the glass is open and it stands out. broken: the glass is broken. ice: the goo is frozen.
+//   droop: 0 the antennae stand, 1 they hang, less than 0 they stretch up.
+const CALM = { blue: 0, hatch: 0, broken: 0, ice: 0, droop: 0 };
 const STORY = {
-  queued: { shut: 1 }, again: { shut: 1 }, working: { open: 1 }, watching: { open: 1, blue: 1 }, waiting: { open: 1, wide: 1 },
-  done: { happy: 1, hatch: 1 }, failed: { cross: 1, broken: 1 }, stopped: { shut: 1, ice: 1 },
+  queued: {}, again: { droop: .6 }, working: {}, watching: { blue: 1 }, waiting: { droop: -.45 },
+  done: { hatch: 1 }, failed: { broken: 1, droop: 1 }, stopped: { ice: 1, droop: .7 },
 };
 export const TRAITS = Object.keys(CALM);
 // null: only goo, no creature. That is an empty pod, or a stage that the job left.

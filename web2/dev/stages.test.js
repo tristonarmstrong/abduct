@@ -110,10 +110,9 @@ describe("the screenshots", () => {
 });
 
 describe("the story of the goo", () => {
-  const states = ["queued", "working", "watching", "waiting", "done", "failed", "stopped"];
-  test("each state of a job looks different", () => expect(new Set(states.map((s) => JSON.stringify(storyOf(s)))).size).toBe(states.length));
-  test("the eyes have one shape at a time", () => { for (const s of states) { const m = storyOf(s); expect(m.open + m.happy + m.cross + m.shut).toBe(1); } });
-  test("a stage that the job left has no face", () => { for (const s of ["past", "later", "other"]) expect(storyOf(s)).toBe(null); });
+  test("each end of a job looks different", () => expect(new Set(["done", "failed", "stopped", "working"].map((s) => JSON.stringify(storyOf(s)))).size).toBe(4));
+  test("the antennae hang when a job did not end well, and stretch up for a question", () => { for (const s of ["failed", "stopped"]) expect(storyOf(s).droop).toBeGreaterThan(.5); expect(storyOf("waiting").droop).toBeLessThan(0); });
+  test("a stage that the job left is only goo", () => { for (const s of ["past", "later", "other"]) expect(storyOf(s)).toBe(null); });
   test("the antennae grow from stage to stage and are complete at the end", () => {
     const g = STAGES.map((stage) => grownOf({ status: "working", stage }));
     expect(g[0]).toBe(0); expect(g[1]).toBe(0); for (let i = 2; i < g.length; i++) expect(g[i]).toBeGreaterThan(g[i - 1]);

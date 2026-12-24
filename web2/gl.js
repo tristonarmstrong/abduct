@@ -132,9 +132,8 @@ void main(){
   gl_FragColor = vec4((c * a + vec3(.75, .93, 1.) * core * sm(0., .05, v) * sm(1., .7, v)) * power, 0.);
 }`,
   goo: NOISE + SMOOTH + `varying vec2 p; uniform vec4 balls[32]; uniform float px, time, dim, alarm, need, glass, hot, lampOn, bare; uniform vec2 lamp;
-uniform vec4 face, eyes; uniform vec2 gaze, roots; uniform float lid, wide, blue, hatch, broken, ice, grown, sway;
+uniform vec2 head, roots; uniform float droop, blue, hatch, broken, ice, grown, sway;
 float box(vec2 q){ q -= vec2(.5, .5); float r = q.y < 0. ? .46 : .17; vec2 d = abs(q) - vec2(.485, .485) + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
-float ink(float d){ return clamp(-d * face.z / px + .5, 0., 1.); }
 // The edge of the open glass: a smooth lip after it hatched, teeth when it is broken. Above it there is no glass.
 float tri(float x){ return abs(fract(x) - .5) * 2.; }
 float rimAt(float x){ return mix(-1., .60 + .030 * sqrt(max(0., 1. - pow((x - .5) / .485, 2.))), hatch) + broken * (1.12 + .40 * sm(.12, .80, x) + .12 * tri(x * 3.7 + .1) + .05 * tri(x * 9.3)); }
@@ -166,32 +165,17 @@ void main(){
   float spec = pow(max(0., dot(n, normalize(vec3(-.42, -.62, .66)))), 46.), soft = pow(max(0., dot(n, normalize(vec3(-.3, -.75, .6)))), 7.);
   c += vec3(.95, 1., .97) * spec * .85 + bright * soft * .20;
   float near = exp(-dot(p - lamp, p - lamp) * 14.) * lampOn; c += bright * near * .28;
-  // The antennae: they start at the skin of the goo and grow with the job.
+  // The antennae: they start at the skin of the goo, grow with the job, and stand or hang.
   float ant = 0.; vec3 antC = vec3(0.);
   if (grown > .02) for (int i = 0; i < 2; i++) {
-    float sd = i == 0 ? -1. : 1., len_ = face.z * (.35 + 1.35 * grown), y0 = (i == 0 ? roots.x : roots.y) + face.z * .5, room_ = y0 - face.z * .5 - .10; len_ = mix(min(len_, max(.03, room_)), len_, hatch); float t = clamp((y0 - p.y) / (len_ + face.z * .5), 0., 1.);
-    float lean = sd * face.z * (.42 + .72 * t * t) + sway * face.z * .10 * t * t; vec2 tip = vec2(face.x + sd * face.z * 1.14 + sway * face.z * .10, y0 - len_ - face.z * .5);
-    float stalk = max(abs(p.x - face.x - lean) * .8 - face.z * mix(.13, .075, t), max(p.y - y0, tip.y - p.y)), bulb = length(p - tip) - face.z * (.13 + .12 * grown), d = min(stalk, bulb);
-    float k = clamp(-d / px + .5, 0., 1.), lit_ = sm(.9, .0, length((p - tip) / face.z + vec2(.08, .10)) / .34);
-    antC = mix(antC, deep * 1.2 + bright * (bulb < stalk ? .55 + .55 * lit_ : .34), k); ant = max(ant, k);
-    glow += 0.; antC += bright * exp(-max(bulb, 0.) / face.z * 5.) * .22 * hatch * (1. - k);
-  }
-  // The face.
-  if (face.w > .01) {
-    vec2 e0 = (p - face.xy) / face.z; float side = e0.x < 0. ? -1. : 1.; vec2 e = e0 - vec2(side * .62, 0.);
-    vec3 dark = vec3(.035, .05, .065); float big = 1. + .16 * wide;
-    vec2 o = e / vec2(.40 * big, .47 * big * lid); float white = ink((length(o) - 1.) * .40 * lid) * eyes.x;
-    c = mix(c, dark, ink((length(e / vec2(.46 * big, .53 * big * lid)) - 1.) * .46 * lid) * eyes.x * face.w * .55);
-    vec2 u = e - gaze * vec2(.13, .15) * lid; vec3 ball = mix(vec3(.96, .97, .93), dark, ink((length(u / vec2(.27, .32)) - 1.) * .27));
-    ball = mix(ball, vec3(1.), ink(length(u - vec2(-.09, -.13)) - .085)); c = mix(c, ball * (.80 + .20 * sm(-.5, .1, e.y)), white * face.w * sm(.08, .30, lid));
-    float arcUp = max(abs(length(e - vec2(0., .20)) - .36) - .085, e.y - .08), arcDn = max(abs(length(e + vec2(0., .24)) - .38) - .075, .02 - e.y);
-    float x_ = min(line(e, vec2(-.25), vec2(.25)), line(e, vec2(-.25, .25), vec2(.25, -.25))) - .09;
-    float m = ink(arcUp) * eyes.y; m = max(m, ink(x_) * eyes.z); m = max(m, ink(arcDn) * eyes.w);
-    // The mouth: a smile, a small "o" for a question, a sad bow.
-    vec2 q = e0 - vec2(0., .50); float smile = max(abs(length(q + vec2(0., .18)) - .30) - .06, .02 - q.y), grin = max(length(q / vec2(.34, .36)) - 1., -q.y) * .34, sad = max(abs(length(q - vec2(0., .34)) - .28) - .06, q.y - .12);
-    m = max(m, ink(smile) * eyes.x * (1. - wide)); m = max(m, ink((length((q - vec2(0., .12)) / vec2(.13, .16)) - 1.) * .13) * wide); m = max(m, ink(grin) * eyes.y); m = max(m, ink(sad) * eyes.z);
-    c = mix(c, dark, m * face.w * .92);
-    c += bright * .10 * eyes.y * face.w * exp(-dot(vec2(abs(e0.x) - 1.12, e0.y - .38), vec2(abs(e0.x) - 1.12, e0.y - .38)) * 22.);
+    float sd = i == 0 ? -1. : 1., z_ = head.y, y0 = i == 0 ? roots.x : roots.y, len_ = z_ * (.35 + 1.35 * grown); len_ = mix(min(len_, max(.03, y0 - .10)), len_, hatch);
+    vec2 A = vec2(head.x + sd * z_ * .45, y0 + z_ * .35), S_ = vec2(sway * z_ * .10, 0.);
+    vec2 C = A + vec2(sd * z_ * mix(.12, .30, droop), -z_ * .35 - len_ * mix(.55, 1.10, droop)), T = A + S_ + vec2(sd * z_ * mix(.68, 1.35, droop), -z_ * .35 - len_ * mix(1., .30, droop));
+    float stalk = 1e3; vec2 q0 = A;
+    for (int k = 1; k <= 7; k++) { float t = float(k) / 7.; vec2 q1 = mix(mix(A, C, t), mix(C, T, t), t); stalk = min(stalk, line(p, q0, q1) - z_ * mix(.13, .075, t)); q0 = q1; }
+    float bulb = length(p - T) - z_ * (.13 + .12 * grown), k = clamp(-min(stalk, bulb) / px + .5, 0., 1.), lit_ = sm(.9, .0, length((p - T) / z_ + vec2(.08, .10)) / .34);
+    antC = mix(antC, deep * 1.2 + bright * (bulb < stalk ? .55 + .55 * lit_ + hot * need * .5 : .34), k); ant = max(ant, k);
+    antC += bright * exp(-max(bulb, 0.) / z_ * 5.) * (.22 * hatch + (.12 + .5 * hot) * need) * (1. - k);
   }
   c *= dim;
   float out_ = exp(-max(0., -dist) * 17.) * (1. - a) * (.22 + .5 * glow + .2 * hot) * dim;
@@ -395,7 +379,7 @@ export async function makePainter(canvas, images) {
     },
     pod(o) {
       const m = .12, side = o.broken > .01 ? .36 : m, up = o.hatch > .01 ? .55 : m;
-      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-side, -up, 1 + side, 1 + m], { face: o.face, eyes: o.eyes, gaze: o.gaze, lid: o.lid, wide: o.wide, blue: o.blue, hatch: o.hatch, broken: o.broken, ice: o.ice, roots: o.roots, grown: o.grown, sway: o.sway, balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
+      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-side, -up, 1 + side, 1 + m], { head: o.head, droop: o.droop, blue: o.blue, hatch: o.hatch, broken: o.broken, ice: o.ice, roots: o.roots, grown: o.grown, sway: o.sway, balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
     },
     // o: m puts the space of the tube on the page, n, d, tops (where the two legs of a way back start), r, goo [from, to], col, live 0..1
     tube(o) {

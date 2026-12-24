@@ -15,19 +15,19 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 
 ## The story of the goo
 
-A job is a small creature that grows in its pod. The status is never a badge on the glass: the body, the face and the glass show it. Each state has its own shape, so it is clear without the color too.
+A job is a small creature that grows in its pod. The status is never a badge on the glass, and the creature has no face: its size, its color, its antennae and its glass tell the story.
 
-| Job | Goo | Face | Glass |
+| Job | Goo | Antennae | Glass |
 |---|---|---|---|
-| queued | small, dim | asleep | closed |
-| working | green, bubbles, larger with each stage | awake, looks around and at the pointer | closed |
-| needs you | violet, pulses | large eyes that look at you, a small "o" | closed |
-| watching | blue, large | looks up at the UFO | closed |
-| done | stands out of the glass | happy | open: it hatched |
-| failed | red, low, a part ran out on the floor | crosses for eyes | broken, with pieces on the floor |
-| stopped | pale blue | asleep | frost |
+| queued | small, dim | none | closed |
+| working | green, bubbles, larger with each stage | grow from the work stage on | closed |
+| needs you | violet, pulses | stretch up, the tips glow | closed |
+| watching | blue, large, in the light of the UFO | long | closed |
+| done | stands out of the glass | complete | open: it hatched |
+| failed | red, low, a part ran out on the floor | hang | broken, with pieces on the floor |
+| stopped | pale blue | hang | frost |
 
-The antennae start to grow in the work stage. They become longer with each stage and are complete when it hatches. In the lab only the pod of the present stage has a face. `storyOf` and `grownOf` in `stages.js` say what a state means, `creature` in `stage.js` finds the head in the goo, and `gl.js` and `flat.js` paint it. The mock scenes `story`, `ends`, `grow` and `change` show all of it.
+In the lab only the pod of the present stage has antennae. `storyOf` and `grownOf` in `stages.js` say what a state means, `creature` in `stage.js` finds the head in the goo, and `gl.js` and `flat.js` paint it. The mock scenes `story`, `ends`, `grow` and `change` show all of it.
 
 ## Job page
 
@@ -43,7 +43,7 @@ The page of a job is a lab. It has three levels, and the technical details are n
 | queued | no goo in the lab | the UFO waits in the sky |
 | working | large, green, bubbles | the UFO parks above it, the alien types |
 | waiting | violet; the lab is small below the card | the alien asks |
-| watching | large, blue, looks up at the UFO | stronger blue light |
+| watching | large, blue | stronger blue light |
 | CI failed, waits in the line | dim red | the UFO waits |
 | done | all pods green and the same size | the UFO holds the pull request in its beam |
 | failed | broken glass, red goo that ran out, with the reason in words | the antennae hang |

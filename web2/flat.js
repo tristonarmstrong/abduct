@@ -14,24 +14,6 @@ export function makeFlat(canvas, images) {
   };
   // The eye openings, traced from the maps.
   const EYE = { l: new Path2D("M380 390C381 360 403 344 425 344 452 345 478 368 491 412 486 421 463 433 436 438 405 445 385 425 380 390Z"), r: new Path2D("M576 340C577 306 607 278 637 278 667 279 690 305 690 330 690 356 672 371 646 380 628 387 605 391 590 388 579 379 575 360 576 340Z") };
-  // The face of the goo, s is its unit. The same moods as in gl.js.
-  const face2d = (x, y, s, o) => {
-    const [open, happy, cross, shut] = o.eyes, arc = (cx, cy, r, a, b) => { g.beginPath(); g.arc(x + cx * s, y + cy * s, r * s, a, b); g.stroke(); };
-    g.strokeStyle = g.fillStyle = "#090d11"; g.lineWidth = s * .16; g.lineCap = "round";
-    for (const e of [-.62, .62]) {
-      if (open > .5) {
-        g.fillStyle = "#f5f7ed"; g.beginPath(); g.ellipse(x + e * s, y, s * .42, s * .49 * o.lid, 0, 0, 7); g.fill(); g.fillStyle = "#090d11";
-        if (o.lid > .4) { const px = x + (e + o.gaze[0] * .13) * s, py = y + o.gaze[1] * .15 * s; g.beginPath(); g.ellipse(px, py, s * .27, s * .32, 0, 0, 7); g.fill(); g.fillStyle = "#fff"; g.beginPath(); g.arc(px - s * .09, py - s * .13, s * .085, 0, 7); g.fill(); }
-      } else if (happy > .5) arc(e, .2, .36, 3.5, 5.9);
-      else if (shut > .5) arc(e, -.24, .38, .75, 2.4);
-      else if (cross > .5) { g.beginPath(); for (const d of [1, -1]) { g.moveTo(x + (e - .25) * s, y - d * .25 * s); g.lineTo(x + (e + .25) * s, y + d * .25 * s); } g.stroke(); }
-    }
-    g.lineWidth = s * .12; g.fillStyle = "#090d11";
-    if (happy > .5) { g.beginPath(); g.arc(x, y + .5 * s, .34 * s, 0, Math.PI); g.fill(); }
-    else if (o.wide > .5) { g.beginPath(); g.ellipse(x, y + .62 * s, .13 * s, .16 * s, 0, 0, 7); g.fill(); }
-    else if (open > .5) arc(0, .32, .3, .75, 2.4);
-    else if (cross > .5) arc(0, .84, .28, 3.9, 5.5);
-  };
   return {
     kind: "2d", lost: false,
     begin(w, h, dpr) { dpr = Math.min(dpr, 1.5); const cw = Math.round(w * dpr), ch = Math.round(h * dpr); if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; } W = w; H = h; D = dpr; flat(); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; },
@@ -55,13 +37,13 @@ export function makeFlat(canvas, images) {
       const edge = o.hatch > .5 ? [[.015, .60], [.985, .60]] : [[.03, .30], [.12, .16], [.22, .24], [.36, .22], [.47, .42], [.62, .46], [.76, .60], [.92, .50], [.985, .58]];
       if (open) { edge.forEach(([a, b], i) => jar[i ? "lineTo" : "moveTo"](x + a * w, y + b * h)); jar.lineTo(x + w * .985, y + h * .82); jar.quadraticCurveTo(x + w * .985, y + h * .985, x + w * .82, y + h * .985); jar.lineTo(x + w * .18, y + h * .985); jar.quadraticCurveTo(x + w * .015, y + h * .985, x + w * .015, y + h * .82); jar.closePath(); } else jar.addPath(whole);
       if (o.grown > .02) for (const i of [0, 1]) {
-        const s = o.face[2], side = i ? 1 : -1, y0 = o.roots[i], long = Math.min(s * (.35 + 1.35 * o.grown), o.hatch > .5 ? 9 : Math.max(.03, y0 - .1)), tx = x + (o.face[0] + side * s * 1.14) * w, ty = y + (y0 - long) * h;
-        g.globalAlpha = o.dim; g.strokeStyle = k[0]; g.fillStyle = k[1]; g.lineWidth = s * .18 * w; g.beginPath(); g.moveTo(x + (o.face[0] + side * s * .45) * w, y + (y0 + .06) * h); g.quadraticCurveTo(x + (o.face[0] + side * s * .6) * w, ty + s * .4 * h, tx, ty); g.stroke(); g.beginPath(); g.arc(tx, ty, s * (.13 + .12 * o.grown) * w, 0, 7); g.fill(); g.globalAlpha = 1;
+        const [mid, s] = o.head, side = i ? 1 : -1, y0 = o.roots[i], long = Math.min(s * (.35 + 1.35 * o.grown), o.hatch > .5 ? 9 : Math.max(.03, y0 - .1)), mix = (a, b) => a + (b - a) * o.droop;
+        const at = (a, b) => [x + (mid + side * s * a) * w, y + (y0 - long * b) * h], [cx, cy] = at(.45 + mix(.12, .30), mix(.55, 1.10)), [tx, ty] = at(.45 + mix(.68, 1.35), mix(1, .30));
+        g.globalAlpha = o.dim; g.strokeStyle = k[0]; g.fillStyle = k[1]; g.lineWidth = s * .18 * w; g.beginPath(); g.moveTo(...at(.45, -.3)); g.quadraticCurveTo(cx, cy, tx, ty); g.stroke(); g.beginPath(); g.arc(tx, ty, s * (.13 + .12 * o.grown) * w, 0, 7); g.fill(); g.globalAlpha = 1;
       }
       g.fillStyle = "rgba(26,26,36,.5)"; g.fill(jar); g.save(); if (!open) g.clip(jar);
       for (const [c, z, a] of [[k[1], 1.0, .9 * o.dim], [k[0], .86, o.dim]]) { g.globalAlpha = a; g.fillStyle = c; for (let i = 0; i < 32; i++) { const b = i * 4; g.beginPath(); g.arc(x + o.balls[b] * w, y + o.balls[b + 1] * h, Math.max(0, o.balls[b + 2] * w * 1.25 * z), 0, 7); g.fill(); } }
       g.globalAlpha = 1; g.restore();
-      if (o.face[3] > .5) face2d(x + o.face[0] * w, y + o.face[1] * h, o.face[2] * w, o);
       if (o.ice > .5) { g.lineWidth = w * .05; g.strokeStyle = "rgba(200,222,240,.55)"; g.save(); g.clip(jar); g.stroke(jar); g.restore(); }
       if (o.broken > .5) { g.fillStyle = k[0]; g.beginPath(); g.ellipse(x + w * 1.03, y + h * .985, w * .28, h * .018, 0, 0, 7); g.fill(); }
       if (o.glass > .02) { g.strokeStyle = `rgba(236,232,223,${.3 * o.glass})`; g.lineWidth = 1; g.stroke(jar); }

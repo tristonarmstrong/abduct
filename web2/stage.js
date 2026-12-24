@@ -71,7 +71,7 @@ const homeOf = () => { const p = spots.ufo.at; return { x: p.x, y: p.y - p.h / 2
 
 const pods = new Map(), free = Array.from({ length: SLOTS }, (_, i) => SLOTS - 1 - i);
 class Pod {
-  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.mood = Object.fromEntries(TRAITS.map((k) => [k, 0])); this.seen = 0; this.grown = 0; this.fx = .5; this.fy = .7; this.fs = .1; this.top = .7; this.roots = [.7, .7]; this.gx = this.gy = 0; this.blink = 2 + Math.random() * 4; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
+  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.mood = Object.fromEntries(TRAITS.map((k) => [k, 0])); this.seen = 0; this.grown = 0; this.fx = .5; this.fs = .1; this.top = .7; this.roots = [.7, .7]; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
 }
 // list: [{id, node, level, heat, state, as}]. Pods that are not in the list shrink and go. `as`: the pod with this name can become it,
 // so the pod of the home page flies into the lab and back.
@@ -431,9 +431,9 @@ function skin(b, x) {
   for (let y = .02; y < .9; y += .025) if (inside(y) && inside(y + .07) && inside(y + .14)) return y;
   return .86;
 }
-// The goo is a creature. This finds its head in the goo, and moves its eyes. storyOf says what its state means.
+// The goo is a creature. This finds its head in the goo. storyOf says what its state means.
 function creature(p, w, st, dt, c, empty) {
-  const story = w && w.face === false ? null : storyOf(st), soft = (v, to, s) => (c ? to : near(v, to, dt, s)), b = p.balls;
+  const story = w && w.alive === false ? null : storyOf(st), soft = (v, to, s) => (c ? to : near(v, to, dt, s)), b = p.balls;
   for (const k of TRAITS) p.mood[k] = soft(p.mood[k], story ? story[k] : 0, k === "ice" ? .9 : .3);
   p.seen = soft(p.seen, story && !empty ? 1 : 0, .3); p.grown = soft(p.grown, story && w ? w.grown || 0 : 0, .8);
   const m = p.mood;
@@ -444,15 +444,10 @@ function creature(p, w, st, dt, c, empty) {
   if (!empty) {
     const fx = p.fx, top = skin(b, fx), deep = Math.max(.12, .9 - top), s = clamp(deep * .30, .10, .165), at_ = Math.max(.1, top); let n = 0, x = 0;
     for (let i = 0; i < b.length; i += 4) { const k = b[i + 2] * clamp(1.2 - Math.abs(b[i + 1] - at_ - .15) / .3); n += k; x += b[i] * k; }
-    p.fx = soft(p.fx, n ? clamp(x / n, .34, .66) : .5, .3); p.top = soft(p.top, top, .3); p.fs = soft(p.fs, s, .3); p.fy = soft(p.fy, top + Math.max(deep * .40, s * 1.15), .3);
+    p.fx = soft(p.fx, n ? clamp(x / n, .34, .66) : .5, .3); p.top = soft(p.top, top, .3); p.fs = soft(p.fs, s, .3);
     p.roots = [-1, 1].map((side, i) => soft(p.roots[i], Math.min(skin(b, p.fx + side * p.fs * .5), p.top + .08), .3));
   }
-  // It looks at the pointer when that is near, up when the UFO is there, and at the user when it asks.
-  const t = p.t * .5, look = m.wide > .5 ? [0, .1] : p.on > .15 ? [clamp((p.lx - p.fx) * 3, -1, 1), clamp((p.ly - p.fy) * 3, -1, 1)] : m.blue > .5 ? [0, -1] : [Math.sin(t) + Math.sin(t * 2.3) * .4, .45].map((v) => clamp(v, -1, 1));
-  p.gx = soft(p.gx, look[0], .14); p.gy = soft(p.gy, look[1], .14);
-  p.blink -= dt; if (p.blink < -.16) p.blink = 2.5 + Math.random() * 4;
-  const lid = p.blink < 0 && !slowly && !c ? Math.abs(p.blink + .08) / .08 : 1;
-  return { face: [p.fx, p.fy, p.fs * (1 + .14 * m.wide), p.seen], eyes: [m.open, m.happy, m.cross, m.shut], gaze: [p.gx, p.gy], lid: Math.max(.06, lid), wide: m.wide, blue: m.blue, hatch: m.hatch, broken: m.broken, ice: m.ice, roots: p.roots, grown: p.grown * p.seen, sway: c ? 0 : Math.sin(p.t * 1.3) * (1 - m.ice) };
+  return { head: [p.fx, p.fs], droop: m.droop, blue: m.blue, hatch: m.hatch, broken: m.broken, ice: m.ice, roots: p.roots, grown: p.grown * p.seen, sway: c ? 0 : Math.sin(p.t * 1.3) * (1 - m.ice) * (1 - m.broken) };
 }
 
 export async function start() {
