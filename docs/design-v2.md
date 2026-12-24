@@ -10,7 +10,7 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 
 - **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the state of the app: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
 - **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it.
-- **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events.
+- **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events. Each tube also has a wax seal for its state: a check for done, a cross for failed, a stop for stopped, a pause for queued, a live dot for working, an orbit for watching, a question mark for waiting. A finished job is also sealed with a bright cap (done), cracked glass (failed) or a dark stopper (stopped). The lab uses the same seal on the tube of the stage that runs, failed or stopped; a failed stage is cracked and a stopped stage has the stopper.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.
 
 ## Job page
@@ -30,8 +30,8 @@ The page of a job is a lab. It has three levels, and the technical details are n
 | watching | large, green, calm | stronger blue light |
 | CI failed, waits in the line | dim red | the UFO waits |
 | done | all pods green and the same size | the UFO holds the pull request in its beam |
-| failed | large, red, with the reason in words | the antennae hang |
-| stopped | dim | the UFO waits |
+| failed | large, red, cracked glass and a cross seal, with the reason in words | the antennae hang |
+| stopped | dim, dark stopper and a stop seal | the UFO waits |
 
 A stage that did not run says "skipped". A stage that found a problem says "sent it back".
 

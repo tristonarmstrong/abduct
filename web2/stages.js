@@ -5,6 +5,11 @@ export const STAGES = ["read", "setup", "work", "check", "review", "ship", "watc
 export const NAMES = { read: "Read", setup: "Set up", work: "Work", check: "Check", review: "Review", ship: "Ship", watch: "Watch" };
 export const nameOf = (stage) => NAMES[stage] || String(stage);
 export const isOver = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
+// The glyph on the tube of a job, and on the tube of the stage that a job is in.
+export const SEAL = { queued: "queue", working: "live", watching: "orbit", waiting: "ask", done: "check", failed: "cross", stopped: "stop" };
+export const STAGE_SEAL = { again: "queue", now: "live", watch: "orbit", ask: "ask", bad: "cross", cut: "stop" };
+export const sealOf = (status) => SEAL[status] || null;
+export const sealOfStage = (state) => STAGE_SEAL[state] || null;
 // These stages can send the work back.
 export const BACK = ["check", "review", "watch"];
 

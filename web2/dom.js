@@ -23,6 +23,16 @@ export function put(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+// The icon in a status seal. `name` is a symbol in index.html, or null for no mark.
+export function mark(node, name) {
+  name = name || "";
+  if (node.dataset.mark === name) return;
+  node.dataset.mark = name; node.replaceChildren();
+  if (!name) return;
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  s.setAttribute("class", "icon"); s.setAttribute("aria-hidden", "true"); u.setAttribute("href", "#i-" + name); s.append(u); node.append(s);
+}
+
 // Only https links to github.com become links.
 export function safeLink(url) {
   try {
