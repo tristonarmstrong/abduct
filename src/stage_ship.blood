@@ -29,7 +29,7 @@ pub fn pr_text(r: Rec) -> str {
         for n in r.review_notes { out.push("- ${quiet(n)}\n") }
     }
     if r.job.kind == "issue" { out.push("\nFixes #${r.job.number}\n") }
-    out.push("\n👽 Made by Abduct. A person must review it before the merge.\n")
+    out.push("\n$SIGNED A person must review it before the merge.\n")
     out
 }
 
@@ -115,6 +115,7 @@ pub fn stage_ship(mut s: Shift) needs { Rig } fails { Halt } {
     if opened {
         s.now("Opens the pull request")
         s.rec.job.pr_url = .Some(publish(mut s, job)?)
+        s.rec.job.pr_state = PR_OPEN
         s.save()
     } else if s.rec.shots.stale {
         s.now("Updates the screenshots")

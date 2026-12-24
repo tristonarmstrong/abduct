@@ -92,7 +92,7 @@ export class JobView {
   pods() {
     const L = this.lab, all = !L.done ? null : { state: "done", level: .62, heat: .1 };
     const LOOK = { later: ["later", 0, 0], skip: ["later", 0, 0], back: ["past", 0, 0], past: ["past", .24, 0], now: ["working", .8, .6], watch: ["watching", .8, .2], ask: ["waiting", .8, .3], again: ["queued", .4, 0], bad: ["failed", .46, .06], cut: ["stopped", .5, 0] };
-    return L.nodes.map((n, i) => { const [state, level, heat] = n.state === "again" && n.stage === "watch" ? ["again", .4, 0] : LOOK[n.state]; return { id: this.podOf(n.stage), as: i === L.at ? this.id : null, node: this.s.cells[i].glass, alive: i === L.at, grown: grownOf(this.job), ...(all && n.state === "past" ? { ...all, level: i === L.at ? .97 : all.level } : { state, level, heat }) }; });
+    return L.nodes.map((n, i) => { const [state, level, heat] = n.state === "again" && n.stage === "watch" && !n.talk ? ["again", .4, 0] : LOOK[n.state]; return { id: this.podOf(n.stage), as: i === L.at ? this.id : null, node: this.s.cells[i].glass, alive: i === L.at, grown: grownOf(this.job), ...(all && n.state === "past" ? { ...all, level: i === L.at ? .97 : all.level } : { state, level, heat }) }; });
   }
   tubes() {
     const L = this.lab;

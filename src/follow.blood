@@ -1,0 +1,203 @@
+/// Follows the open PRs of jobs that are done: a person can merge them, close them, or write a comment.
+/// A new comment puts the job back in the queue, and the worker decides with the model if there is work.
+namespace abduct
+
+/// How many normal looks go between two looks at a PR: 2 minutes on the first day, then 20 minutes.
+priv const PACE_NEW: u64 = 4
+priv const PACE_OLD: u64 = 40
+priv const DAY_MS: u64 = 86_400_000
+/// The time between two looks doubles after each problem with GitHub, up to 16 times the normal time.
+priv const MAX_FOLLOW_BACKOFF: u64 = 4
+/// How many times comments can start work before Abduct asks the user.
+priv const MAX_NOTE_ROUNDS: u64 = 5
+priv const SORT_TRIES: u64 = 2
+priv const SORT_THINKING: Thinking = Thinking { effort: "high", max_tokens: 16_000 }
+priv const NOTES_FILE: str = "notes.txt"
+
+/// The end of a PR on GitHub.
+@derive(std.Eq, std.Show)
+pub struct PrEnd {
+    pub state: str
+    /// The sentence for the user.
+    pub note: str
+}
+
+/// `state` is the state that `gh` gives. `.None` if the PR is open.
+pub fn end_of(state: str) -> Option<PrEnd> {
+    match state {
+        "MERGED" => .Some(PrEnd { state: PR_MERGED, note: "The pull request is merged" })
+        "CLOSED" => .Some(PrEnd { state: PR_CLOSED, note: "A person closed the pull request" })
+        _ => .None
+    }
+}
+
+/// When Abduct looks at a PR again. It is not saved.
+@derive(Copy)
+priv struct FollowTimer {
+    next: u64 = 0
+    /// Problems with GitHub in a row.
+    fails: u64 = 0
+}
+
+/// Looks at the PRs from time to time. The watcher calls `step` very often.
+pub struct Follower {
+    priv timers: Map<str, FollowTimer> = Map.new()
+    /// When `step` read the list of the jobs, or 0.
+    priv listed: u64 = 0
+}
+
+pub fn Follower.step(mut f: Follower) needs { Rig } {
+    let poll = Desk.config().poll_ms * 1_000_000
+    let now = std.sys.Clock.now()
+    if f.listed != 0 && now < f.listed + poll { return }
+    f.listed = now
+    for rec in Desk.following() {
+        if Desk.is_closing() { return }
+        let id = rec.job.id.clone()
+        let t = f.timers.lookup(id) ?? FollowTimer { next: now + poll }
+        if now >= t.next {
+            let r = rec.clone()
+            note_look(id)
+            try {
+                look_again(mut r)?
+                t.fails = 0
+            } catch {
+                GhError { .. } => t.fails = std.num.min(t.fails + 1, MAX_FOLLOW_BACKOFF)
+                _ => ()
+            }
+            note_look("")
+            let age = now_ms().saturating_sub(r.job.ended_at ?? 0)
+            t.next = std.sys.Clock.now() + ((poll * (if age < DAY_MS { PACE_NEW } else { PACE_OLD })) << t.fails)
+        }
+        f.timers.insert(id, t)
+    }
+}
+
+/// One look at the PR of a job that is done.
+priv fn look_again(mut r: Rec) needs { Rig } fails { Halt, GhError } {
+    let cfg = Desk.config()
+    let url = r.job.pr_url.clone() ?? ""
+    let v = gh_json(cfg, "", ["pr", "view", url.clone(), "--json", "state,headRefOid,$NOTE_FIELDS"])?
+    if end_of(str_at(v, "state")) is .Some(end) {
+        r.job.pr_state = end.state.clone()
+        r.job.now = end.note.clone()
+        r.job.stage = WATCH
+        if Desk.follow_up(r) { tell_note(r.job.id, "${end.note}.") }
+        return
+    }
+    let parts = url.split("/")
+    let all = read_notes(cfg, "", r.job.repo, parts[parts.len() - 1], v)?
+    if !r.listens || r.job.pr_state != PR_OPEN {
+        // A job of an older version. The comments that are there now are old.
+        if !r.listens { r.heard = [n.id.clone() for n in all] }
+        r.listens = true
+        r.job.pr_state = PR_OPEN
+        let _ = Desk.follow_up(r)
+        return
+    }
+    let text = ""
+    for n in all {
+        if !n.member || n.own || is_any(n.id, r.heard) { continue }
+        text.push(n.text)
+        r.heard.push(n.id.clone())
+    }
+    if text == "" { return }
+    if Desk.is_replaced(r.job.id, url) {
+        let _ = Desk.follow_up(r)
+        return
+    }
+    if str_at(v, "headRefOid") != r.head() {
+        r.job.now = "The pull request is open. Another person changed the branch, so Abduct does not work on its comments."
+        if Desk.follow_up(r) { tell_note(r.job.id, r.job.now) }
+        return
+    }
+    write_private("${cfg.job_dir(r.job.id)}/$NOTES_FILE", text) catch { std.sys.IoError { .. } => fail GhError { why: "Abduct cannot write the comments." } }
+    r.notes = NOTES_NEW
+    r.note_round = false
+    r.job.status = QUEUED
+    r.job.stage = WATCH
+    r.job.now = "There is a new comment. The job waits for its turn."
+    r.job.ended_at = .None
+    if Desk.follow_up(r) { tell_stage(r.job.id, WATCH, "start", "") }
+}
+
+/// The answer of the model about new comments.
+@derive(std.Eq, std.Show)
+pub struct Sorted {
+    pub fix: bool
+    pub why: str
+}
+
+/// `.None` if the answer is not valid.
+pub fn Sorted.read(text: str) -> Option<Sorted> {
+    let from = text.find("{") catch { NotFound { .. } => return .None }
+    let to = text.rfind("}") catch { NotFound { .. } => return .None }
+    if to < from { return .None }
+    let v = std.json.Value.parse(text[from..to + 1].clone()) catch { std.json.Bad { .. } => return .None }
+    let .Some(f) = v.get_view("fix") else { return .None }
+    let .Some(fix) = f.as_bool() else { return .None }
+    .Some(Sorted { fix, why: first_part(one_line(str_at(v, "why")), 300) })
+}
+
+/// Reads the new comments. If they ask for a change, the agent gets them.
+pub fn stage_notes(mut s: Shift) needs { Rig } fails { Halt } {
+    let _ = take_answer(mut s.rec, FOR_BALANCE)
+    take_budget(mut s.rec)
+    if take_answer(mut s.rec, FOR_NOTES) is .Some(a) {
+        if a.choice != "again" { s.leave_notes("The pull request is open. You left its new comment as it is.")? }
+        s.rec.note_rounds = 0
+        s.save()
+    }
+    let text = s.get(NOTES_FILE)
+    if s.rec.notes == NOTES_NEW {
+        s.now("Reads the new comment")
+        let got = sort_notes(mut s, text)?
+        if got.why != "" { tell_note(s.id(), "The new comment: ${got.why}") }
+        if !got.fix { s.leave_notes("The pull request is open. The new comment asks for no change.")? }
+        s.rec.notes = NOTES_FIX
+        s.save()
+    }
+    if s.rec.note_rounds >= MAX_NOTE_ROUNDS {
+        ask_user(mut s.rec, Card {
+            kind: "trouble", title: "Abduct changed this pull request ${s.rec.note_rounds} times for comments. Continue?", body: "There is a new comment that asks for a change.", evidence: first_part(text, 4000),
+            options: [option("again", "Continue"), Choice { id: "leave", label: "Leave the PR as it is" }],
+        }, FOR_NOTES)?
+    }
+    // The last round can have changes that were not pushed.
+    let pushed = s.bytes("pushed.diff")
+    if !pushed.is_empty() { s.put("patch.diff", pushed)? }
+    if !s.wake_box()? { return }
+    // The reviewer reads this file too.
+    s.put("task.md", "${s.get("task.md")}\n$text")?
+    s.rec.notes = ""
+    s.rec.note_round = true
+    s.rec.note_rounds += 1
+    s.rec.check_fails = 0
+    s.rec.quiet_turns = 0
+    s.rec.ci_rounds = 0
+    s.rec.reviews = 0
+    s.rec.review_found = []
+    s.reset_review()
+    s.back_to_work("A comment asks for a change", notes_message(text))?
+    s.now("Works on the comment")
+}
+
+/// Asks the model if the comments need work. If it gives no clear answer, they do: a member wrote them.
+priv fn sort_notes(mut s: Shift, text: str) -> Sorted needs { Rig } fails { Halt } {
+    let title = if s.rec.title == "" { s.rec.job.title.clone() } else { s.rec.title.clone() }
+    let lines = [system_message(SORTER), user_message(sort_message(title, s.rec.summary, text))]
+    for _ in 0..SORT_TRIES {
+        let r = ask_model(mut s.rec, FLASH, SORT_THINKING, lines, "", .None)?
+        s.save()
+        if Sorted.read(r.content) is .Some(got) { return got.clone() }
+    }
+    Sorted { fix: true, why: "" }
+}
+
+/// Ends the work on comments. The PR stays as it is, and Abduct continues to follow it.
+pub fn Shift.leave_notes(mut s: Shift, note: str) needs { Desk } fails { Halt } {
+    s.rec.notes = ""
+    s.rec.note_round = false
+    if s.rec.job.stage != WATCH { s.enter(WATCH, note) }
+    fail Halt.Over { note: note.clone() }
+}

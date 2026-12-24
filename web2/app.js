@@ -2,7 +2,7 @@
 import { $, h, put, workLink, outLink, ago, post } from "./dom.js";
 import * as stage from "./stage.js";
 import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, HATCH, BREAK, FREEZE, POP, CHIRP } from "./sfx.js";
-import { isOver, levelOf, grownOf } from "./stages.js";
+import { isOver, levelOf, grownOf, hasComment, doneOf } from "./stages.js";
 import { JobView, prNo } from "./job.js";
 import { bindInbox, setCards, waiting, cardKey } from "./inbox.js";
 import "./feel.js";
@@ -68,6 +68,8 @@ function take(e, quiet) {
       jobs.set(j.id, j);
       if (view.id === j.id) { const way = view.update(j); if (way && !quiet && !document.body.hasAttribute("data-card")) stage.sendGoo(way.from, way.to, way.back); }
       if (!quiet && old && old.status !== j.status) j.status === "watching" ? opened(j, seen) : ended(j, seen);
+      // A person merged the pull request some time after the job was done.
+      else if (!quiet && old && j.pr_state === "merged" && old.pr_state !== "merged") opened(j, seen);
       soon(); break;
     }
     case "stage":
@@ -105,7 +107,8 @@ function opened(j, seen) {
 }
 
 // The job can end while the checks did not end well: a person closed the pull request, or CI still fails. Then there is no party.
-const SO_SO = /closed|\bfail|waits|still runs|cancel|changed the branch/i;
+// The same after a comment that needed no work.
+const SO_SO = /closed|\bfail|waits|still runs|cancel|changed the branch|comment/i;
 function ended(j, seen) {
   // First the sound of the pod, then the alien says what he thinks of it.
   const then = (ms, f) => setTimeout(f, ms), at = { x: podX(j.id) };
@@ -115,12 +118,14 @@ function ended(j, seen) {
     // On the page of the job, the UFO keeps the result in its beam (see `mood`). At home, it brings it.
     const pr = view.id === j.id ? null : (j.pr_url || "").match(/\/pull\/(\d+)/), to = () => { const r = rows.get(j.id); return r && (r.pr.hidden ? r.now : r.pr); };
     // The link is there at once. The UFO only makes a show of it.
-    setTimeout(() => { const n = to(); if (n && pr && n.isConnected) stage.bring("pr", "#" + pr[1], j.repo, n, () => { n.classList.add("landed"); setTimeout(() => n.classList.remove("landed"), 1400); }); }, 700);
+    setTimeout(() => { const n = to(); if (n && pr && n.isConnected) stage.bring(prKind(j), "#" + pr[1], j.repo, n, () => { n.classList.add("landed"); setTimeout(() => n.classList.remove("landed"), 1400); }); }, 700);
   } else if (j.status === "failed") { recent = { mood: "failed", until: Date.now() + 9000 }; play(BREAK, at); then(780, () => play(FAIL, { ...at, loud: .7 })); }
   else if (j.status === "stopped") play(FREEZE, at);
   if (recent) setTimeout(mood, 9100);
 }
 
+// The card of a pull request shows its real state.
+const prKind = (j) => ({ merged: "merged", closed: "closed" })[j.pr_state] || "pr";
 function mood() {
   const j = view.id && jobs.get(view.id), all = [...jobs.values()];
   stage.setMood(waiting() ? "ask" : j ? ({ done: "done", failed: "failed", working: "work", watching: "watch" }[j.status] || "idle")
@@ -130,7 +135,7 @@ function mood() {
   const on = j ? /^(working|watching|waiting)$/.test(j.status) && j : all.filter((x) => x.status === "watching" && rows.has(x.id)).sort((a, b) => a.created_at - b.created_at)[0];
   const card = document.body.hasAttribute("data-card"), prize = j && j.status === "done" && j.pr_url && !card && view.part === "";
   stage.park(on && !card ? podOf(on.id) : null, j && j.status === "working" ? .30 : j ? .62 : .42);
-  prize ? stage.keep("pr", "#" + prNo(j), j.repo, podOf(j.id)) : stage.keep(null);
+  prize ? stage.keep(prKind(j), "#" + prNo(j), j.repo, podOf(j.id)) : stage.keep(null);
 }
 
 function tell(card) {
@@ -191,10 +196,10 @@ function pod(j) {
   return r;
 }
 function fill(r, j, place) {
-  r.node.dataset.status = j.status; r.node.toggleAttribute("data-coming", stage.isComing(j.id));
+  r.node.dataset.status = j.status; r.node.dataset.pr = j.pr_state || ""; r.node.toggleAttribute("data-coming", stage.isComing(j.id));
   put(r.title, j.title); put(r.repo, `${j.repo} #${j.number}`);
   const ci = j.status === "watching" && (j.now || "").match(/(\d+) of (\d+)/);
-  put(r.now, ci ? `CI: ${ci[1]} of ${ci[2]} ready` : j.status === "queued" && j.pr_url ? "CI failed, I fix it next" : j.status === "queued" ? (place > 0 ? `Next after ${place}` : "Next") : { waiting: "Needs you", done: "Pull request is ready", failed: "Did not work", stopped: "Stopped", watching: "I watch its checks" }[j.status] || j.now);
+  put(r.now, ci ? `CI: ${ci[1]} of ${ci[2]} ready` : hasComment(j) ? "New comment" : j.status === "queued" && j.pr_url ? "CI failed, I fix it next" : j.status === "queued" ? (place > 0 ? `Next after ${place}` : "Next") : { waiting: "Needs you", done: doneOf(j), failed: "Did not work", stopped: "Stopped", watching: "I watch its checks" }[j.status] || j.now);
   r.node.title = j.title;
   if (r.url !== j.pr_url) { r.url = j.pr_url; r.pr.replaceChildren(...(j.pr_url ? [outLink(j.pr_url, `PR #${prNo(j)}`)] : [])); r.pr.hidden = !j.pr_url; }
 }
@@ -202,10 +207,10 @@ function fill(r, j, place) {
 function older(list) {
   const box = $("older");
   if (!list.length) { box.replaceChildren(); box.key = ""; return; }
-  const key = showAll + list.map((j) => j.id + j.status).join();
+  const key = showAll + list.map((j) => j.id + j.status + j.pr_state).join();
   if (box.key === key) return; box.key = key;
   box.replaceChildren(h("button.quiet", { type: "button", "aria-expanded": String(showAll), onclick: () => { showAll = !showAll; play(PRESS); paint(); } }, showAll ? "Hide" : `${list.length} more`),
-    ...(showAll ? [h("ul", null, list.slice(0, 300).map((j) => h("li", null, h("a", { href: "#" + j.id }, h("b", null, j.title), h("small", null, `${j.repo} #${j.number}`), h("span", null, { done: "Pull request is ready", failed: "Did not work", stopped: "Stopped", queued: "Waits" }[j.status] || j.now), h("time", null, isOver(j) ? ago(j.ended_at || j.created_at) : ""))))) ] : []));
+    ...(showAll ? [h("ul", null, list.slice(0, 300).map((j) => h("li", null, h("a", { href: "#" + j.id }, h("b", null, j.title), h("small", null, `${j.repo} #${j.number}`), h("span", null, { done: doneOf(j), failed: "Did not work", stopped: "Stopped", queued: "Waits" }[j.status] || j.now), h("time", null, isOver(j) ? ago(j.ended_at || j.created_at) : ""))))) ] : []));
 }
 
 // ---- the link

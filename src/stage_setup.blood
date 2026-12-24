@@ -167,6 +167,13 @@ pub fn rebuild_box(mut s: Shift) needs { Rig } fails { Halt } {
     let cfg = s.cfg.clone()
     s.now("Makes the container again")
     ensure_box_image(cfg, id)?
+    if !(std.sys.Fs.exists(clone_dir(cfg, id)) ?? false) {
+        // The job was done, so `clean_up` removed the clone. The branch of the PR has the base commit in its history.
+        let _ = clone_clean(cfg, id, s.rec.push_repo, s.rec.branch)?
+        if !git(cfg, id, ["cat-file", "-e", "${s.rec.base_sha}^{commit}"])?.ok() {
+            let _ = git_or_fail(cfg, id, ["fetch", "--quiet", "--depth=1", "origin", s.rec.base_sha.clone()], "Abduct cannot get the base commit")?
+        }
+    }
     if !has_image(base_image(cfg, id))? {
         let _ = git_or_fail(cfg, id, ["reset", "--quiet", "--hard", s.rec.base_sha.clone()], "Abduct cannot reset the clone")?
         let _ = git_or_fail(cfg, id, ["clean", "--quiet", "-ffdx"], "Abduct cannot clean the clone")?

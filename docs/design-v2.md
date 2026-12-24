@@ -9,7 +9,7 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 ## Cast
 
 - **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the state of the app: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
-- **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it.
+- **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it. The card of a PR shows what GitHub says: green is open, purple is merged, grey is closed. Never show a merge that did not happen.
 - **Goo.** Glowing alien goo, one pod for each job. The goo is a creature, and its life is the story of the job: see "The story of the goo". The level of the goo shows the stage, and the goo moves with real events.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.
 
@@ -27,7 +27,7 @@ A job is a small creature that grows in its pod. The status is never a badge on 
 | failed | red, low, a part ran out on the floor | hang | broken, with pieces on the floor |
 | stopped | pale blue | hang | frost |
 
-In the lab only the pod of the present stage has antennae. `storyOf` and `grownOf` in `stages.js` say what a state means, `creature` in `stage.js` finds the head in the goo, and `gl.js` and `flat.js` paint it. The mock scenes `story`, `ends`, `grow` and `change` show all of it.
+In the lab only the pod of the present stage has antennae. `storyOf` and `grownOf` in `stages.js` say what a state means, `creature` in `stage.js` finds the head in the goo, and `gl.js` and `flat.js` paint it. The mock scenes `story`, `ends`, `grow` and `change` show all of it. `merged`, `closed`, `comment` and `shelf` show what can happen to the pull request later.
 
 ## Job page
 
@@ -45,6 +45,7 @@ The page of a job is a lab. It has three levels, and the technical details are n
 | waiting | violet; the lab is small below the card | the alien asks |
 | watching | large, blue | stronger blue light |
 | CI failed, waits in the line | dim red | the UFO waits |
+| new comment, waits in the line | dim green | the UFO waits |
 | done | all pods green and the same size | the UFO holds the pull request in its beam |
 | failed | broken glass, red goo that ran out, with the reason in words | the antennae hang |
 | stopped | frozen: frost on the glass, pale goo | the UFO waits |
@@ -52,6 +53,8 @@ The page of a job is a lab. It has three levels, and the technical details are n
 A stage that did not run says "skipped". A stage that found a problem says "sent it back".
 
 On a narrow window the lab stands at level 1 too, and at level 2 only the button "Back to the lab" stays. On a low window the actions go beside the numbers.
+
+A job that is done can start again: a comment asks for a change, and the goo goes from Watch back to Work. When a person merges the pull request, the card turns purple and there is a small party.
 
 The past does not move and makes no sound: a page that opens, or connects again, jumps to the present state. With reduced motion the goo does not travel.
 

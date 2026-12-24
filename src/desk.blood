@@ -48,6 +48,12 @@ pub shareable service Desk {
     fn watching() -> Vec<Rec>
     /// Ids of jobs whose containers must go. Each id comes one time.
     fn take_trash() -> Vec<str>
+    /// Jobs that are done and whose PR can still change.
+    fn following() -> Vec<Rec>
+    /// Stores a job from `following`. It can go back to the queue. False if the job is not done now.
+    fn follow_up(rec: Rec) -> bool
+    /// True if a newer job works on the PR `url`.
+    fn is_replaced(id: str, url: str) -> bool
     /// Ids of jobs that are not over.
     fn open_jobs() -> Vec<str>
 }
@@ -91,6 +97,9 @@ pub layer Desk.Live(config: Config, env_key: str): Desk needs { std.sys.Fs, std.
     fn untitled() -> Vec<Job> { locked_untitled(state) }
     fn watching() -> Vec<Rec> { locked_watching(state) }
     fn take_trash() -> Vec<str> { locked_take_trash(state) }
+    fn following() -> Vec<Rec> { locked_following(state) }
+    fn follow_up(rec: Rec) -> bool { locked_follow_up(state, rec) }
+    fn is_replaced(id: str, url: str) -> bool { locked_is_replaced(state, id, url) }
     fn open_jobs() -> Vec<str> { locked_open_jobs(state) }
 }
 
@@ -117,7 +126,33 @@ priv fn locked_set_title(m: std.sync.Mutex<State>, id: str, title: str) needs { 
 priv fn locked_untitled(m: std.sync.Mutex<State>) -> Vec<Job> { m.with { mut st => [r.job.clone() for r in st.recs if r.job.status == QUEUED && r.job.title == default_title(r.job)] } }
 priv fn locked_watching(m: std.sync.Mutex<State>) -> Vec<Rec> { m.with { mut st => [r.clone() for r in st.recs if r.job.status == WATCHING] } }
 priv fn locked_take_trash(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => std.mem.replace(mut st.trash, []) } }
+priv fn locked_following(m: std.sync.Mutex<State>) -> Vec<Rec> { m.with { mut st => [r.clone() for r in st.recs if is_followed(r) && !is_any(r.job.id, st.trash)] } }
+priv fn locked_follow_up(m: std.sync.Mutex<State>, rec: Rec) -> bool needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } { m.with { mut st => put_followed(mut st, rec.clone()) } }
+priv fn locked_is_replaced(m: std.sync.Mutex<State>, id: str, url: str) -> bool { m.with { mut st => has_newer(st, id, url) } }
 priv fn locked_open_jobs(m: std.sync.Mutex<State>) -> Vec<str> { m.with { mut st => [r.job.id.clone() for r in st.recs if !r.job.is_over()] } }
+
+/// True if Abduct still looks at the PR of this job.
+pub fn is_followed(r: Rec) -> bool {
+    r.job.status == DONE && r.job.pr_url is .Some(_) && r.job.pr_state != PR_MERGED && r.job.pr_state != PR_CLOSED && !r.lost
+}
+
+/// Only this function changes a job that is over.
+priv fn put_followed(mut st: State, move rec: Rec) -> bool needs { std.sys.Fs, std.sys.Clock, http.SseHub, std.sys.Stdio } {
+    let .Some(i) = find(st, rec.job.id) else { return false }
+    if st.recs[i].job.status != DONE { return false }
+    write_rec(st, rec)
+    push_event(mut st, rec.job.id, "job", std.json.encode(JobBody { value: rec.job.clone() }), false)
+    st.recs[i] = move rec
+    true
+}
+
+priv fn has_newer(st: State, id: str, url: str) -> bool {
+    let .Some(from) = find(st, id) else { return false }
+    for i in from + 1..st.recs.len() {
+        if st.recs[i].job.url == url || (st.recs[i].job.pr_url ?? "") == url { return true }
+    }
+    false
+}
 
 priv fn set_closing(mut st: State) { st.closing = true }
 
@@ -161,6 +196,7 @@ priv fn open_state(config: Config, env_key: str) -> std.sync.Mutex<State> needs 
             if rec.shots.state == SHOTS_OPEN { rec.shots.give_up("Abduct crashed when it took them.") } else { rec.crashes += 1 }
             hurt.push(rec.job.id.clone())
         }
+        if config.after_crash && rec.job.status == DONE && rec.job.id == looked { rec.lost = true }
         // `clean_up` removes the clone last, so here it did not end.
         if rec.job.is_over() && std.sys.Fs.exists("${config.job_dir(rec.job.id)}/repo")? { st.trash.push(rec.job.id.clone()) }
         st.recs.push(move rec)

@@ -1,6 +1,6 @@
 // bun test web2/dev
 import { describe, expect, test } from "bun:test";
-import { STAGES, labOf, levelOf, moveOf, noteOf, hearOf, sentenceOf, storyOf, grownOf } from "../stages.js";
+import { doneOf, STAGES, labOf, levelOf, moveOf, noteOf, hearOf, sentenceOf, storyOf, grownOf } from "../stages.js";
 import { Log, actOf, shotList, shotUrl } from "../log.js";
 
 const T = 1000000;
@@ -52,6 +52,14 @@ describe("the lab", () => {
     const b = story(text + " watch! work+"); expect(states(b.lab)).toBe("past past now back back back back");
     expect(b.lab.nodes.map(noteOf).slice(3)).toEqual(["runs again", "runs again", "runs again", "sent it back"]);
     expect(moveOf(a.lab, b.lab)).toEqual({ from: "watch", to: "work", back: true });
+  });
+  test("a comment: the job was done, waits in the line, then works again", () => {
+    const text = TO_CHECK + " check. review+ review. ship+ ship. watch+ watch. watch+", a = story(text, { status: "queued", pr_url: "x", now: "There is a new comment. The job waits for its turn." });
+    expect([noteOf(a.lab.nodes[6]), sentenceOf(a.job, a.lab)]).toEqual(["new comment", "There is a new comment. I read it when the line is free."]);
+    const b = story(text + " watch! work+"); expect([b.lab.at, b.lab.round, moveOf(a.lab, b.lab)]).toEqual([2, 2, { from: "watch", to: "work", back: true }]);
+  });
+  test("only GitHub says that a pull request is merged", () => {
+    expect(["", undefined, "open", "merged", "closed"].map((pr_state) => doneOf({ status: "done", pr_state }))).toEqual(["Pull request is ready", "Pull request is ready", "Pull request is ready", "Merged", "Closed, not merged"]);
   });
   test("the states of the present stage", () => {
     for (const [status, state] of [["waiting", "ask"], ["watching", "watch"], ["failed", "bad"], ["stopped", "cut"]]) expect(story(TO_CHECK, { status, ended_at: T + 9000 }).lab.nodes[3].state).toBe(state);
