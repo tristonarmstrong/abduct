@@ -394,7 +394,7 @@ export async function makePainter(canvas, images) {
       quadOf("beam", [uy, -ux, dx, dy, b.x, b.y], [-wide, 0, wide, 1], { time: b.time, power: b.power, len, mouth: b.mouth, foot: b.foot });
     },
     pod(o) {
-      const m = .12, side = o.broken > .01 ? .36 : m, up = o.hatch > .01 ? .30 : m;
+      const m = .12, side = o.broken > .01 ? .36 : m, up = o.hatch > .01 ? .55 : m;
       quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-side, -up, 1 + side, 1 + m], { face: o.face, eyes: o.eyes, gaze: o.gaze, lid: o.lid, wide: o.wide, blue: o.blue, hatch: o.hatch, broken: o.broken, ice: o.ice, roots: o.roots, grown: o.grown, sway: o.sway, balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
     },
     // o: m puts the space of the tube on the page, n, d, tops (where the two legs of a way back start), r, goo [from, to], col, live 0..1
