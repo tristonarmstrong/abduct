@@ -22,13 +22,13 @@
 
 Abduct is a software factory that runs on your own computer. Give it a link to a GitHub issue or pull request. An AI agent does the work in a sealed container, and Abduct opens a **draft** pull request. You write no code. Abduct asks you only when it needs a decision.
 
-![Home screen with demo data](docs/images/home.webp)
+![Home screen with demo data: each job is a creature in a glass pod](docs/images/home.webp)
 
 ## Features
 
 - 🛸 **One action.** Drop a link or paste it. There is no form.
-- 👀 **Live view.** See each thought, command and change at the moment it happens.
-- 📥 **Inbox.** When Abduct needs you, it shows one card with one question and a recommended answer.
+- 🧪 **The lab.** Each job is a creature that grows in a glass pod. One look shows the stage. A click shows each command and change.
+- 📥 **Inbox.** When Abduct needs you, it shows one card with one question. Most cards have a recommended answer.
 - 🔒 **Sealed work.** The agent has no network, no secrets and no access to your folders.
 - ✅ **Code decides.** Tests, lint and diff rules decide if the work passes. The model does not.
 - 🔍 **Review with proof.** A second agent tries to break the change. Each problem needs a command that shows it.
@@ -38,12 +38,18 @@ Abduct is a software factory that runs on your own computer. Give it a link to a
 - 💾 **Safe restart.** Jobs continue after a restart or a crash.
 - 🚫 **You keep control.** Abduct never merges and never force-pushes.
 
-<details>
-<summary>See the live view of a job</summary>
+<table>
+<tr>
+<td width="50%"><img src="docs/images/job.webp" width="100%" alt="The lab: a job in the check stage, in the second round"><br><b>Follow a job</b><br>The goo goes from stage to stage. If a check fails, it goes back to work.</td>
+<td width="50%"><img src="docs/images/card.webp" width="100%" alt="An inbox card with one question and three answers"><br><b>Answer one question</b><br>Abduct asks only when it needs a decision.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/images/log.webp" width="100%" alt="The steps of the work stage with the commands"><br><b>See the details</b><br>Click a stage to see its commands, changes and output.</td>
+<td width="50%"><img src="docs/images/done.webp" width="100%" alt="A job that is done, with the pull request in the beam of the UFO"><br><b>Read the pull request</b><br>The UFO holds the pull request. The card shows if it is open, merged or closed.</td>
+</tr>
+</table>
 
-![Live view of a job with demo data](docs/images/job.webp)
-
-</details>
+All pictures show demo data.
 
 ## Quick start
 
