@@ -1,7 +1,7 @@
 // Abduct. Keeps the state, draws home, and tells the stage, the job view and the inbox what happened.
 import { $, h, put, workLink, outLink, ago, post } from "./dom.js";
 import * as stage from "./stage.js";
-import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, POP, CHIRP } from "./sfx.js";
+import { play, bindMute, TICK, PRESS, PASS, CALL, DONE, FAIL, HATCH, BREAK, FREEZE, POP, CHIRP } from "./sfx.js";
 import { isOver, levelOf, grownOf } from "./stages.js";
 import { JobView, prNo } from "./job.js";
 import { bindInbox, setCards, waiting, cardKey } from "./inbox.js";
@@ -75,7 +75,11 @@ function take(e, quiet) {
       // The end of the watch is the big moment, and that comes with the job itself.
       if (e.stage === "watch") { if (e.status === "fail") { stage.stir(podOf(e.job), .4, .5, .5, false); if (seen) { stage.alien.jolt(.5); play(CHIRP, { x: stage.alien.x, variant: 5, loud: .8 }); } } break; }
       if (e.status === "pass") { stage.stir(podOf(e.job), .8, .5, .5, false); if (seen && e.stage !== "ship") play(PASS, { x: podX(e.job) }); }
-      else if (e.status === "fail" && seen) { play(FAIL, { loud: .5, x: podX(e.job) }); if (view.id) stage.alien.jolt(.8); }
+      else if (e.status === "fail" && seen) {
+        // If this fault ended the job, the glass breaks, and that sound comes in its place.
+        setTimeout(() => { const j = jobs.get(e.job); if (j && !isOver(j)) play(FAIL, { loud: .5, x: podX(e.job) }); }, 160);
+        if (view.id) stage.alien.jolt(.8);
+      }
       break;
     case "tool": if (!quiet && seen) { stage.alien.press(1); stage.stir(podOf(e.job), .34, undefined, undefined, false); if (view.id) play(POP, { x: stage.alien.x }); } break;
     case "edit": if (!quiet && seen) stage.stir(podOf(e.job), .5); break;
@@ -103,14 +107,17 @@ function opened(j, seen) {
 // The job can end while the checks did not end well: a person closed the pull request, or CI still fails. Then there is no party.
 const SO_SO = /closed|\bfail|waits|still runs|cancel|changed the branch/i;
 function ended(j, seen) {
-  if (j.status === "done" && SO_SO.test(j.now || "")) { play(PASS, { x: podX(j.id) }); if (seen) stage.alien.nod(); }
+  // First the sound of the pod, then the alien says what he thinks of it.
+  const then = (ms, f) => setTimeout(f, ms), at = { x: podX(j.id) };
+  if (j.status === "done" && SO_SO.test(j.now || "")) { play(HATCH, { ...at, loud: .6 }); then(500, () => play(PASS, at)); if (seen) stage.alien.nod(); }
   else if (j.status === "done") {
-    recent = { mood: "done", until: Date.now() + 9000 }; play(DONE, { x: podX(j.id) }); if (seen) stage.cheer(); stage.stir(podOf(j.id), 1, .5, .5, false);
+    recent = { mood: "done", until: Date.now() + 9000 }; play(HATCH, at); then(480, () => { play(DONE, at); if (seen) stage.cheer(); }); stage.stir(podOf(j.id), 1, .5, .5, false);
     // On the page of the job, the UFO keeps the result in its beam (see `mood`). At home, it brings it.
     const pr = view.id === j.id ? null : (j.pr_url || "").match(/\/pull\/(\d+)/), to = () => { const r = rows.get(j.id); return r && (r.pr.hidden ? r.now : r.pr); };
     // The link is there at once. The UFO only makes a show of it.
     setTimeout(() => { const n = to(); if (n && pr && n.isConnected) stage.bring("pr", "#" + pr[1], j.repo, n, () => { n.classList.add("landed"); setTimeout(() => n.classList.remove("landed"), 1400); }); }, 700);
-  } else if (j.status === "failed") { recent = { mood: "failed", until: Date.now() + 9000 }; play(FAIL, { x: podX(j.id) }); }
+  } else if (j.status === "failed") { recent = { mood: "failed", until: Date.now() + 9000 }; play(BREAK, at); then(780, () => play(FAIL, { ...at, loud: .7 })); }
+  else if (j.status === "stopped") play(FREEZE, at);
   if (recent) setTimeout(mood, 9100);
 }
 

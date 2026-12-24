@@ -68,7 +68,7 @@ Tokens from klectr.dev: ink `#0d0d13` `#13131b` `#1a1a24`; lines `rgba(232,228,2
 Built from `wasm2/` in Blood. No imports. Positions are in a space where the height is 1 and the width is `aspect`; y goes down. Exports `memory` and:
 
 - `sfx_render(kind: u32, variant: u32) -> u32`, `sfx_ptr() -> u32`: same as v1 (interleaved stereo f32, 48 kHz). Kinds:
-  0 `tick` hover, 1 `take` beam accepts the link, 2 `pop` tool starts, 3 `pass` stage passes, 4 `call` card opens, 5 `done` PR opens, 6 `fail`, 7 `press`, 8 `chirp` alien reacts (short voice-like sound, 8 clearly different variants), 9 `whoosh` UFO flies, 10 `blub` goo moves, 11 `sleep` soft breath, 12 `beam` tractor beam (a seamless loop, about 2 s), 13 `hum` UFO hover (a seamless loop, about 4 s, very quiet).
+  0 `tick` hover, 1 `take` beam accepts the link, 2 `pop` tool starts, 3 `pass` stage passes, 4 `call` card opens, 5 `done` PR opens, 6 `fail`, 7 `press`, 8 `chirp` alien reacts (short voice-like sound, 8 clearly different variants), 9 `whoosh` UFO flies, 10 `blub` goo moves, 11 `sleep` soft breath, 12 `beam` tractor beam (a seamless loop, about 2 s), 13 `hum` UFO hover (a seamless loop, about 4 s, very quiet), 14 `hatch` a job is done and the glass opens, 15 `break` a job failed and the glass breaks, 16 `freeze` a job stopped. Hatch and break come first, then `done` or `fail` follows. A stage that fails has only `fail`, so the user hears if the job is over.
 - `goo_init(slot: u32, seed: u32)`, slot 0..15.
 - `goo_step(slot: u32, dt_ms: f32, px: f32, py: f32, pull: f32, level: f32, heat: f32)`: space 0..1 in both directions. `heat` 0..1 is how strongly it bubbles.
 - `goo_poke(slot: u32, x: f32, y: f32, force: f32)`

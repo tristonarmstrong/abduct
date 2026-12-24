@@ -50,10 +50,10 @@ function wav(path, s) {
   writeFileSync(path, b)
 }
 // ---- Sound ----
-const NAMES = ['tick', 'take', 'pop', 'pass', 'call', 'done', 'fail', 'press', 'chirp', 'whoosh', 'blub', 'sleep', 'beam', 'hum']
-const MS = [20, 700, 70, 220, 650, 1200, 500, 45, 0, 500, 120, 1400, 2000, 4000]
-const PEAK = [0.12, 0.45, 0.12, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.2, 0.08]
-const loop = (k) => k >= 12
+const NAMES = ['tick', 'take', 'pop', 'pass', 'call', 'done', 'fail', 'press', 'chirp', 'whoosh', 'blub', 'sleep', 'beam', 'hum', 'hatch', 'break', 'freeze']
+const MS = [20, 700, 70, 220, 650, 1200, 500, 45, 0, 500, 120, 1400, 2000, 4000, 600, 1100, 900]
+const PEAK = [0.12, 0.45, 0.12, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.2, 0.08, 0.45, 0.45, 0.45]
+const loop = (k) => k === 12 || k === 13
 const render = (x, kind, variant) => {
   const n = x.sfx_render(kind, variant)
   return new Float32Array(x.memory.buffer, x.sfx_ptr(), n * 2).slice()
@@ -100,8 +100,8 @@ function measure(s) {
   return { n, peak, dl: dl / n, dr: dr / n, rms: Math.sqrt(sq / n), jump, finite, centroid }
 }
 console.log('cue        ms   peak    rms     dc        centroidHz  renderMs')
-const main = sheet(14), chirps = sheet(9)
-for (let kind = 0; kind < 14; kind++) {
+const main = sheet(NAMES.length), chirps = sheet(9)
+for (let kind = 0; kind < NAMES.length; kind++) {
   for (let v = 0; v < 8; v++) {
     const t0 = performance.now()
     const s = render(e, kind, v)
@@ -141,9 +141,9 @@ for (let kind = 0; kind < 14; kind++) {
 const distinct = new Set([...Array(8)].map((_, v) => Buffer.from(render(e, 8, v).buffer).toString('base64')))
 check(distinct.size === 8, 'chirp variants not distinct')
 for (const k of [0, 1, 3, 13]) check(!Buffer.from(render(e, k, 0).buffer).equals(Buffer.from(render(e, k, 1).buffer)), `variant has no effect on ${NAMES[k]}`)
-check(e.sfx_render(14, 0) === 0 && e.sfx_render(0xffffffff, 0xffffffff) === 0, 'unknown kind')
+check(e.sfx_render(NAMES.length, 0) === 0 && e.sfx_render(0xffffffff, 0xffffffff) === 0, 'unknown kind')
 check(e.sfx_render(0, 0xffffffff) === 960 && e.sfx_render(8, 0xffffffff) > 0, 'large variant')
-png(join(out, 'sfx.png'), SW * COLS, SH * Math.ceil(14 / COLS), main)
+png(join(out, 'sfx.png'), SW * COLS, SH * Math.ceil(NAMES.length / COLS), main)
 png(join(out, 'chirps.png'), SW * COLS, SH * 3, chirps)
 
 // ---- Goo ----

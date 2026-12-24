@@ -2,7 +2,7 @@
 import { wasm, wasmReady } from "./wasm.js";
 import { Mixer, Hum, GAIN, MASTER, LEVEL } from "./mix.js";
 
-export const TICK = 0, TAKE = 1, POP = 2, PASS = 3, CALL = 4, DONE = 5, FAIL = 6, PRESS = 7, CHIRP = 8, WHOOSH = 9, BLUB = 10, SLEEP = 11, BEAM = 12, HUM = 13;
+export const TICK = 0, TAKE = 1, POP = 2, PASS = 3, CALL = 4, DONE = 5, FAIL = 6, PRESS = 7, CHIRP = 8, WHOOSH = 9, BLUB = 10, SLEEP = 11, BEAM = 12, HUM = 13, HATCH = 14, BREAK = 15, FREEZE = 16;
 
 let ctx = null, out = null, muted = false, humT = 0, used = 0, resting = false, watch = 0;
 const mixer = new Mixer(), hum = new Hum(), cache = new Map(), loops = {};
@@ -146,6 +146,10 @@ const NOTES = [
   [[140, 320, .3, 0, "triangle"]],
   [[150, 320, .1, 0, "sine"]],
   [[120, 90, .8, 0, "sine"]],
+  [], [],                                                        // the loops have their own stand-in
+  [[150, 420, .24, 0, "sine"], [1180, 1180, .2, .25, "sine"]],
+  [[1900, 700, .06, 0, "triangle"], [2300, 1700, .14, .1, "sine"], [1600, 1300, .16, .24, "sine"], [180, 90, .3, .42, "sine"]],
+  [[330, 110, .5, 0, "sine"], [1975, 1975, .22, .55, "sine"]],
 ];
 function synth(kind, variant, g) {
   const bend = 2 ** (((variant % 8) - 3.5) / (kind === CHIRP ? 9 : 24)), t0 = ctx.currentTime + .005;

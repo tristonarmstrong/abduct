@@ -3,16 +3,16 @@ import { h, put, $ } from "../dom.js";
 import { play, preview, POP, BLUB, PASS, TAKE, CHIRP } from "../sfx.js";
 
 const CUES = [
-  ["call", 4, "A question opens. He needs you."], ["done", 5, "The pull request is ready."], ["take", 1, "The UFO takes your link."], ["pass", 3, "A stage passes, or the pull request opens."], ["fail", 6, "A stage or a job fails, or a link is bad."],
+  ["call", 4, "A question opens. He needs you."], ["done", 5, "The pull request is ready."], ["hatch", 14, "A job is done: the glass opens. The done sound follows."], ["break", 15, "A job failed: the glass breaks. The fail sound follows."], ["freeze", 16, "A job stopped: ice grows over the glass."], ["take", 1, "The UFO takes your link."], ["pass", 3, "A stage passes, or the pull request opens."], ["fail", 6, "A stage or a job fails, or a link is bad."],
   ["chirp", 8, "He says something: you touch him, or he laughs.", ["curious", "happy", "surprised", "grumpy", "giggle", "hum", "question", "yawn"]], ["whoosh", 9, "The UFO flies far."], ["press", 7, "You press a button."], ["pop", 2, "The agent starts a tool."], ["blub", 10, "The goo moves."], ["tick", 0, "The pointer comes to a button."], ["sleep", 11, "He sleeps and breathes."],
   ["beam", 12, "The tractor beam, a loop."], ["hum", 13, "The UFO hovers, a loop. It fades in, then out. You almost do not hear it."],
 ];
 const MARKS = ["good", "too loud", "annoying"], KEY = "abduct-sounds";
 let marks = {}; try { marks = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
-const drawn = [];
+const drawn = [], isLoop = (kind) => kind === 12 || kind === 13;
 
 for (const [name, kind, when, voices] of CUES) {
-  const cue = { name, kind, at: 0 }, loop = kind > 11, count = loop ? 1 : 8;
+  const cue = { name, kind, at: 0 }, loop = isLoop(kind), count = loop ? 1 : 8;
   cue.plays = Array.from({ length: count }, (_, i) => h("button.play", { type: "button", title: voices ? voices[i] : `${name} ${i + 1}`, "aria-label": `Play ${name} ${i + 1}${voices ? ", " + voices[i] : ""}`, onclick: () => hear(cue, i) }, loop ? "play" : voices ? voices[i] : String(i + 1), h("i")));
   cue.marks = MARKS.map((m) => h("button.mark", { type: "button", "data-m": m, onclick: () => mark(cue, m) }, m));
   $("board").append(h("div.cue", null, h("div", null, h("h2", null, name), h("p", null, when)), h("div.plays", null, cue.plays), h("div.marks", { role: "group", "aria-label": `What do you think of ${name}` }, cue.marks)));
@@ -35,7 +35,7 @@ function draw() {
     c.plays.forEach((b, i) => { const m = marks[`${c.name} ${i + 1}`]; b.setAttribute("aria-pressed", String(i === c.at)); m ? (b.dataset.mark = m) : delete b.dataset.mark; });
     for (const b of c.marks) b.setAttribute("aria-pressed", String(marks[id(c)] === b.dataset.m));
   }
-  const lines = MARKS.slice().reverse().map((m) => { const all = drawn.flatMap((c) => c.plays.map((_, i) => `${c.name} ${i + 1}`)).filter((k) => marks[k] === m).map((k) => { const v = CUES.find((c) => c[0] === k.split(" ")[0]), n = +k.split(" ")[1]; return v[3] ? `${k} (${v[3][n - 1]})` : v[1] > 11 ? v[0] : k; }); return all.length ? `${m}: ${all.join(", ")}` : ""; }).filter(Boolean);
+  const lines = MARKS.slice().reverse().map((m) => { const all = drawn.flatMap((c) => c.plays.map((_, i) => `${c.name} ${i + 1}`)).filter((k) => marks[k] === m).map((k) => { const v = CUES.find((c) => c[0] === k.split(" ")[0]), n = +k.split(" ")[1]; return v[3] ? `${k} (${v[3][n - 1]})` : isLoop(v[1]) ? v[0] : k; }); return all.length ? `${m}: ${all.join(", ")}` : ""; }).filter(Boolean);
   $("text").value = lines.length ? `Abduct sounds\n${lines.join("\n")}\nnot marked: ${drawn.reduce((n, c) => n + c.plays.length, 0) - Object.keys(marks).length}` : "No marks yet.";
 }
 $("copy").onclick = async () => { const t = $("text"); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand("copy"); } put($("copy"), "Copied"); setTimeout(() => put($("copy"), "Copy the notes"), 1600); };

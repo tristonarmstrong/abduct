@@ -1,6 +1,6 @@
 // bun test web2/dev
 import { describe, expect, test } from "bun:test";
-import { Hum, HUM_HOLD, HUM_FADE } from "../mix.js";
+import { Hum, Mixer, NAMES, GAIN, GAP, HUM_HOLD, HUM_FADE } from "../mix.js";
 
 const OVER = HUM_HOLD + HUM_FADE;
 describe("the constant sounds of the UFO", () => {
@@ -36,4 +36,13 @@ describe("the constant sounds of the UFO", () => {
     expect(hum.loops(.2, true, false, true, OVER).beam).toBe(0);
     expect(hum.loops(1, true, false, false, OVER + 1).beam).toBe(1);
   });
+});
+
+describe("the ends of a job", () => {
+  const no = (name) => NAMES.indexOf(name);
+  test("each cue has a level and a gap", () => { expect(GAIN.length).toBe(NAMES.length); expect(GAP.length).toBe(NAMES.length); });
+  test("the voice of the alien follows the pod", () => {
+    for (const [pod, voice, ms] of [["hatch", "done", 480], ["hatch", "pass", 500], ["break", "fail", 780]]) { const m = new Mixer(() => .5); expect(m.ask(no(pod), 1000)).not.toBe(null); expect(m.ask(no(voice), 1000 + ms)).not.toBe(null); }
+  });
+  test("small sounds wait while the glass breaks", () => { const m = new Mixer(() => .5); m.ask(no("break"), 1000); expect(m.ask(no("blub"), 1400)).toBe(null); });
 });
