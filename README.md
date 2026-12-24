@@ -266,7 +266,7 @@ abduct/
 ├── web2/           UI (default)
 ├── web/            first UI
 ├── wasm2/, wasm/   WebAssembly modules of the two UIs
-├── box/            Containerfile of the work box
+├── box/            Containerfile and bundled screenshot tool of the work box
 ├── desktop/        menu entry and icon
 ├── tests/          end-to-end tests
 ├── bench/          benchmark with real issues

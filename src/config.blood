@@ -8,9 +8,9 @@ pub struct Config {
     pub model_url: str
     pub gh: str
     pub web: str
-    /// The folder with the `Containerfile`.
+    /// The folder with the `Containerfile` and the files that go into the box.
     pub box_dir: str
-    /// The name of the box image. It has the hash of the `Containerfile`, so a change gives a new image.
+    /// The name of the box image. It has the hash of the box folder, so a change gives a new image.
     pub box_image: str = BOX_IMAGE
     /// The search path for programs. A desktop menu can give a short one.
     pub path: str = ""
@@ -94,7 +94,7 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         gh: std.sys.Env.var_non_empty("ABDUCT_GH") ?? "gh",
         web: std.sys.Env.var_non_empty("ABDUCT_WEB") ?? "$root/web2",
         box_dir: "$root/box",
-        box_image: "$BOX_IMAGE:${box_tag(read_or_empty("$root/box/Containerfile"))}",
+        box_image: "$BOX_IMAGE:${box_tag("$root/box")}",
         path: full_path(std.sys.Env.var("PATH") ?? "", home),
         poll_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_POLL_MS") ?? "") ?? 30_000, 50, 3_600_000),
         open_ui: !((std.sys.Env.var("ABDUCT_NO_OPEN") ?? "") == "1"),

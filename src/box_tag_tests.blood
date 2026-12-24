@@ -1,0 +1,17 @@
+namespace abduct
+
+test "the box image tag covers every file in the box folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/box/shot")?
+        std.sys.write_text("/p/box/Containerfile", "FROM x\n")?
+        std.sys.write_text("/p/box/shot/index.js", "one")?
+        let a = box_tag("/p/box")
+        assert a.len() == 16
+        std.sys.write_text("/p/box/shot/index.js", "two")?
+        assert box_tag("/p/box") != a
+        std.sys.write_text("/p/box/shot/index.js", "one")?
+        assert box_tag("/p/box") == a
+        std.sys.write_text("/p/box/shot/other", "one")?
+        assert box_tag("/p/box") != a
+    }
+}

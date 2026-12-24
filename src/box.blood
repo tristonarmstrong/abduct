@@ -8,13 +8,47 @@ pub const WORKDIR: str = "/work"
 /// A short name for this app folder, so that two apps do not touch the containers of each other.
 pub fn home_tag(home: str) -> str { hash_text(home, 10) }
 
-/// The tag of the box image: the hash of its `Containerfile`.
-pub fn box_tag(file: str) -> str { hash_text(file, 16) }
+/// The tag of the box image: the hash of every file in its folder, so that a change to the
+/// `Containerfile` or to the bundled screenshot tool gives a new image.
+pub fn box_tag(dir: str) -> str needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    collect_box_files(dir, "", mut files)
+    files.sort_by { a, b => std.text.cmp(a, b) }
+    let h: u64 = 14695981039346656037
+    for file in files {
+        h = hash_bytes(h, std.bytes.of_str(file))
+        h = fnv_step(h, 0)
+        h = hash_bytes(h, std.sys.Fs.read("$dir/$file") ?? [])
+        h = fnv_step(h, 0)
+    }
+    tag_text(h, 16)
+}
+
+/// The files under `root`, as paths from `root`. Links and other special files are not in the image.
+priv fn collect_box_files(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel == "" { root.clone() } else { "$root/$rel" }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = if rel == "" { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is std.sys.FileKind.Dir {
+            collect_box_files(root, path, mut out)
+        } else if e.kind is std.sys.FileKind.File {
+            out.push(path)
+        }
+    }
+}
+
+priv fn fnv_step(h: u64, b: u8) -> u64 { (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+
+priv fn hash_bytes(start: u64, bytes: [u8]) -> u64 {
+    let h = start
+    for b in bytes { h = fnv_step(h, b) }
+    h
+}
 
 /// FNV-1a as text. It is a short name, not a protection.
-priv fn hash_text(text: str, digits: u64) -> str {
-    let h: u64 = 14695981039346656037
-    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+priv fn hash_text(text: str, digits: u64) -> str { tag_text(hash_bytes(14695981039346656037, std.bytes.of_str(text)), digits) }
+
+priv fn tag_text(h: u64, digits: u64) -> str {
     let out = ""
     for i in 0..digits { out.push_ascii(std.text.Ascii(std.enc.hex_digit_lower(h >> (i * 4)))) }
     out
