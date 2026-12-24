@@ -72,7 +72,7 @@ To add Abduct to the menu of your desktop, run `desktop/install.sh`. To remove i
 1. Paste your DeepSeek key into the first card.
 2. Drop a link to a GitHub issue on the window. You need push access to the repository.
 3. Wait. The first job builds the work box, which takes some minutes.
-4. Read the draft PR.
+4. Read the pull request.
 
 To stop Abduct, press `Ctrl+C`. If you started it from the menu, run `pkill -INT -x abduct`. When you close the window, Abduct continues to run.
 
@@ -149,7 +149,7 @@ flowchart TB
 | `check` | Runs the checks in a new container. A test that failed before the change does not count. |
 | `review` | An agent with a new context tests the change. The limits are 40 steps, 10 minutes and 0.15 USD. |
 | `ship` | Takes screenshots if the change is visible. The limits are 25 steps, 8 minutes and 0.10 USD. Pushes a branch and opens a draft PR. For a PR link, it pushes to the branch of that PR. |
-| `watch` | Follows the CI. Other jobs can work at the same time. |
+| `watch` | Moves the PR out of draft mode so that CI runs, then follows the CI. Other jobs can work at the same time. |
 
 ### Containers and trust
 
@@ -210,6 +210,7 @@ sequenceDiagram
     end
     F->>B: Check and review in clean boxes
     F->>G: Push the branch and open a draft PR
+    F->>G: Mark the PR ready for review
     loop Until the CI ends
         F->>G: Read the checks
     end
