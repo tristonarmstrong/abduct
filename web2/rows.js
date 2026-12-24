@@ -2,6 +2,8 @@
 import { h, put, span, plural, plain, diffRows } from "./dom.js";
 import { titleOf } from "./log.js";
 import { shotsView } from "./shots.js";
+import { insideOf } from "./review.js";
+import { VERDICTS, placeOf } from "./stages.js";
 import { play, PRESS } from "./sfx.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -33,6 +35,8 @@ export function make(it) {
     case "edit": node = row(".s-edit", "edit", titleOf(it), it.path); r.end.append(h("i.plus", null, `+${it.added}`), h("i.minus", null, `−${it.removed}`)); break;
     case "check": node = row(it.ci ? ".s-check.ci" : ".s-check", it.ci ? "orbit" : "run", it.name, it.ci ? "on GitHub" : ""); break;
     case "shots": node = shotsView(it); break;
+    case "finding": node = row(".s-finding", "find", "", " "); r.code = node.querySelector("code"); break;
+    case "verdict": node = h("div.s-note.s-verdict", null, h("p", null, h("b", null, `${VERDICTS[it.verdict] || "The review is ready"}. `), it.text), it.not_tested && h("p", null, `Not tested: ${it.not_tested}`)); break;
     case "card": node = h("div.s-card", null, icon("ask"), h("p", null, it.card.title), r.end = h("p.reply")); break;
   }
   it.node = node; it.remake = false;
@@ -83,6 +87,13 @@ export function paint(it) {
       if (!it.open) break;
       if (!it.ci && it.command) block(r, "arg", "Command", it.command, ".arg");
       block(r, "out", it.status === "known" ? "Output. This check fails on the old code too" : "Output", plain(it.tail || "").trimEnd() || (it.live ? "No output yet." : "No output."));
+      break;
+    }
+    case "finding": {
+      const f = it.f, word = { hard: "hard blocker", soft: "soft blocker" }[f.severity] || "nice-to-have";
+      put(r.title, String(f.title || "")); put(r.code, placeOf(f));
+      if (r.f !== f) { r.f = f; r.end.replaceChildren(h("b.chip", { "data-severity": f.severity }, word)); r.drawn = false; }
+      if (it.open && !r.drawn) { r.drawn = true; r.body.replaceChildren(h("div.finds", null, insideOf(f).filter(Boolean))); }
       break;
     }
     case "card": put(r.end, it.answer ? `You: ${it.answer}` : "Waits for your answer"); node.toggleAttribute("data-asks", !it.answer); break;

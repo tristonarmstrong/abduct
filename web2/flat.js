@@ -31,7 +31,7 @@ export function makeFlat(canvas, images) {
       for (let i = 0; i < 4; i++) { const v = 1 - ((b.time * .7 + i / 4) % 1), r = b.mouth + (b.foot - b.mouth) * v; g.globalAlpha = 1 - v; g.beginPath(); g.ellipse(b.x + (b.tx - b.x) * v, b.y + (b.ty - b.y) * v, r, r * .22, 0, 0, 7); g.stroke(); } g.globalAlpha = 1;
     },
     pod(o) {
-      const w = o.w * o.sx, h = o.h * o.sy, x = o.x - w / 2, y = o.y - h, k = o.alarm > .5 ? ["#7a2a2a", "#e0685f"] : o.need > .5 ? ["#5d4a7d", "#cba6f7"] : ["#2f7a52", "#86e3a6"];
+      const w = o.w * o.sx, h = o.h * o.sy, x = o.x - w / 2, y = o.y - h, k = o.alarm > .5 ? ["#7a2a2a", "#e0685f"] : o.need > .5 ? ["#5d4a7d", "#cba6f7"] : o.cool > .5 ? [.45, 1].map((z) => `rgb(${o.tone.map((v) => Math.round(v * z * 255))})`) : ["#2f7a52", "#86e3a6"];
       const jar = new Path2D(); jar.roundRect(x + w * .015, y + h * .015, w * .97, h * .97, [w * .46, w * .46, w * .17, w * .17]);
       g.save(); g.clip(jar); g.fillStyle = "rgba(26,26,36,.5)"; g.fillRect(x, y, w, h);
       for (const [c, z, a] of [[k[1], 1.0, .9 * o.dim], [k[0], .86, o.dim]]) { g.globalAlpha = a; g.fillStyle = c; for (let i = 0; i < 32; i++) { const b = i * 4; g.beginPath(); g.arc(x + o.balls[b] * w, y + o.balls[b + 1] * h, Math.max(0, o.balls[b + 2] * w * 1.25 * z), 0, 7); g.fill(); } }

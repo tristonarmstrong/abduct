@@ -10,8 +10,34 @@ The alien runs the app. The user gives a link, and the UFO takes it. The page re
 
 - **Alien.** Made from `assets/mascot-source.png`, cut into layers (antennae, head, eyes, body, hand, laptop). His eyes follow the pointer. He blinks and breathes. His state shows the state of the app: idle (looks around, slow blink), work (looks at the laptop, hand types, light from the screen, one key move for each real tool event), needs you (looks at the user, antenna tips glow and pulse), done (bounce), failed (antennae hang), asleep after some minutes with no work (eyes closed). He reacts to the pointer and to a click on him.
 - **UFO.** Cut from the same picture; the hidden right side is a mirror of the left side. It is the drop target and the transport. Idle: it hovers near the alien and drifts. Drag over the window: it flies to the pointer and opens a tractor beam. Drop or paste: the link becomes an object, rises in the beam, and the UFO carries it to the line. Bad link: the beam lets it fall. PR ready: the UFO delivers it.
-- **Goo.** Glowing green alien goo. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events.
+- **Goo.** Glowing green alien goo. The goo of a code review is blue (`--review` in `style.css`, the one place for this color). Violet (needs you) and red (failed) are the same for all jobs. Each job is a pod with goo. The level of the goo shows the stage, and the goo moves with real events.
 - **Dust.** Stars and spores in the background. The pointer pushes them; the beam pulls them.
+
+## The choice
+
+A link to a pull request can mean two things. The UFO holds the link in its beam above the floor, and two empty glass pods rise: "Review it" and "Work on it". Everything else steps back. The client knows a pull request from its address, and it also asks when the server answers with `choose: true`. An issue is always work, with no question.
+
+- The user drags the link into a pod, clicks a pod, or presses R or W. The arrow keys go from pod to pod. Escape or "Never mind" lets the link fall.
+- A pod gets a little goo while the link, the pointer or the keyboard focus is on it: blue for a review, green for work.
+- Then the UFO puts the link into the pod. That pod flies to its place in the line and is the pod of the job.
+- A second pull request takes the place of the first one. An issue ends the choice.
+- An open card waits during the choice.
+- The pods are real buttons in one group. The page speaks the question. The focus goes to "Review it", and it comes back after the choice.
+- After 4 seconds the beam is silent, and the scene needs few frames while it waits.
+
+`choice.js` has the buttons, the keys and the drag. `stage.js` and `ufo.js` move the link and the pods.
+
+## Code review
+
+`design-code-review.md` is the contract. On the home page the pod says "Reviews it", then the verdict.
+
+- **The lab** has five pods (Read, Set up, Check, Review, Report) and no ways back. At level 1 there is only the number of findings. After the end, the large sentence is the verdict, and "Read the review" opens Report.
+- **The card.** The verdict is the title. The findings stand in the groups Hard blockers, Soft blockers and Nice-to-have. A finding is one line with a checkbox. A click shows the text and the fix, and one more click shows the proof. The list scrolls, and the buttons stay. "Post the review" says how many findings are on. With no finding on, "Fix these" is not possible. The number keys work also when a checkbox has the focus, and Enter on a checkbox does nothing.
+- **The details.** Review shows the findings above its steps as they come. Report shows the complete review, read-only.
+- **"Fix these"** changes the job to work. The lab gets seven pods and counts only the new visits. The old review stays in the log.
+- **Sound.** A new finding is one `blub`. The verdict is one `chirp`.
+
+`review.js` draws the findings for the card and for the details.
 
 ## Job page
 
@@ -38,6 +64,8 @@ A stage that did not run says "skipped". A stage that found a problem says "sent
 On a narrow window the lab stands at level 1 too, and at level 2 only the button "Back to the lab" stays. On a low window the actions go beside the numbers.
 
 The past does not move and makes no sound: a page that opens, or connects again, jumps to the present state. With reduced motion the goo does not travel.
+
+The header gets a background while the page is not at its top.
 
 Files: `stages.js` makes the state of each stage from the events (no page, tests in `dev/stages.test.js`, run `bun test web2/dev`), `log.js` makes steps from the events, `rows.js` draws the steps, `shots.js` draws the screenshots, `job.js` is the page, and `stage.js` paints pods and tubes in its one loop.
 
