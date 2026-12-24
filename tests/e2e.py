@@ -367,7 +367,8 @@ def test_diff(t):
     job = app.drop()
     card = app.card("diff")
     assert "tests/test_calc.py" in card["body"] and "+    assert double(2) == 2 * 2" in card["evidence"] and "calc.py" in card["evidence"]
-    assert not app.writes()
+    # Abduct asks before it runs the checks on the change.
+    assert not app.writes() and [e["status"] for e in app.seen("check")] == ["run", "pass"]
     app.answer(card, "back")
     app.until(job, "done")
     assert "tests/test_calc.py" in last(app.model.work()[2])
@@ -1067,6 +1068,26 @@ def test_blood(t):
     assert [(e["name"], e["status"]) for e in ends] == [("blood check", "pass"), ("blood test", "pass")] * 2, ends
     assert "executed=1 passed=1" in ends[1]["tail"], ends[1]
     assert "- `blood test`: passes" in app.writes()[0]["body"] and app.pushed()[1] == ["calc.py"]
+
+
+def test_covers(t):
+    """The script test runs the script lint. Abduct runs lint alone only when test fails."""
+    files = {"package.json": '{"scripts": {"test": "npm run lint && node -e 0", "lint": "node lint.js"}}', "lint.js": "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)\n"}
+    bad = call("edit", path="bad.txt", old="", new="x\n")
+    app = t.app(script(say(FIX, bad), say(DONE), say(call("bash", command="rm bad.txt")), say(DONE)), files=files)
+    app.until(app.drop(), "done")
+    ends = [(e["name"], e["status"]) for e in app.seen("check", where="box") if e["status"] != "run" and e["name"] != "pytest"]
+    assert ends == [("test", "pass"), ("test", "fail"), ("lint", "fail"), ("test", "pass")], ends
+    body = app.writes()[0]["body"]
+    assert "`npm run test`: passes" in body and "`npm run lint`: passes" in body and app.pushed()[1] == ["calc.py"], body
+
+
+def test_vague(t):
+    """A check fails with an output that Abduct cannot read. The PR does not say that it is a normal old failure."""
+    app = t.app(script(say(FIX), say(DONE)), files={"package.json": '{"scripts": {"test": "echo time is over && exit 1"}}'})
+    app.until(app.drop(), "done")
+    assert "test your change in a different way" in app.model.work()[0]["messages"][1]["content"]
+    assert "`npm run test`: fails before this change too. Abduct could not read" in app.writes()[0]["body"]
 
 
 def test_unable(t):

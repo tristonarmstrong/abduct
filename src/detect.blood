@@ -11,6 +11,8 @@ pub struct Step {
     pub fallback: str = ""
     /// The work can continue without this install, so a failure opens no card.
     pub optional: bool = false
+    /// The names of other checks that this check runs too.
+    pub covers: Vec<str> = []
 }
 
 /// What Abduct knows about a repository before it runs a command.
@@ -192,5 +194,6 @@ pub fn Plan.of(t: Tree) -> Plan {
     if p.checks.is_empty() && has_make_test(t.makefile) {
         p.checks.push(Step { name: "make test", command: "make test" })
     }
+    p.checks = with_covers(t, p.checks)
     p
 }

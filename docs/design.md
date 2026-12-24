@@ -51,9 +51,13 @@ A check that fails on the base is `known`. Abduct reads the names of the failed 
 | `ship` | code | Takes screenshots of the changed views. See "Screenshots". Applies the patch to the clean clone, commits, pushes branch `abduct/<number>-<slug>`, opens a draft PR. For a PR link, it pushes to the PR branch and adds one comment. |
 | `watch` | code | Moves the PR out of draft mode so that CI runs, then follows the CI. See "Watch". |
 
-Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines.
+Diff rules that open a card: an existing test file changes or disappears; a file under `.github/` changes; more than 800 changed lines. These rules come before the checks, so the user does not wait for checks of a change that is not permitted.
 
-Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so. If it tested nothing there, because its program is absent or it stopped before the first test, the PR body says that it could not run.
+Checks: detect from `package.json` scripts (`test`, `lint`, `typecheck`, `build`), Cargo, Go, Composer, pytest, Makefile `test`, `package.blood`. If nothing is found, there are no checks and the PR body says so. A check that fails on the base too does not block, and the PR body says so. If it tested nothing there, because its program is absent or it stopped before the first test, the PR body says that it could not run. If it fails there and Abduct cannot read which tests failed, the PR body says that the check proves nothing.
+
+A check can run other checks: a script `test` can call `npm run lint`. Abduct finds this in `package.json`, `composer.json` and `Makefile`. It runs the larger check first. If that check passes, it does not run the smaller one again. If the larger check fails, for any reason, the smaller one runs too. If Abduct does not completely understand a script, or if the change touches one of these files, it runs all checks.
+
+Some tools have their own time limit for scripts. The container turns off the limit of Composer, because Abduct has its own limits: 10 minutes for a check on the base and 15 minutes after the change.
 
 ## Screenshots
 

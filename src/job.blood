@@ -141,6 +141,10 @@ pub struct Rec {
     pub known: Vec<str> = []
     /// The part of `known` that tested nothing on the base, because the check could not run.
     pub unable: Vec<str> = []
+    /// The part of `known` with a failure that Abduct could not read: it does not know which tests failed.
+    pub vague: Vec<str> = []
+    /// The part of `known` that passes with the change.
+    pub healed: Vec<str> = []
     /// Checks that the user permitted to fail.
     pub accepted: Vec<str> = []
     /// Keys of the broken diff rules that the user approved.

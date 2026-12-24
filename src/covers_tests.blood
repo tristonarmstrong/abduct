@@ -1,0 +1,53 @@
+namespace abduct
+
+/// The checks of a repository in their order, each with the checks that it covers.
+priv fn plan_text(package: str, composer: str, makefile: str) -> str {
+    let names: Vec<str> = ["Makefile"]
+    if package != "" { names.push("package.json") }
+    if composer != "" { names.push("composer.json") }
+    let p = Plan.of(Tree { names, package_json: package.clone(), composer_json: composer.clone(), makefile: makefile.clone() })
+    std.text.join(["${s.name}[${std.text.join(s.covers, ",")}]" for s in p.checks], " ")
+}
+
+test "a check that calls another check covers it, with every package manager" {
+    for call in ["npm run lint", "yarn lint", "yarn run lint", "pnpm lint", "pnpm run lint", "bun run lint"] {
+        assert plan_text("{\"scripts\":{\"test\":\"$call && vitest run\",\"lint\":\"eslint .\"}}", "", "") == "test[lint] lint[]"
+    }
+}
+
+test "Composer scripts cover the scripts that they call, also through other scripts" {
+    let js = "{\"scripts\":{\"build\":\"vite build\",\"test\":\"vitest run\",\"lint\":\"eslint .\"}}"
+    let php = "{\"scripts\":{\"test\":[\"npm run test\",\"@php artisan config:clear --ansi\",\"@php artisan test\"],\"lint\":\"pint --test && npm run lint\"}}"
+    assert plan_text(js, php, "") == "build[] composer test[test] test[] composer lint[lint] lint[]"
+    let deep = "{\"scripts\":{\"test\":[\"@all\"],\"all\":[\"make both\"]}}"
+    assert plan_text(js, deep, "both: other\n\tnpm run test\n\nother:\n\t@npm run lint\n") == "build[] composer test[test,lint] test[] lint[]"
+}
+
+test "a call covers nothing if its failure can be hidden or if it is not the same call" {
+    for script in [
+        "npm run lint || true", "npm run lint; vitest", "npm run lint | tee log", "cd web && npm run lint", "npm run lint -- --quiet", "CI=1 npm run lint",
+        "echo 'x && npm run lint && y'", "vitest # && npm run lint", "npm run lint & vitest", "(npm run lint)", "npm lint", "bun lint", "export A=1 && npm run lint",
+    ] {
+        assert plan_text("{\"scripts\":{\"test\":\"$script\",\"lint\":\"eslint .\"}}", "", "") == "test[] lint[]"
+    }
+    let js = "{\"scripts\":{\"lint\":\"eslint .\"}}"
+    assert plan_text(js, "{\"scripts\":{\"test\":[\"@putenv A=1\",\"npm run lint\"]}}", "") == "lint[] composer test[]"
+    assert plan_text(js, "{\"scripts\":{\"test\":\"make x\"}}", "x:\n\t-npm run lint\n") == "lint[] composer test[]"
+}
+
+test "a script with any text is read" {
+    assert chain_of("echo 'é && 👽' && npm run lint") == ["echo 'é && 👽'", "npm run lint"]
+    assert chain_of("é&&") == ["é", ""] && chain_of("") == [""] && chain_of("é &").is_empty() && chain_of("'é").is_empty()
+    assert plan_text("{\"scripts\":{\"test\":\"echo é && npm run lint\",\"lint\":\"é\"}}", "é", "é: é\n\té\n") == "test[lint] lint[]"
+}
+
+test "scripts that call each other do not stop the search" {
+    let got = plan_text("{\"scripts\":{\"test\":\"npm run lint\",\"lint\":\"npm run test\"}}", "", "")
+    assert got.contains("test[lint]") && got.contains("lint[test]")
+}
+
+test "a change of a script file makes the search old" {
+    let patch = "diff --git a/NAME b/NAME\nindex ${"1".repeat(40)}..${"2".repeat(40)} 100644\n--- a/NAME\n+++ b/NAME\n@@ -1 +1 @@\n-a\n+b\n"
+    assert touches_scripts(std.bytes.of_str(patch.replace("NAME", "composer.json"))) && !touches_scripts(std.bytes.of_str(patch.replace("NAME", "web/package.json")))
+    assert touches_scripts(std.bytes.of_str("not a patch"))
+}

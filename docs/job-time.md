@@ -44,17 +44,25 @@ The times come from the events of one job. Other programs used the same computer
 5. **The CI repair could not help.** The CI check that failed makes a preview site, and a request to an external service failed. The change did not cause this. Abduct started a full repair round.
 6. **The diff rules came after the checks.** In the repair, the agent changed a file in `.github/`. This always needs an answer from the user. Abduct ran 13 minutes of checks first, and the user then said no.
 
-## Possible improvements
+## What we changed
 
-The best ones come first. None of them is done.
+These rules know tools, not projects. They work for each repository.
 
-| Improvement | Saves in this job | Risk |
+- **Checks that run other checks.** Abduct reads the scripts of npm, pnpm, yarn, bun, Composer and make. If a check passes, the checks inside it do not run again. If it fails, they run. This would save 16 minutes in this job.
+- **The diff rules come before the checks.** This would save 13 minutes in this job.
+- **The time limit of Composer is off.** This saves no time. The PHP tests can now need more time than before, but they give a result. If they need more than 10 minutes on the old code, Abduct does not use that check, and the PR says so.
+- **A failure that Abduct cannot read has its own text.** The PR says that the check proves nothing. This also protects against the time limits of tools that we do not know.
+
+We did not measure the same job again. The numbers come from the times of the old job.
+
+## Other ideas
+
+None of these is done. Measure them with `bench/` first, because they can make the result worse.
+
+| Idea | Saves in this job | Risk |
 |---|---|---|
-| Set `COMPOSER_PROCESS_TIMEOUT=0` in the box | Nothing. It can need more time, but the PHP tests then give a result. | Low. Abduct has its own time limit for each check: 10 minutes for the baseline, 15 minutes after the change. |
-| Do not run a script that a different check already runs | 16 minutes | Low |
-| Apply the diff rules before the checks | 13 minutes | Low |
-| Tell the agent to run only the tests near its change | Up to 14 minutes | A fault can need one more round. Measure it with `bench/`. |
-| Run the baseline of a check only after that check fails | Up to 17 minutes | Medium. The agent does not know at the start which checks fail. |
-| Ask the user before a repair if the CI failure does not look like a fault of the change | Up to 26 minutes | Medium. It is hard to be sure. |
+| Tell the agent to run only the tests near its change | Up to 14 minutes | A fault can need one more round. |
+| Run the baseline of a check only after that check fails | Up to 17 minutes | The agent does not know at the start which checks fail. |
+| Ask the user before a repair if the CI failure does not look like a fault of the change | Up to 26 minutes | It is hard to be sure. |
 
-These numbers overlap, so do not add them. With all of them, this job would take about 30 minutes, plus the time that the PHP tests need to end.
+These numbers overlap, so do not add them.

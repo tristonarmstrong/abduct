@@ -41,7 +41,7 @@ The backend (`src/`) and the wasm modules (`wasm2/`) are in **Blood**, a new lan
 | `src/job.blood` | `Job` and `Card` go to the UI. `Rec` is the complete record on disk. |
 | `src/model.blood`, `prompt.blood`, `tools.blood` | The model calls, the prompts and the tools of the agent |
 | `src/box.blood`, `box/` | The containers and their image |
-| `src/detect.blood`, `failures.blood` | Find the install and check commands of a repository, and read the names of failed tests |
+| `src/detect.blood`, `covers.blood`, `failures.blood` | Find the install and check commands of a repository, find checks that run other checks, and read the names of failed tests |
 | `src/web.blood` | The web server and the API |
 | `web2/` | The UI: plain JavaScript modules, no framework, no build step |
 | `wasm2/` | Blood source of `web2/klectr.wasm`: goo, dust and sounds |

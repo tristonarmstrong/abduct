@@ -12,5 +12,9 @@ test "the PR text says what failed and closes the issue" {
     let body = pr_text(rec)
     assert body.contains("- `npm run test`: passes") && body.contains("- `npm run lint`: fails, and it failed before this change too")
     assert body.contains("- `blood test`: could not run before this change, so Abduct did not use its result")
+    rec.vague = ["lint"]
+    assert pr_text(rec).contains("- `npm run lint`: fails before this change too. Abduct could not read which part fails, so this check proves nothing")
+    rec.healed = ["lint"]
+    assert pr_text(rec).contains("- `npm run lint`: passes now. It did not pass before this change")
     assert body.contains("Fixes #4") && !body.contains("@bob")
 }

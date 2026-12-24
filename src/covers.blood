@@ -1,0 +1,179 @@
+/// Finds checks that run other checks, for example a script `test` that calls `npm run lint`. This code
+/// knows how npm, Composer and make call their scripts. It knows no project. If it does not understand a
+/// script completely, it finds nothing, and Abduct runs all checks.
+namespace abduct
+
+/// The files that say what the scripts do.
+priv const SCRIPT_FILES: [str; 3] = ["package.json", "composer.json", "Makefile"]
+/// After such a command, the next commands can run in a different place or with other settings.
+priv const TURNS: [str; 14] = ["cd", "pushd", "popd", "export", "unset", "set", "exit", "exec", "eval", "source", ".", "if", "trap", "alias"]
+/// Script names that no package manager uses for its own commands.
+priv const SHORT_NAMES: [str; 5] = ["test", "lint", "build", "typecheck", "type-check"]
+
+/// True if a change can make `Step.covers` wrong.
+pub fn touches_scripts(patch: [u8]) -> bool {
+    let files = parse_patch(patch) catch { BadPatch { .. } => return true }
+    files.any({ f => is_any(f.path, SCRIPT_FILES) })
+}
+
+/// The commands of a line that are joined with `&&`. Each of them must pass, or the line fails. The result
+/// is empty if the line has anything else that a shell understands.
+pub fn chain_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // Where the present command starts.
+    let from: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        i += 1
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == '&' {
+            if i >= line.len() || line.byte(i) != '&' { return [] }
+            out.push(line[from..i - 1].trim())
+            i += 1
+            from = i
+        } else if c == '|' || c == ';' || c == '(' || c == ')' || c == '{' || c == '}' || c == '`' || c == '<' || c == '>' || c == '#' || c == '\n' || c == '\\' {
+            return []
+        }
+    }
+    if quote != 0 { return [] }
+    out.push(line[from..].trim())
+    let safe: Vec<str> = []
+    for p in out {
+        if is_any(p.split(" ")[0], TURNS) { break }
+        safe.push(p.clone())
+    }
+    safe
+}
+
+/// The lines of `scripts.<name>`. Composer permits a list.
+priv fn script_lines(json: str, name: str) -> Vec<str> {
+    let v = std.json.Value.parse(json) catch { std.json.Bad { .. } => return [] }
+    let .Some(scripts) = v.get_view("scripts") else { return [] }
+    let .Some(s) = scripts.get_view(name) else { return [] }
+    if s.as_str() is .Some(text) { return [text.clone()] }
+    let out: Vec<str> = []
+    if s.is_array() {
+        for i in 0..s.len() {
+            if s.at_view(i) is .Some(x) && x.as_str() is .Some(text) { out.push(text.clone()) } else { return [] }
+        }
+    }
+    out
+}
+
+/// The commands of a target in a Makefile, with the targets that it needs as `make x`.
+priv fn make_calls(makefile: str, name: str) -> Vec<str> {
+    if makefile.contains(".IGNORE") || makefile.contains(".ONESHELL") { return [] }
+    let out: Vec<str> = []
+    let found = false
+    let inside = false
+    for line in makefile.lines() {
+        if line.starts_with("\t") {
+            if !inside { continue }
+            let text = line.trim()
+            if text.starts_with("@") { text = text[1..].trim() }
+            if text.ends_with("\\") { return [] }
+            // make ignores a failure of a line that starts with `-`.
+            if text.starts_with("-") { continue }
+            for c in chain_of(text) { out.push(c.clone()) }
+        } else if line.starts_with("$name:") && !line.starts_with("$name:=") && !line.starts_with("$name::") {
+            // The second recipe of a target replaces the first one.
+            if found { return [] }
+            found = true
+            inside = true
+            let needs_text = line[name.len() + 1..].clone()
+            for need in needs_text.split(" ") {
+                if need.trim() != "" { out.push("make ${need.trim()}") }
+            }
+        } else if line.trim() != "" {
+            inside = false
+        }
+    }
+    out
+}
+
+/// The script that `command` runs with no other arguments, as `js test`, `php test` or `make test`, or "".
+priv fn script_of(command: str) -> str {
+    let w: Vec<str> = [x.clone() for x in command.split(" ") if x != "" && x != "--no-interaction"]
+    if w.len() == 2 && w[0] == "make" { return "make ${w[1]}" }
+    let long = w.len() == 3 && (w[1] == "run" || w[1] == "run-script")
+    let short = w.len() == 2 && is_any(w[1], SHORT_NAMES)
+    if !long && !short { return "" }
+    let name = w[w.len() - 1].clone()
+    match w[0] {
+        "composer" => "php $name"
+        "yarn" | "pnpm" => "js $name"
+        "npm" => if long || name == "test" { "js $name" } else { "" }
+        // `bun test` is the test program of bun, not the script.
+        "bun" => if long { "js $name" } else { "" }
+        _ => ""
+    }
+}
+
+/// The commands that a script runs. All of them must pass, or the script fails.
+priv fn calls_of(t: Tree, id: str) -> Vec<str> {
+    let at = id.find(" ") catch { NotFound { .. } => return [] }
+    let name = id[at + 1..].clone()
+    if id.starts_with("make ") { return make_calls(t.makefile, name) }
+    let out: Vec<str> = []
+    if id.starts_with("js ") {
+        for line in script_lines(t.package_json, name) {
+            for c in chain_of(line) { out.push(c.clone()) }
+        }
+        return out
+    }
+    for line in script_lines(t.composer_json, name) {
+        if line.starts_with("@putenv") { break }
+        if line.starts_with("@composer ") {
+            out.push(line[1..].clone())
+        } else if line.starts_with("@") {
+            // `@name` is a different script of Composer.
+            if !line.contains(" ") { out.push("composer run ${line[1..]}") }
+        } else {
+            for c in chain_of(line) { out.push(c.clone()) }
+        }
+    }
+    out
+}
+
+/// All commands and scripts that `command` runs, with `command` itself.
+priv fn reach_of(t: Tree, command: str) -> Vec<str> {
+    let seen: Vec<str> = [command.clone()]
+    let i: u64 = 0
+    while i < seen.len() {
+        let now = seen[i].clone()
+        i += 1
+        let id = script_of(now)
+        if id == "" { continue }
+        if !is_any(id, seen) { seen.push(id.clone()) }
+        for c in calls_of(t, id) {
+            if !is_any(c, seen) { seen.push(c.clone()) }
+        }
+    }
+    seen
+}
+
+/// Fills `covers` of each check, and puts a check before the checks that it covers.
+pub fn with_covers(t: Tree, checks: [Step]) -> Vec<Step> {
+    let list = checks.to_vec()
+    for i in 0..list.len() {
+        let reach = reach_of(t, list[i].command)
+        for other in checks {
+            if other.name == list[i].name { continue }
+            let id = script_of(other.command)
+            if is_any(other.command, reach) || (id != "" && is_any(id, reach)) { list[i].covers.push(other.name.clone()) }
+        }
+    }
+    let out: Vec<Step> = []
+    for s in list {
+        for big in list {
+            if is_any(s.name, big.covers) && !out.contains(big) { out.push(big.clone()) }
+        }
+        if !out.contains(s) { out.push(s.clone()) }
+    }
+    out
+}
