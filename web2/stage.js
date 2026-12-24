@@ -8,6 +8,7 @@ import { Ufo } from "./ufo.js";
 import { Spring, clamp, mix, near, ease, at } from "./move.js";
 import { play, engine, BLUB, TICK, CHIRP } from "./sfx.js";
 import { calmMotion } from "./dom.js";
+import { TRAITS, storyOf } from "./stages.js";
 
 const el = document.getElementById("stage");
 export const alien = new Alien(), ufo = new Ufo();
@@ -70,7 +71,7 @@ const homeOf = () => { const p = spots.ufo.at; return { x: p.x, y: p.y - p.h / 2
 
 const pods = new Map(), free = Array.from({ length: SLOTS }, (_, i) => SLOTS - 1 - i);
 class Pod {
-  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
+  constructor(id) { this.id = id; this.slot = free.pop(); this.place = new Place(); this.size = new Spring(0, 120, 13); this.fall = new Spring(0, 95, 9); this.level = .08; this.heat = 0; this.t = Math.random() * 40; this.alarm = this.need = 0; this.dim = 1; this.glass = 1; this.lx = this.ly = .5; this.on = 0; this.fresh = true; this.want = {}; this.waits = false; this.full = 0; this.hold = false; this.mood = Object.fromEntries(TRAITS.map((k) => [k, 0])); this.seen = 0; this.grown = 0; this.fx = .5; this.fs = .1; this.top = .7; this.roots = [.7, .7]; this.balls = new Float32Array(BALLS * 4); goo.init(this.slot, 1 + (id.split("").reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973)); for (let i = 0; i < 40; i++) goo.step(this.slot, 33, .5, .5, 0, this.level, 0); }
 }
 // list: [{id, node, level, heat, state, as}]. Pods that are not in the list shrink and go. `as`: the pod with this name can become it,
 // so the pod of the home page flies into the lab and back.
@@ -411,16 +412,42 @@ function drawPod(p, dt, c) {
   if (w) { p.level = p.hold ? Math.min(.05, w.level) : w.level; p.heat = near(p.heat, w.heat, dt, .6); }
   const fade = (v, to, s) => (c ? to : near(v, to, dt, s));
   const red = flow && flow.back && flow.from === p.id;      // the goo that goes back is red
-  p.alarm = fade(p.alarm, st === "failed" || red ? 1 : st === "again" ? 1 : 0, red ? .06 : .5); p.need = fade(p.need, st === "waiting" ? 1 : 0, .4); p.dim = fade(p.dim, st === "stopped" ? .45 : st === "past" ? .78 : st === "queued" || st === "again" ? .7 : st === "failed" ? .85 : 1, .4); p.flash = (p.flash || 0) * Math.exp(-dt / .35); p.t += dt * (1 + p.heat);
+  p.alarm = fade(p.alarm, st === "failed" || red ? 1 : st === "again" ? 1 : 0, red ? .06 : .5); p.need = fade(p.need, st === "waiting" ? 1 : 0, .4); p.dim = fade(p.dim, st === "stopped" ? .82 : st === "past" ? .78 : st === "queued" || st === "again" ? .7 : st === "failed" ? .85 : 1, .4); p.flash = (p.flash || 0) * Math.exp(-dt / .35); p.t += dt * (1 + p.heat);
   if (c && !p.set) { p.set = p.level; for (let i = 0; i < 90; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); } else if (c && p.set !== p.level) { p.set = p.level; for (let i = 0; i < 60; i++) goo.step(p.slot, 33, .5, .5, 0, p.level, 0); }
   p.full = fade(p.full, p.level, .35); const empty = p.level < .02 && p.full < .02;
   if (!c && !empty) steps(st === "working" || st === "waiting" ? dt : dt * tempo, (ms) => goo.step(p.slot, ms, p.lx, p.ly, p.on * .95, p.level, p.heat));
   if (empty) p.balls.fill(0); else { p.balls.set(goo.balls(p.slot)); const z_ = clamp(p.full / .07); if (z_ < 1) for (let i = 2; i < p.balls.length; i += 4) p.balls[i] *= z_; }
+  const life = creature(p, w, st, dt, c, empty);
   const sq = clamp(p.fall.v * .00018, -.12, .12), beat = st === "waiting" && !c ? .5 + .5 * Math.sin(clock * 4.4) : 0;
-  const x = a.x, y = a.y + Math.min(0, p.fall.x), light = empty ? 0 : (.10 + .10 * p.heat + .22 * p.flash + .16 * beat) * z * p.dim, col = p.alarm > .5 ? [.9, .3, .28] : p.need > .5 ? [.75, .6, 1] : [.45, .9, .6];
+  const x = a.x, y = a.y + Math.min(0, p.fall.x), light = empty ? 0 : (.10 + .10 * p.heat + .22 * p.flash + .16 * beat) * z * p.dim, col = p.alarm > .5 ? [.9, .3, .28] : p.need > .5 ? [.75, .6, 1] : p.mood.ice > .5 ? [.5, .62, .75] : p.mood.blue > .5 ? [.40, .75, 1] : [.45, .9, .6];
   paint.glow(x, y - H_ * .06, W_ * .85, H_ * .16, col.map((v) => v * light).concat(0), 1.4);
   paint.glow(x, y - 1, W_ * .52, H_ * .04, [0, 0, 0, .7], 1.1);
-  paint.pod({ x, y, w: a.w, h: a.h, sx: z * (1 - sq), sy: z * (1 + sq), balls: p.balls, time: c ? 3 : p.t, dim: p.dim, alarm: p.alarm, need: p.need, glass: st === "later" ? .6 : 1, hot: clamp(p.heat * .5 + p.flash + beat * .7), lamp: [p.lx, p.ly], lampOn: p.on });
+  paint.pod({ x, y, w: a.w, h: a.h, sx: z * (1 - sq), sy: z * (1 + sq), balls: p.balls, time: c ? 3 : p.t, dim: p.dim, alarm: p.alarm, need: p.need, glass: st === "later" ? .6 : 1, hot: clamp(p.heat * .5 + p.flash + beat * .7), lamp: [p.lx, p.ly], lampOn: p.on, ...life });
+}
+
+// The height of the skin of the goo at x. A bubble that rises has no goo below it, so it does not count.
+function skin(b, x) {
+  const inside = (y) => { let f = 0; for (let i = 0; i < b.length; i += 4) { const r = b[i + 2], w = r * r / ((x - b[i]) ** 2 + (y - b[i + 1]) ** 2 + 1e-5); f += w * w; } return f > 1; };
+  for (let y = .02; y < .9; y += .025) if (inside(y) && inside(y + .07) && inside(y + .14)) return y;
+  return .86;
+}
+// The goo is a creature. This finds its head in the goo. storyOf says what its state means.
+function creature(p, w, st, dt, c, empty) {
+  const story = w && w.alive === false ? null : storyOf(st), soft = (v, to, s) => (c ? to : near(v, to, dt, s)), b = p.balls;
+  for (const k of TRAITS) p.mood[k] = soft(p.mood[k], story ? story[k] : 0, k === "ice" ? .9 : .3);
+  p.seen = soft(p.seen, story && !empty ? 1 : 0, .3); p.grown = soft(p.grown, story && w ? w.grown || 0 : 0, .8);
+  const m = p.mood;
+  if (m.hatch > .01) for (let i = 0; i < b.length; i += 4) { // the part that stands out of the glass becomes a round head
+    const up = clamp((.62 - b[i + 1]) / .5) * m.hatch; b[i] = .5 + (b[i] - .5) * (1 - .34 * up); b[i + 1] -= .035 * up;
+  }
+  // The head is the middle of the goo. The antennae stand on the skin.
+  if (!empty) {
+    const fx = p.fx, top = skin(b, fx), deep = Math.max(.12, .9 - top), s = clamp(deep * .30, .10, .165), at_ = Math.max(.1, top); let n = 0, x = 0;
+    for (let i = 0; i < b.length; i += 4) { const k = b[i + 2] * clamp(1.2 - Math.abs(b[i + 1] - at_ - .15) / .3); n += k; x += b[i] * k; }
+    p.fx = soft(p.fx, n ? clamp(x / n, .34, .66) : .5, .3); p.top = soft(p.top, top, .3); p.fs = soft(p.fs, s, .3);
+    p.roots = [-1, 1].map((side, i) => soft(p.roots[i], Math.min(skin(b, p.fx + side * p.fs * .5), p.top + .08), .3));
+  }
+  return { head: [p.fx, p.fs], droop: m.droop, blue: m.blue, hatch: m.hatch, broken: m.broken, ice: m.ice, roots: p.roots, grown: p.grown * p.seen, sway: c ? 0 : Math.sin(p.t * 1.3) * (1 - m.ice) * (1 - m.broken) };
 }
 
 export async function start() {

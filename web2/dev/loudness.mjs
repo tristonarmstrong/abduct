@@ -5,7 +5,7 @@
 // Cues are short, so a cue counts with the silence around it, as the ear hears it. "Tight" is the loudest 100 ms.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NAMES, GAIN, GAP, MASTER, LEVEL, Mixer } from "../mix.js";
+import { NAMES, GAIN, GAP, MASTER, LEVEL, VARIANTS, Mixer } from "../mix.js";
 
 const FS = 48000, ex = (await WebAssembly.instantiate(readFileSync(join(import.meta.dir, "../klectr.wasm")), {})).instance.exports;
 const memo = new Map();
@@ -52,7 +52,7 @@ const max = (a, f) => Math.max(...a.map(f)), avg = (a, f) => a.reduce((s, x) => 
 
 function table() {
   console.log("K-weighted, as played (cue level x mix gain x master), loud = 1\ncue       momentary LUFS   spread  tight   peak dB   2-4 kHz  >5 kHz   centre");
-  const rows = NAMES.map((name, k) => { const all = Array.from({ length: 8 }, (_, v) => measure(k, v, LEVEL(k, v) * MASTER)); return { name, all, m: max(all, (x) => x.m) }; });
+  const rows = NAMES.map((name, k) => { const all = Array.from({ length: VARIANTS }, (_, v) => measure(k, v, LEVEL(k, v) * MASTER)); return { name, all, m: max(all, (x) => x.m) }; });
   for (const { name, all, m } of rows.sort((a, b) => b.m - a.m)) console.log(name.padEnd(9), m.toFixed(1).padStart(8), (m - Math.min(...all.map((x) => x.m))).toFixed(1).padStart(14), max(all, (x) => x.t).toFixed(1).padStart(8), max(all, (x) => x.peak).toFixed(1).padStart(8), (max(all, (x) => x.mid) * 100).toFixed(1).padStart(8) + "%", (max(all, (x) => x.high) * 100).toFixed(2).padStart(7) + "%", avg(all, (x) => x.centre).toFixed(0).padStart(7) + " Hz");
 }
 

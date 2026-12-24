@@ -1,7 +1,7 @@
 // The page of one job. Level 1 is the lab: seven pods, one sentence, the last actions. Level 2 is one stage (or the log), step by step.
 // Level 3 is the complete change. `Log` keeps the story, stages.js says what the pods show, the stage paints them.
 import { h, put, span, money, plural, diffRows, patchFiles, outLink, post, calmMotion } from "./dom.js";
-import { STAGES, NAMES, nameOf, isOver, labOf, moveOf, noteOf, hearOf, sentenceOf, timeOf } from "./stages.js";
+import { STAGES, NAMES, nameOf, isOver, labOf, moveOf, noteOf, hearOf, sentenceOf, timeOf, grownOf } from "./stages.js";
 import { Log } from "./log.js";
 import { icon, make, paint, tick } from "./rows.js";
 import { play, PRESS } from "./sfx.js";
@@ -91,8 +91,8 @@ export class JobView {
   // The pods for the stage of the page, and the tubes between them.
   pods() {
     const L = this.lab, all = !L.done ? null : { state: "done", level: .62, heat: .1 };
-    const LOOK = { later: ["later", 0, 0], skip: ["later", 0, 0], back: ["past", 0, 0], past: ["past", .24, 0], now: ["working", .8, .6], watch: ["watching", .8, .2], ask: ["waiting", .8, .3], again: ["queued", .4, 0], bad: ["failed", .8, .06], cut: ["stopped", .5, 0] };
-    return L.nodes.map((n, i) => { const [state, level, heat] = n.state === "again" && n.stage === "watch" ? ["again", .4, 0] : LOOK[n.state]; return { id: this.podOf(n.stage), as: i === L.at ? this.id : null, node: this.s.cells[i].glass, ...(all && n.state === "past" ? all : { state, level, heat }) }; });
+    const LOOK = { later: ["later", 0, 0], skip: ["later", 0, 0], back: ["past", 0, 0], past: ["past", .24, 0], now: ["working", .8, .6], watch: ["watching", .8, .2], ask: ["waiting", .8, .3], again: ["queued", .4, 0], bad: ["failed", .46, .06], cut: ["stopped", .5, 0] };
+    return L.nodes.map((n, i) => { const [state, level, heat] = n.state === "again" && n.stage === "watch" ? ["again", .4, 0] : LOOK[n.state]; return { id: this.podOf(n.stage), as: i === L.at ? this.id : null, node: this.s.cells[i].glass, alive: i === L.at, grown: grownOf(this.job), ...(all && n.state === "past" ? { ...all, level: i === L.at ? .97 : all.level } : { state, level, heat }) }; });
   }
   tubes() {
     const L = this.lab;

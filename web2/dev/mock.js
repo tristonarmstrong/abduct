@@ -365,6 +365,11 @@ const past = async () => {
   await play(addJob(3, { created_at: Date.now() - 9e6 }), { quick: true });
   await play(addJob(1, { created_at: Date.now() - 8e6 }), { quick: true, ends: "failed", card: null });
 };
+const shelf = (list) => list.forEach(([status, stage], i) => {
+  const at = Date.now() - 1e6 + i * 1000, over = /done|failed|stopped/.test(status), pr = status === "done" || status === "watching";
+  addJob(i, { status, stage, created_at: at, started_at: status === "queued" ? null : at, ended_at: over ? Date.now() - i * 1000 : null, pr_url: pr ? "https://github.com/acme/orders/pull/8" + i : null, now: status === "working" ? NOW[stage] : "" });
+});
+const NOW = { read: "Reads the issue", setup: "Installs the packages", work: "Fixes the loop in csv.ts", check: "Runs the tests", review: "Reads the change again", ship: "Opens the pull request" };
 const cardScene = (kind) => async () => {
   await past(); const j = addJob(0); await play(j, { quick: true, until: "work-early" }); addJob(2);
   openCard(kind === "key" ? null : j, kind); if (kind === "key") ready.model = false;
@@ -375,6 +380,15 @@ const scenes = {
   empty: async () => {},
   idle: past,
   busy: async () => { await past(); const j = addJob(0); addJob(2); addJob(1); await play(j, { quick: true, until: "work" }); },
+  // The whole story of the goo on one shelf. `grow`: one job in each stage.
+  story: async () => { shelf([["waiting", "check"], ["working", "work"], ["watching", "watch"], ["queued", "read"]]); },
+  ends: async () => { shelf([["done", "watch"], ["failed", "check"], ["stopped", "review"], ["failed", "work"], ["stopped", "setup"]]); },
+  // Three jobs end while you look: one hatches, one breaks, one freezes.
+  change: async () => {
+    shelf([["watching", "watch"], ["working", "check"], ["working", "work"]]); const mine = run, all = jobs;
+    [["done", "Pull request is ready"], ["failed", "Did not work"], ["stopped", "You stopped the job"]].forEach(([status, now], i) => setTimeout(() => { if (mine === run) push(all[i], { status, now, ended_at: Date.now() }); }, (4000 + i * 1200) / speed));
+  },
+  grow: async () => { shelf([...["read", "setup", "work", "check", "review"].map((s) => ["working", s]), ["done", "watch"]]); },
   // The pull request is open and CI runs. The checks end after some seconds, then the job is done.
   watching: async () => { await past(); const j = addJob(0); await play(j, { quick: true, until: "watch", ci: "pass" }); return null; },
   "watching-job": async () => { const j = addJob(0); await play(j, { quick: true, until: "watch", ci: "pass" }); return j; },

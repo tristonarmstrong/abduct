@@ -132,7 +132,12 @@ void main(){
   gl_FragColor = vec4((c * a + vec3(.75, .93, 1.) * core * sm(0., .05, v) * sm(1., .7, v)) * power, 0.);
 }`,
   goo: NOISE + SMOOTH + `varying vec2 p; uniform vec4 balls[32]; uniform float px, time, dim, alarm, need, glass, hot, lampOn, bare; uniform vec2 lamp;
+uniform vec2 head, roots; uniform float droop, blue, hatch, broken, ice, grown, sway;
 float box(vec2 q){ q -= vec2(.5, .5); float r = q.y < 0. ? .46 : .17; vec2 d = abs(q) - vec2(.485, .485) + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
+// The edge of the open glass: a smooth lip after it hatched, teeth when it is broken. Above it there is no glass.
+float tri(float x){ return abs(fract(x) - .5) * 2.; }
+float rimAt(float x){ return mix(-1., .60 + .030 * sqrt(max(0., 1. - pow((x - .5) / .485, 2.))), hatch) + broken * (1.12 + .40 * sm(.12, .80, x) + .12 * tri(x * 3.7 + .1) + .05 * tri(x * 9.3)); }
+float line(vec2 q, vec2 a, vec2 b){ vec2 d = b - a; return length(q - a - d * clamp(dot(q - a, d) / dot(d, d), 0., 1.)); }
 void main(){
   float f = 0., glow = 0., fs = 0.; vec2 gr = vec2(0.), gs = vec2(0.);
   for (int i = 0; i < 32; i++) {
@@ -150,6 +155,8 @@ void main(){
   vec3 deep = mix(vec3(.030, .17, .115), vec3(.06, .36, .22), z), bright = vec3(.525, .89, .65);
   deep = mix(deep, vec3(.21, .12, .36), need); bright = mix(bright, vec3(.80, .62, .98), need);
   deep = mix(deep, vec3(.20, .045, .05), alarm); bright = mix(bright, vec3(.95, .38, .36), alarm);
+  deep = mix(deep, vec3(.03, .13, .24), blue); bright = mix(bright, vec3(.44, .80, 1.), blue);
+  deep = mix(deep, vec3(.17, .25, .34), ice); bright = mix(bright, vec3(.62, .78, .92), ice);
   mat2 R = mat2(.80, .60, -.60, .80); vec2 sp = R * p * 4.2 + vec2(time * .10, -time * .17);
   float swirl = noise(sp + 1.6 * noise(R * sp * .9 - time * .06)); swirl = swirl * .62 + .38 * noise(R * sp * 2.1 + 3.7); swirl = sm(.25, .85, swirl) * .62;
   vec3 c = deep + bright * (swirl * .55 + glow * .62 + hot * .14) * (.35 + .65 * z);
@@ -158,18 +165,60 @@ void main(){
   float spec = pow(max(0., dot(n, normalize(vec3(-.42, -.62, .66)))), 46.), soft = pow(max(0., dot(n, normalize(vec3(-.3, -.75, .6)))), 7.);
   c += vec3(.95, 1., .97) * spec * .85 + bright * soft * .20;
   float near = exp(-dot(p - lamp, p - lamp) * 14.) * lampOn; c += bright * near * .28;
+  // The antennae: they start at the skin of the goo, grow with the job, and stand or hang.
+  float ant = 0.; vec3 antC = vec3(0.);
+  if (grown > .02) for (int i = 0; i < 2; i++) {
+    float sd = i == 0 ? -1. : 1., z_ = head.y, y0 = i == 0 ? roots.x : roots.y, len_ = z_ * (.35 + 1.35 * grown); len_ = mix(min(len_, max(.03, y0 - .10)), len_, hatch);
+    vec2 A = vec2(head.x + sd * z_ * .45, y0 + z_ * .35), S_ = vec2(sway * z_ * .10, 0.);
+    vec2 C = A + vec2(sd * z_ * mix(.12, .30, droop), -z_ * .35 - len_ * mix(.55, 1.10, droop)), T = A + S_ + vec2(sd * z_ * mix(.68, 1.35, droop), -z_ * .35 - len_ * mix(1., .30, droop));
+    float stalk = 1e3; vec2 q0 = A;
+    for (int k = 1; k <= 7; k++) { float t = float(k) / 7.; vec2 q1 = mix(mix(A, C, t), mix(C, T, t), t); stalk = min(stalk, line(p, q0, q1) - z_ * mix(.13, .075, t)); q0 = q1; }
+    float bulb = length(p - T) - z_ * (.13 + .12 * grown), k = clamp(-min(stalk, bulb) / px + .5, 0., 1.), lit_ = sm(.9, .0, length((p - T) / z_ + vec2(.08, .10)) / .34);
+    antC = mix(antC, deep * 1.2 + bright * (bulb < stalk ? .55 + .55 * lit_ + hot * need * .5 : .34), k); ant = max(ant, k);
+    antC += bright * exp(-max(bulb, 0.) / z_ * 5.) * (.22 * hatch + (.12 + .5 * hot) * need) * (1. - k);
+  }
   c *= dim;
   float out_ = exp(-max(0., -dist) * 17.) * (1. - a) * (.22 + .5 * glow + .2 * hot) * dim;
   vec4 col = vec4(c * a + bright * out_ * .42, a);
   // The jar in front of it.
-  float s = box(p), in_ = clamp(-s / px + .5, 0., 1.);
-  col *= mix(1., in_, 1. - bare);
+  float s = box(p), in_ = clamp(-s / px + .5, 0., 1.), open_ = max(hatch, broken);
+  float below = open_ > .01 ? clamp((p.y - rimAt(p.x)) / px * .5 + .5, 0., 1.) : 1.;
+  col *= mix(1., mix(in_, 1., (1. - below) * open_), 1. - bare);
+  col = mix(col, vec4(antC * dim, 1.), ant * (1. - col.a));
+  col.rgb += antC * (1. - ant) * dim * (1. - col.a);
+  if (broken > .01) {                                            // the goo that ran out, and the pieces of the glass
+    vec2 w = vec2(p.x - 1.03, p.y - 1.0); w.x += .02 * sin(p.x * 40.); float d = max(length(w / vec2(.30, .055)) - 1., 0.) * .055, k = clamp((1. - length(w / vec2(.30, .055))) * .055 / px + .5, 0., 1.) * broken * step(p.y, 1.004);
+    vec3 pool = deep * .9 + bright * (.18 + .55 * exp(-pow((p.y - .965) / .010, 2.)) * sm(.30, .05, abs(w.x)));
+    col = mix(col, vec4(pool, 1.), k * (1. - col.a * in_));
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i); vec2 g0 = vec2(-.20 + fi * .075 + (fi > 1. ? 1.30 : 0.), .999), z_ = p - g0; float hh = .045 + .030 * hash(vec2(fi, 9.)), ww = .026, tilt = (hash(vec2(fi, 4.)) - .5) * .9;
+      z_.x += z_.y * tilt; float sh = max(abs(z_.x) - ww * (1. + z_.y / hh), max(z_.y, -z_.y - hh)), l = clamp(-sh / px + .5, 0., 1.);
+      col = mix(col, vec4(vec3(.42, .43, .44), .5), l * .45 * broken); col.rgb += vec3(.8) * exp(-pow(sh / (px * .9), 2.)) * .40 * broken;
+    }
+  }
   float edge = exp(-pow(s / (px * 1.1), 2.)), up = sm(.95, .0, p.y), lt = sm(.75, .1, p.x + p.y * .35);
   float wall = sm(-.075, 0., s) * in_;
+  if (hatch > .01) {                                             // the far side of the open glass, behind the goo
+    float far = .60 - .030 * sqrt(max(0., 1. - pow((p.x - .5) / .485, 2.))), l = exp(-pow((p.y - far) / (px * 1.3), 2.)) * step(abs(p.x - .5), .485) * hatch * (1. - col.a);
+    col += vec4(vec3(.95, .97, .95) * .34, .2) * l;
+  }
   vec3 g = vec3(.93, .91, .87) * (edge * (.16 + .30 * lt * up) + wall * wall * (.035 + .09 * lt)) + bright * wall * wall * .12 * dim * sm(.2, 1., p.y);
   vec2 q = p - vec2(.5); float arc = exp(-pow((length(q - vec2(.03, .02)) - .405) / .011, 2.)) * sm(.35, .9, dot(normalize(q), normalize(vec2(-.78, -.62))));
   g += vec3(1.) * arc * .34 + vec3(.9, 1., .95) * near * edge * .6;
-  col.rgb += g * glass; col.a = max(col.a, (edge * .15 + in_ * .10) * glass);
+  if (open_ > .01) {
+    float rim = rimAt(p.x), lip = exp(-pow((p.y - rim) / (px * mix(1.6, 1.3, broken) * (1. + broken * 1.6)), 2.)) * in_;
+    g = g * below + vec3(.95, .97, .95) * lip * mix(.52, .62, broken);
+    // The cracks go down from the teeth.
+    float cr = min(min(line(p, vec2(.10, .34), vec2(.19, .47)), line(p, vec2(.19, .47), vec2(.15, .63))), min(line(p, vec2(.19, .47), vec2(.31, .53)), line(p, vec2(.86, .66), vec2(.79, .80))));
+    g += vec3(.95) * exp(-pow(cr / (px * .8), 2.)) * .42 * broken * below;
+  }
+  if (ice > .01) {                                               // frost grows from the wall and from the floor
+    vec2 v = p - vec2(.5, .58); float an = atan(v.x, -v.y), needle = noise(vec2(an * 9., 1.)) * .6 + tri(an * 5.3 + noise(vec2(an * 3., 7.))) * .4;
+    float deep_ = (.035 + .15 * needle * needle) * ice, fr = sm(-deep_, -deep_ * .15, s), snow = sm(-.012, .012, p.y - 1.0 + ice * (.07 + .05 * noise(vec2(p.x * 7., 2.))));
+    float grain = .72 + .28 * noise(p * 46.); fr = max(fr * (.45 + .55 * sm(-deep_ * .6, 0., s)), snow * .92) * grain * in_;
+    col.rgb = mix(col.rgb, vec3(.74, .84, .94) * (.72 + .28 * sm(1., .1, p.y)), fr * .78); col.a = max(col.a, fr * .78); g *= 1. + .5 * ice;
+  }
+  col.rgb += g * glass; col.a = max(col.a, (edge * .15 + in_ * .10) * glass * below);
   gl_FragColor = col;
 }`,
   // A glass tube in its own space, in pixels: x goes along it. A straight tube is the line y = 0 from 0 to n.
@@ -329,8 +378,8 @@ export async function makePainter(canvas, images) {
       quadOf("beam", [uy, -ux, dx, dy, b.x, b.y], [-wide, 0, wide, 1], { time: b.time, power: b.power, len, mouth: b.mouth, foot: b.foot });
     },
     pod(o) {
-      const m = .12;
-      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-m, -m, 1 + m, 1 + m], { balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
+      const m = .12, side = o.broken > .01 ? .36 : m, up = o.hatch > .01 ? .55 : m;
+      quadOf("goo", [o.w * o.sx, 0, 0, o.h * o.sy, o.x - o.w * o.sx / 2, o.y - o.h * o.sy], [-side, -up, 1 + side, 1 + m], { head: o.head, droop: o.droop, blue: o.blue, hatch: o.hatch, broken: o.broken, ice: o.ice, roots: o.roots, grown: o.grown, sway: o.sway, balls: o.balls, px: 1 / (o.w * o.sx * D), time: o.time, dim: o.dim, alarm: o.alarm, need: o.need, glass: o.glass, hot: o.hot, lamp: o.lamp, lampOn: o.lampOn, bare: 0 });
     },
     // o: m puts the space of the tube on the page, n, d, tops (where the two legs of a way back start), r, goo [from, to], col, live 0..1
     tube(o) {

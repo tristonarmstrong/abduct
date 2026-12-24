@@ -31,11 +31,21 @@ export function makeFlat(canvas, images) {
       for (let i = 0; i < 4; i++) { const v = 1 - ((b.time * .7 + i / 4) % 1), r = b.mouth + (b.foot - b.mouth) * v; g.globalAlpha = 1 - v; g.beginPath(); g.ellipse(b.x + (b.tx - b.x) * v, b.y + (b.ty - b.y) * v, r, r * .22, 0, 0, 7); g.stroke(); } g.globalAlpha = 1;
     },
     pod(o) {
-      const w = o.w * o.sx, h = o.h * o.sy, x = o.x - w / 2, y = o.y - h, k = o.alarm > .5 ? ["#7a2a2a", "#e0685f"] : o.need > .5 ? ["#5d4a7d", "#cba6f7"] : ["#2f7a52", "#86e3a6"];
-      const jar = new Path2D(); jar.roundRect(x + w * .015, y + h * .015, w * .97, h * .97, [w * .46, w * .46, w * .17, w * .17]);
-      g.save(); g.clip(jar); g.fillStyle = "rgba(26,26,36,.5)"; g.fillRect(x, y, w, h);
+      const w = o.w * o.sx, h = o.h * o.sy, x = o.x - w / 2, y = o.y - h, k = o.ice > .5 ? ["#4a6075", "#8fb0cc"] : o.blue > .5 ? ["#22557d", "#70ccff"] : o.alarm > .5 ? ["#7a2a2a", "#e0685f"] : o.need > .5 ? ["#5d4a7d", "#cba6f7"] : ["#2f7a52", "#86e3a6"];
+      const whole = new Path2D(), jar = new Path2D(), open = o.hatch > .5 || o.broken > .5; whole.roundRect(x + w * .015, y + h * .015, w * .97, h * .97, [w * .46, w * .46, w * .17, w * .17]);
+      // Hatched: the glass ends with a smooth edge. Broken: it ends with teeth.
+      const edge = o.hatch > .5 ? [[.015, .60], [.985, .60]] : [[.03, .30], [.12, .16], [.22, .24], [.36, .22], [.47, .42], [.62, .46], [.76, .60], [.92, .50], [.985, .58]];
+      if (open) { edge.forEach(([a, b], i) => jar[i ? "lineTo" : "moveTo"](x + a * w, y + b * h)); jar.lineTo(x + w * .985, y + h * .82); jar.quadraticCurveTo(x + w * .985, y + h * .985, x + w * .82, y + h * .985); jar.lineTo(x + w * .18, y + h * .985); jar.quadraticCurveTo(x + w * .015, y + h * .985, x + w * .015, y + h * .82); jar.closePath(); } else jar.addPath(whole);
+      if (o.grown > .02) for (const i of [0, 1]) {
+        const [mid, s] = o.head, side = i ? 1 : -1, y0 = o.roots[i], long = Math.min(s * (.35 + 1.35 * o.grown), o.hatch > .5 ? 9 : Math.max(.03, y0 - .1)), mix = (a, b) => a + (b - a) * o.droop;
+        const at = (a, b) => [x + (mid + side * s * a) * w, y + (y0 - long * b) * h], [cx, cy] = at(.45 + mix(.12, .30), mix(.55, 1.10)), [tx, ty] = at(.45 + mix(.68, 1.35), mix(1, .30));
+        g.globalAlpha = o.dim; g.strokeStyle = k[0]; g.fillStyle = k[1]; g.lineWidth = s * .18 * w; g.beginPath(); g.moveTo(...at(.45, -.3)); g.quadraticCurveTo(cx, cy, tx, ty); g.stroke(); g.beginPath(); g.arc(tx, ty, s * (.13 + .12 * o.grown) * w, 0, 7); g.fill(); g.globalAlpha = 1;
+      }
+      g.fillStyle = "rgba(26,26,36,.5)"; g.fill(jar); g.save(); if (!open) g.clip(jar);
       for (const [c, z, a] of [[k[1], 1.0, .9 * o.dim], [k[0], .86, o.dim]]) { g.globalAlpha = a; g.fillStyle = c; for (let i = 0; i < 32; i++) { const b = i * 4; g.beginPath(); g.arc(x + o.balls[b] * w, y + o.balls[b + 1] * h, Math.max(0, o.balls[b + 2] * w * 1.25 * z), 0, 7); g.fill(); } }
       g.globalAlpha = 1; g.restore();
+      if (o.ice > .5) { g.lineWidth = w * .05; g.strokeStyle = "rgba(200,222,240,.55)"; g.save(); g.clip(jar); g.stroke(jar); g.restore(); }
+      if (o.broken > .5) { g.fillStyle = k[0]; g.beginPath(); g.ellipse(x + w * 1.03, y + h * .985, w * .28, h * .018, 0, 0, 7); g.fill(); }
       if (o.glass > .02) { g.strokeStyle = `rgba(236,232,223,${.3 * o.glass})`; g.lineWidth = 1; g.stroke(jar); }
     },
     tube(o) {

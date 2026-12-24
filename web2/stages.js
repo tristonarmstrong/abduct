@@ -98,10 +98,26 @@ export function sentenceOf(job, lab) {
   }
 }
 
+// ---- the story of the goo. It sleeps, wakes, grows antennae stage by stage, and hatches when the pull request is ready.
+// It has no face. Its size, its color, its glass and its antennae say how it is. Weights, so one state can change into the next.
+//   blue: the light of the UFO. hatch: the glass is open and it stands out. broken: the glass is broken. ice: the goo is frozen.
+//   droop: 0 the antennae stand, 1 they hang, less than 0 they stretch up.
+const CALM = { blue: 0, hatch: 0, broken: 0, ice: 0, droop: 0 };
+const STORY = {
+  queued: {}, again: { droop: .6 }, working: {}, watching: { blue: 1 }, waiting: { droop: -.45 },
+  done: { hatch: 1 }, failed: { broken: 1, droop: 1 }, stopped: { ice: 1, droop: .7 },
+};
+export const TRAITS = Object.keys(CALM);
+// null: only goo, no creature. That is an empty pod, or a stage that the job left.
+export const storyOf = (state) => (STORY[state] ? { ...CALM, ...STORY[state] } : null);
+// The antennae start to grow when the work starts.
+export const grownOf = (j) => (j.status === "done" ? 1 : Math.max(0, STAGES.indexOf(j.stage) - 1) / STAGES.length);
+
 // ---- the pod on the home page: the height of the goo is the stage. The surface at level l is at .83 - .86 l + .17 l².
-const markAt = (i) => .785 - i * (.61 / (STAGES.length - 1));
+const markAt = (i) => .785 - i * (.50 / (STAGES.length - 1));
 export function levelOf(j) {
   if (j.status === "done") return .97;
-  if (j.status === "queued" && !j.pr_url) return .07;
-  return Math.max(.08, (.86 - Math.sqrt(.7396 - .68 * (.83 - markAt(Math.max(0, STAGES.indexOf(j.stage)))))) / .34);
+  if (j.status === "queued" && !j.pr_url) return .13;
+  const level = Math.max(.13, (.86 - Math.sqrt(.7396 - .68 * (.83 - markAt(Math.max(0, STAGES.indexOf(j.stage)))))) / .34);
+  return j.status === "failed" ? Math.min(.46, level) : level;     // the glass is broken, and goo ran out
 }
