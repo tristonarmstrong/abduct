@@ -93,11 +93,8 @@ priv fn run_app(program: str, mode: str, signals: std.sys.SignalWatcher, mut tai
     }
 }
 
+/// The one C function that Abduct calls itself. Any thread can call it.
+pub shareable extern service Parent { fn getppid() -> i32 = "getppid"; }
+
 /// The parent process of this process.
-pub fn parent_pid() -> u64 needs { std.sys.Fs } {
-    // The name of the program is between brackets and can have spaces.
-    let text = read_or_empty("/proc/self/stat")
-    let at = text.rfind(") ") catch { NotFound { .. } => return 0 }
-    let words = text[at + 2..].clone().split(" ")
-    if words.len() < 2 { 0 } else { std.num.parse_u64(words[1]) ?? 0 }
-}
+pub fn parent_pid() -> i32 needs { Parent } { Parent.getppid() }

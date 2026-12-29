@@ -104,6 +104,8 @@ pub fn run_live(r: Run, on_part: [u8] -> bool) -> Ran needs { Rig } fails { Halt
     for i in 1..ENV.len() { cmd.args.push(ENV[i].clone()) }
     let path = Desk.config().path
     if path != "" { cmd.args.push("PATH=$path") }
+    let connection = Desk.config().podman_connection
+    if connection != "" { cmd.args.push("CONTAINER_CONNECTION=$connection") }
     for a in r.argv { cmd.args.push(a.clone()) }
     cmd.cwd = r.cwd.clone()
     let options = std.sys.SpawnOptions.piped()

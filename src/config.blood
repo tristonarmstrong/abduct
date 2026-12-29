@@ -14,6 +14,9 @@ pub struct Config {
     pub box_image: str = BOX_IMAGE
     /// The search path for programs. A desktop menu can give a short one.
     pub path: str = ""
+    /// The Podman connection for the containers, or "" for the usual one. On macOS, containers run in a virtual machine.
+    /// The usual connection can go to its root user, but the boxes must be rootless.
+    pub podman_connection: str = ""
     /// The time between two looks at the CI. The other times of the watch come from it.
     pub poll_ms: u64 = 30_000
     pub open_ui: bool
@@ -60,6 +63,9 @@ pub fn Thinking.with(base: Thinking, effort: str, max_tokens: str) -> Thinking {
 priv const WORK_THINKING: Thinking = Thinking {}
 priv const REVIEW_THINKING: Thinking = Thinking {}
 
+/// The rootless connection of the default Podman machine.
+priv const MAC_CONNECTION: str = "podman-machine-default"
+
 pub const BOX_IMAGE: str = "localhost/abduct-box"
 
 priv const DEFAULT_URL: str = "https://api.deepseek.com"
@@ -96,6 +102,7 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         box_dir: "$root/box",
         box_image: "$BOX_IMAGE:${box_tag("$root/box")}",
         path: full_path(std.sys.Env.var("PATH") ?? "", home),
+        podman_connection: std.sys.Env.var_non_empty("CONTAINER_CONNECTION") ?? if std.os.macos() { MAC_CONNECTION.clone() } else { "" },
         poll_ms: std.num.clamp(std.num.parse_u64(std.sys.Env.var("ABDUCT_POLL_MS") ?? "") ?? 30_000, 50, 3_600_000),
         open_ui: !((std.sys.Env.var("ABDUCT_NO_OPEN") ?? "") == "1"),
         work: WORK_THINKING.with(effort, max_tokens),
@@ -110,7 +117,7 @@ pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process 
 /// `path` with the usual program folders at its end.
 pub fn full_path(path: str, home: str) -> str {
     let out = [p.clone() for p in path.split(":") if p != ""]
-    for p in ["$home/.local/bin", "$home/bin", "/usr/local/bin", "/usr/bin", "/bin", "/home/linuxbrew/.linuxbrew/bin", "$home/.local/share/flatpak/exports/bin", "/var/lib/flatpak/exports/bin"] {
+    for p in ["$home/.local/bin", "$home/bin", "/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin", "/opt/zerobrew/bin", "/home/linuxbrew/.linuxbrew/bin", "$home/.local/share/flatpak/exports/bin", "/var/lib/flatpak/exports/bin"] {
         if !is_any(p, out) { out.push(p.clone()) }
     }
     std.text.join(out, ":")

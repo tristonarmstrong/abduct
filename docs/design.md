@@ -19,7 +19,7 @@ This file is the contract between the backend (`src/`), the UI (`web/`) and the 
 - `abduct`: one Blood binary. It serves the UI from `web2/` (`ABDUCT_WEB` selects another folder). It serves the UI on `127.0.0.1:4666`, runs the queue and runs the agent loop.
 - `curl`: a child process for each model call. Blood TLS is not audited, so the key must not use it. The key goes to `curl` through stdin (`-K -`), never through argv. The request body goes through a 0600 file.
 - `gh` and `git`: child processes on the host. Hooks are off (`core.hooksPath=/dev/null`).
-- `podman`: one container for each job, plus one clean container for the check stage.
+- `podman`: one container for each job, plus one clean container for the check stage. The containers are rootless. On macOS, Abduct uses the rootless connection of the default Podman machine, also if the usual connection is the root user.
 
 One job runs at a time. Others wait in the queue.
 

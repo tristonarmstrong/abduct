@@ -8,6 +8,9 @@ from mock_model import MockModel, call, say
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 KEY = "sk-test-0123456789"
+if sys.platform == "darwin":
+    # The tests use the same rootless containers as the program.
+    os.environ.setdefault("CONTAINER_CONNECTION", "podman-machine-default")
 
 ISSUE = {
     "number": 7, "title": "add() gives the wrong sum", "state": "OPEN", "author": {"login": "eve"},
@@ -44,6 +47,12 @@ def wait(check, what, seconds=90):
             return got
         time.sleep(0.03)
     raise AssertionError(f"no result in {seconds} s: {what}")
+
+
+def alive(pid):
+    """True if the process runs. A process that ended and waits for its parent does not count."""
+    state = sh("ps", "-o", "stat=", "-p", str(pid)).stdout.strip()
+    return state != "" and not state.startswith("Z")
 
 
 class App:
@@ -209,7 +218,7 @@ class App:
 
     def child(self):
         """The process id of the real app. The program that a user starts is only its supervisor."""
-        got = sh("ps", "-o", "pid=", "--ppid", str(self.proc.pid)).stdout.split()
+        got = sh("pgrep", "-P", str(self.proc.pid)).stdout.split()
         return int(got[0]) if got else None
 
     def kill(self):
@@ -218,7 +227,7 @@ class App:
         self.proc.kill()
         if child:
             os.kill(child, signal.SIGKILL)
-            wait(lambda: not os.path.exists(f"/proc/{child}"), "the app is gone", 5)
+            wait(lambda: not alive(child), "the app is gone", 5)
         self.proc.wait()
 
     def close(self):
@@ -577,7 +586,7 @@ def test_crash(t):
     child = app.child()
     app.proc.kill()
     app.proc.wait()
-    wait(lambda: not os.path.exists(f"/proc/{child}"), "the app ends without its supervisor", 5)
+    wait(lambda: not alive(child), "the app ends without its supervisor", 5)
     app.start()
     from_ = time.time()
     app.proc.send_signal(signal.SIGINT)
@@ -1143,11 +1152,21 @@ def test_desktop(t):
         for _ in range(2):
             r = sh(f"{ROOT}/desktop/install.sh", env=env)
             assert r.returncode == 0, r.stderr
-        entry = f"{home}/.local/share/applications/abduct.desktop"
-        lines = dict(l.split("=", 1) for l in open(entry).read().splitlines() if "=" in l)
-        assert lines["Exec"] == f'"{ROOT}/out/abduct"' and os.path.getsize(lines["Icon"]) > 1000 and lines["Icon"].startswith(home), lines
-        check = sh("desktop-file-validate", entry)
-        assert check.returncode == 0, check.stdout
+        if sys.platform == "darwin":
+            entry = f"{home}/Applications/Abduct.app"
+            files = f"{entry}/Contents/Resources"
+            icon = f"{files}/abduct.icns"
+            assert all(os.path.exists(f"{files}/{n}") for n in ("out/abduct", "box/Containerfile", "web2/index.html"))
+            assert os.listdir(f"{home}/Applications") == ["Abduct.app"] and os.path.getsize(icon) > 1000
+            check = sh("/usr/bin/codesign", "--verify", entry)
+            assert check.returncode == 0, check.stderr
+        else:
+            entry = f"{home}/.local/share/applications/abduct.desktop"
+            lines = dict(l.split("=", 1) for l in open(entry).read().splitlines() if "=" in l)
+            assert lines["Exec"] == f'"{ROOT}/out/abduct"' and os.path.getsize(lines["Icon"]) > 1000 and lines["Icon"].startswith(home), lines
+            check = sh("desktop-file-validate", entry)
+            assert check.returncode == 0, check.stdout
+            icon = lines["Icon"]
 
         # The path of a menu has no gh, podman or browser. The program finds them.
         bin_ = f"{home}/bin"
@@ -1173,7 +1192,7 @@ def test_desktop(t):
         app.until(job, "done")
 
         r = sh(f"{ROOT}/desktop/install.sh", "--uninstall", env=env)
-        assert r.returncode == 0 and not os.path.exists(entry) and not os.path.exists(lines["Icon"])
+        assert r.returncode == 0 and not os.path.exists(entry) and not os.path.exists(icon)
         assert sh(f"{ROOT}/desktop/install.sh", "--uninstall", env=env).returncode == 0
 
 

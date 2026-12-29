@@ -3,6 +3,7 @@
 # desktop/install.sh              adds or updates the entry
 # desktop/install.sh --uninstall  removes it
 set -eu
+case "$(uname -s)" in Darwin) exec "$(dirname -- "$0")/install-macos.sh" "$@" ;; esac
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(dirname -- "$here")
 data="$HOME/.local/share"

@@ -6,7 +6,7 @@ Abduct is a local software factory. The user drops a link to a GitHub issue or P
 
 The backend (`src/`) and the wasm modules (`wasm2/`) are in **Blood**, a new language with `.blood` files. You probably do not know it. Do not guess the syntax from Rust, Swift or Zig.
 
-- The version is 0.0.19. The compiler has its own documentation, and it works offline:
+- The version is 0.0.25. The compiler has its own documentation, and it works offline:
   - `blood guide`: the first page to read. `blood guide list` shows all topics.
   - `blood guide std`, `blood guide language`, `blood guide traps`: the everyday signatures, the syntax and the common errors.
   - `blood show --docs NAME` and `blood map --sig 'std.text.*'`: one definition, or one module.

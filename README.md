@@ -7,8 +7,8 @@
 **Drop an issue. Get back a pull request.**
 
 <p>
-  <img alt="platform: Linux" src="https://img.shields.io/badge/platform-Linux-333?style=flat-square">
-  <img alt="language: Blood 0.0.19" src="https://img.shields.io/badge/language-Blood_0.0.19-dc1f3a?style=flat-square">
+  <img alt="platform: Linux and macOS" src="https://img.shields.io/badge/platform-Linux_%7C_macOS-333?style=flat-square">
+  <img alt="language: Blood 0.0.25" src="https://img.shields.io/badge/language-Blood_0.0.25-dc1f3a?style=flat-square">
   <img alt="model: DeepSeek Flash" src="https://img.shields.io/badge/model-DeepSeek_Flash-4d6bfe?style=flat-square">
   <img alt="sandbox: Podman rootless" src="https://img.shields.io/badge/sandbox-Podman_rootless-892ca0?style=flat-square">
   <img alt="status: early" src="https://img.shields.io/badge/status-early-orange?style=flat-square">
@@ -57,9 +57,9 @@ All pictures show demo data.
 
 | Tool | Why |
 |---|---|
-| Linux | Tested only on Fedora (arm64) |
-| [Blood](https://github.com/anomalyco/blood) 0.0.19 and Clang 16 or later | Builds Abduct |
-| `podman` (rootless) | Runs the containers |
+| Linux or macOS | Tested only on Fedora (arm64) and on a Mac with Apple silicon |
+| [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later | Builds Abduct |
+| `podman` (rootless) | Runs the containers. On macOS it needs a Podman machine. |
 | `gh` (signed in), `git`, `curl` | GitHub and the model. Screenshots need `gh` 2.104 or later. |
 | A [DeepSeek API key](https://platform.deepseek.com) | The model. DeepSeek charges you for its use. |
 
@@ -73,6 +73,8 @@ out/abduct
 ```
 
 To add Abduct to the menu of your desktop, run `desktop/install.sh`. To remove it, run `desktop/install.sh --uninstall`.
+
+On macOS, the same script puts `Abduct.app` in `~/Applications`. The app has its own copy of the files, so run the script again after each build. The log is `~/Library/Logs/Abduct.log`. A job can use 4 GB of memory, so give the Podman machine 6 GB or more.
 
 ### First job
 
@@ -302,6 +304,7 @@ Abduct needs no settings. These variables are for tests and special cases.
 | `ABDUCT_SHOTS` | | `off` takes no screenshots |
 | `ABDUCT_SHOTS_MS` | `480000` | Time limit of the agent that takes the screenshots |
 | `ABDUCT_POLL_MS` | `30000` | Time between two looks at the CI |
+| `CONTAINER_CONNECTION` | macOS: `podman-machine-default` | The Podman connection. It must be rootless. |
 | `ABDUCT_NO_OPEN` | | `1` does not open the window. The file `url` in the data folder has the link. |
 | `ABDUCT_MODEL_URL`, `ABDUCT_GH` | | Replacements for DeepSeek and `gh` |
 
@@ -348,7 +351,7 @@ Read `crash.log` in the data folder. Abduct starts again automatically, 5 times 
 </details>
 
 <details>
-<summary><b>Does it work on macOS or Windows?</b></summary>
+<summary><b>Does it work on Windows?</b></summary>
 
 Not now.
 

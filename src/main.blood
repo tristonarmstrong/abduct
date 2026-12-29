@@ -17,16 +17,33 @@ priv const BROWSERS: [str; 13] = [
     "com.google.Chrome", "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge", "com.vivaldi.Vivaldi",
 ]
 
-/// The command that opens the UI in its own window. With no such browser, it opens a tab in the default browser.
-priv fn ui_command(cfg: Config, url: str) -> std.sys.Command needs { std.sys.Fs } {
+/// The same browsers on macOS. They are not in the search path.
+priv const MAC_BROWSERS: [str; 5] = [
+    "Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium", "Brave Browser.app/Contents/MacOS/Brave Browser",
+    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Vivaldi.app/Contents/MacOS/Vivaldi",
+]
+
+/// The complete path of a browser that has app windows, or `.None`.
+priv fn find_browser(cfg: Config, mac: bool) -> Option<str> needs { std.sys.Fs } {
     for name in BROWSERS {
-        if cfg.find(name) is .Some(chrome) {
-            let cmd = std.sys.command(chrome)
-            cmd.args.push("--app=$url")
-            return cmd
+        if cfg.find(name) is .Some(program) { return .Some(program) }
+    }
+    if mac {
+        for app in MAC_BROWSERS {
+            if std.sys.Fs.exists("/Applications/$app") ?? false { return .Some("/Applications/$app") }
         }
     }
-    let cmd = std.sys.command(cfg.find("xdg-open") ?? "xdg-open")
+    .None
+}
+
+/// The command that opens the UI in its own window. With no such browser, it opens a tab in the default browser.
+priv fn ui_command(cfg: Config, url: str, mac: bool) -> std.sys.Command needs { std.sys.Fs } {
+    if find_browser(cfg, mac) is .Some(browser) {
+        let cmd = std.sys.command(browser)
+        cmd.args.push("--app=$url")
+        return cmd
+    }
+    let cmd = std.sys.command(if mac { "/usr/bin/open" } else { cfg.find("xdg-open") ?? "xdg-open" })
     cmd.args.push(url.clone())
     cmd
 }
@@ -49,14 +66,14 @@ priv fn open_ui(cmd: std.sys.Command) needs { std.sys.Process, std.sys.Stdio } {
 }
 
 priv fn serve(cfg: Config, token: str, signals: std.sys.SignalWatcher)
-    needs { Rig, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, http.SseHub }
+    needs { Rig, Parent, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, http.SseHub }
     fails { std.sys.IoError, http.RouteConflict }
 {
     let url = "${cfg.origin()}/?k=$token"
     let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: cfg.port, tick_ms: .Some(20), drain_ms: 200 })?
     log("ready at ${cfg.origin()}")
     log("the link with the session is in ${cfg.home}/url")
-    let browser = ui_command(cfg, url)
+    let browser = ui_command(cfg, url, std.os.macos())
     scope {
         let work = fork { worker_loop() }
         let watch = fork { watch_loop() }
@@ -102,7 +119,7 @@ priv fn start(cfg: Config) -> u8 needs { std.sys.Host } fails { std.sys.IoError,
     let url = "${cfg.origin()}/?k=$token"
     let .Some(lock) = take_lock(cfg, "lock", 1)? else {
         log("Abduct runs already at ${cfg.origin()}")
-        if cfg.open_ui { open_ui(ui_command(cfg, url)) }
+        if cfg.open_ui { open_ui(ui_command(cfg, url, std.os.macos())) }
         return 0
     }
     defer std.sys.Fs.close_quiet(move lock)
@@ -113,7 +130,7 @@ priv fn start(cfg: Config) -> u8 needs { std.sys.Host } fails { std.sys.IoError,
 }
 
 /// The app itself: the web server and the workers.
-priv fn start_app(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
+priv fn start_app(cfg: Config) needs { std.sys.Host, std.tasks.Tasks, Parent } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
     let token = load_token(cfg)?
     // An app without its supervisor needs a moment to end.
     let .Some(lock) = take_lock(cfg, "app.lock", 100)? else {
@@ -130,7 +147,7 @@ priv fn start_app(cfg: Config) needs { std.sys.Host, std.tasks.Tasks } fails { s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Parent } {
         try {
             let cfg = Config.load()
             let mode = std.sys.Env.arg(0) ?? ""

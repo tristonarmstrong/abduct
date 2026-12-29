@@ -3,6 +3,7 @@ Package {
     name: "abduct"
     src: "src"
     entry: "abduct.main"
+    ffi: Ffi { symbols: ["getppid"] }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

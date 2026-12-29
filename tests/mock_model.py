@@ -1,5 +1,5 @@
 """A mock of the DeepSeek API. A test gives a function that makes each answer from the request."""
-import json, os, threading, time
+import json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -13,6 +13,10 @@ def say(*calls, text="", think="I think about it."):
 
 def keys_in_processes(key):
     """The processes that show `key` in their arguments or in their environment."""
+    if sys.platform == "darwin":
+        # macOS has no /proc. It hides the environment of its own programs, but `ps` shows the other ones.
+        lines = subprocess.run(["/bin/ps", "-axwwE", "-o", "pid=,command="], capture_output=True, text=True, errors="replace").stdout.splitlines()
+        return [line[:80] for line in lines if key in line]
     found = []
     for pid in filter(str.isdigit, os.listdir("/proc")):
         for part in ("cmdline", "environ"):
